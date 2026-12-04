@@ -1,5 +1,9 @@
-// Chimera Modeler (macOS): the Metal renderer. Draws only when something changed: a quick half-resolution picture while
-// anything moves, then one full picture when it stops. Handles and outlines are drawn on top as thick lines.
+// Chimera Modeler (macOS): the Metal renderer.
+// Studio view: draws only when something changed, half resolution while anything moves, full when it stops.
+// Path-traced view: a few rows of samples per frame, sized to a GPU time budget (8 ms a frame normally, 40 ms when
+// "render flat out" is on), so the rest of the Mac stays smooth; it pauses while the app is in the background.
+// Caustics: photons from the sun into a floor map, alongside either view. Handles and outlines are drawn on top.
+import AppKit
 import MetalKit
 import simd
 
@@ -22,11 +26,19 @@ struct Uniforms {
     var pickRd = SIMD4<Float>.zero
     var magic = SIMD4<Float>(1234.5, 0, 0, 0)
 }
+// Must match `struct PTParams` in Shaders.metal (5 x 16 bytes).
+struct PTParams {
+    var a = SIMD4<Int32>.zero
+    var b = SIMD4<Float>.zero
+    var recv = SIMD4<Float>.zero
+    var c = SIMD4<Float>.zero
+    var launch = SIMD4<Float>.zero
+}
 
 struct Segment { var a: SIMD4<Float>; var b: SIMD4<Float>; var color: SIMD4<Float> }   // a.w = width in pixels
 struct LineUniforms { var viewProj: simd_float4x4; var viewport: SIMD4<Float> }
 
-enum Quality { case draft, final
+enum Quality { case draft, final, pathTrace
     var steps: Int32 { self == .draft ? 110 : 220 }
     var shadow: Int32 { self == .draft ? 24 : 64 }
     var ao: Int32 { self == .draft ? 3 : 6 }
@@ -39,10 +51,8 @@ struct PickResult { var kind: Kind; var index: Int?; var point: SIMD3<Double>?
 final class Renderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
     let queue: MTLCommandQueue
-    private let studioPipe: MTLRenderPipelineState
-    private let presentPipe: MTLRenderPipelineState
-    private let linePipe: MTLRenderPipelineState
-    private let pickPipe: MTLComputePipelineState
+    private let studioPipe, presentPipe, linePipe, displayPipe, present8Pipe, display8Pipe: MTLRenderPipelineState
+    private let pickPipe, ptPipe, photonPipe: MTLComputePipelineState
     private var partsBuf: MTLBuffer
     private var packed: [SIMD4<Float>] = []
     private(set) var rows: [Int] = []
@@ -53,11 +63,30 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var drawnSize = CGSize.zero
     var overlayDirty = true
     unowned let state: AppState
-    var overlay: (() -> [Segment])?                      // the viewport supplies the outlines and handles
+    var overlay: (() -> [Segment])?
     private(set) var lastFrameMs: Double = 0
     private var draftTimes: [CFTimeInterval] = []
     private(set) var movingFPS: Double = 0
     weak var view: MTKView?
+
+    // path tracing
+    private var acc: MTLTexture?
+    private var accVersion = -1
+    private var ptRow = 0
+    private(set) var ptPasses = 0                         // complete passes over every pixel = samples per pixel
+    private var msPerRow = 0.05                           // measured, so each frame's band fits the budget
+    var forceActive = false                               // agent renders run even when the app isn't in front
+
+    // caustics
+    let causticRes = 1024
+    let photonGrid = 384
+    private let photonChunk = 36864
+    private var causBuf: MTLBuffer
+    private(set) var causticOn = false
+    private var causticVersion = -1
+    private var photonsDone = 0
+    private var recv = SIMD4<Float>.zero, launch = SIMD4<Float>.zero
+    private var texelW: Float = 0.01
 
     init?(view: MTKView, state: AppState) {
         guard let dev = view.device ?? MTLCreateSystemDefaultDevice(), let q = dev.makeCommandQueue(),
@@ -78,23 +107,31 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             return try? dev.makeRenderPipelineState(descriptor: d)
         }
+        func compute(_ n: String) -> MTLComputePipelineState? { lib.makeFunction(name: n).flatMap { try? dev.makeComputePipelineState(function: $0) } }
         guard let sp = pipe("fullscreenVertex", "studioFragment", .rgba16Float),
               let pp = pipe("fullscreenVertex", "presentFragment", .bgra8Unorm),
+              let p8 = pipe("fullscreenVertex", "presentFragment", .rgba8Unorm),
               let lp = pipe("lineVertex", "lineFragment", .bgra8Unorm, blend: true),
-              let pk = lib.makeFunction(name: "pickKernel"), let pkp = try? dev.makeComputePipelineState(function: pk),
-              let pb = dev.makeBuffer(length: 1024 * 8 * 16, options: .storageModeShared) else { return nil }
-        studioPipe = sp; presentPipe = pp; linePipe = lp; pickPipe = pkp; partsBuf = pb
+              let dp = pipe("fullscreenVertex", "ptDisplayFragment", .rgba16Float),
+              let d8 = pipe("fullscreenVertex", "ptDisplayFragment", .rgba8Unorm),
+              let pkp = compute("pickKernel"), let ptp = compute("ptKernel"), let php = compute("photonKernel"),
+              let pb = dev.makeBuffer(length: 1024 * 8 * 16, options: .storageModeShared),
+              let cb = dev.makeBuffer(length: 1024 * 1024 * 3 * 4, options: .storageModePrivate) else { return nil }
+        studioPipe = sp; presentPipe = pp; present8Pipe = p8; linePipe = lp; displayPipe = dp; display8Pipe = d8
+        pickPipe = pkp; ptPipe = ptp; photonPipe = php; partsBuf = pb; causBuf = cb
         precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 12 * 16, "Uniforms layout changed: update Shaders.metal too")
+        precondition(MemoryLayout<PTParams>.stride == 5 * 16, "PTParams layout changed: update Shaders.metal too")
         super.init()
     }
 
-    // ------------------------------------------------------------ uniforms
+    // ------------------------------------------------------------ scene and uniforms
     private func repackIfNeeded() {
         guard packedVersion != state.version else { return }
         rows = packParts(state.doc.parts, into: &packed)
         packed.withUnsafeBytes { raw in partsBuf.contents().copyMemory(from: raw.baseAddress!, byteCount: min(raw.count, partsBuf.length)) }
         bound = sceneBound(state.doc.parts)
         packedVersion = state.version
+        if causticVersion != state.docVersion { causticSetup() }
     }
 
     func uniforms(width: Int, height: Int, quality: Quality) -> Uniforms {
@@ -124,42 +161,163 @@ final class Renderer: NSObject, MTKViewDelegate {
         return u
     }
 
+    private func ptParams(rowStart: Int, rowCount: Int, splat: Float = 1.5) -> PTParams {
+        let s = state.doc.settings
+        var p = PTParams()
+        p.a = SIMD4(0, Int32(s.bounces), Int32(rowStart), Int32(rowCount))
+        p.b = SIMD4(Float(s.aperture), Float(state.camera.distance), 20, 1)
+        p.recv = SIMD4(recv.x, recv.y, recv.z, causticOn && photonsDone > 0 ? 1 : 0)
+        let passes = Float(photonsDone) / Float(photonGrid * photonGrid)
+        p.c = SIMD4(passes > 0 ? 1 / passes : 0, Float(causticRes), texelW, splat)
+        p.launch = launch
+        return p
+    }
+
+    // ------------------------------------------------------------ caustics
+    // Only worth doing when something can focus sunlight: glass, or a mirror-like metal.
+    private func causticSetup() {
+        causticVersion = state.docVersion
+        let s = state.doc.settings
+        let focuses = state.doc.parts.contains { !$0.hidden && $0.op != "subtract" && ($0.mat.glass > 0 || ($0.mat.metal > 0.5 && $0.mat.rough < 0.2)) }
+        causticOn = focuses && bound.w > 0 && s.floor && s.sunPower > 0
+        let el = s.lightEl * .pi / 180
+        let reach = 1 / max(tan(el), 0.3)                 // light lands further away when the sun is low
+        let half = max(0.5, Double(bound.w) * (1 + reach))
+        recv = SIMD4(bound.x, bound.z, Float(half), 0)
+        launch = SIMD4(bound.x, bound.y, bound.z, bound.w * 1.05)
+        texelW = Float(2 * half) / Float(causticRes)
+        photonsDone = 0
+        if let cmd = queue.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder() {
+            blit.fill(buffer: causBuf, range: 0..<causBuf.length, value: 0)
+            blit.endEncoding()
+            cmd.commit()
+        }
+    }
+    private func encodePhotons(_ cmd: MTLCommandBuffer, count: Int, splat: Float, uniforms u: Uniforms) {
+        guard causticOn, let enc = cmd.makeComputeCommandEncoder() else { return }
+        let total = photonGrid * photonGrid
+        let start = photonsDone % total
+        let n = min(count, total - start)
+        var uu = u
+        var p = ptParams(rowStart: 0, rowCount: 0, splat: splat)
+        p.a = SIMD4(Int32(photonGrid), Int32(photonsDone / total), Int32(start), Int32(n))
+        enc.setComputePipelineState(photonPipe)
+        enc.setBytes(&uu, length: MemoryLayout<Uniforms>.stride, index: 0)
+        enc.setBuffer(partsBuf, offset: 0, index: 1)
+        enc.setBytes(&p, length: MemoryLayout<PTParams>.stride, index: 2)
+        enc.setBuffer(causBuf, offset: 0, index: 3)
+        enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+        enc.endEncoding()
+        photonsDone += n
+    }
+    var causticPasses: Double { Double(photonsDone) / Double(photonGrid * photonGrid) }
+
     // ------------------------------------------------------------ drawing
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { overlayDirty = true }
 
-    func draw(in view: MTKView) {
-        let now = CACurrentMediaTime()
-        let moving = state.interacting || now - state.lastTouch < 0.16
-        let size = view.drawableSize
-        let need = state.version != drawnVersion || overlayDirty || size != drawnSize || (!moving && drawnQuality == .draft)
-        guard need, size.width >= 1, size.height >= 1 else { return }
-        let q: Quality = moving ? .draft : .final
-        repackIfNeeded()
-        let backing = Double(view.window?.backingScaleFactor ?? 2)
+    private func renderSize(_ size: CGSize, _ q: Quality, backing: Double) -> (Int, Int) {
         let scale = max(0.2, state.doc.settings.res / backing) * (q == .draft ? 0.5 : 1)
-        let w = max(1, Int(Double(size.width) * scale)), h = max(1, Int(Double(size.height) * scale))
+        return (max(1, Int(Double(size.width) * scale)), max(1, Int(Double(size.height) * scale)))
+    }
+    private func ensureSceneTex(_ w: Int, _ h: Int) -> MTLTexture? {
         if sceneTex == nil || sceneTex!.width != w || sceneTex!.height != h {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: false)
             d.usage = [.renderTarget, .shaderRead]
             d.storageMode = .private
             sceneTex = device.makeTexture(descriptor: d)
         }
-        guard let tex = sceneTex, let cmd = queue.makeCommandBuffer(), let rpd = view.currentRenderPassDescriptor,
-              let drawable = view.currentDrawable else { return }
-        var u = uniforms(width: w, height: h, quality: q)
-        let t0 = CACurrentMediaTime()
-
-        let sp = MTLRenderPassDescriptor()
-        sp.colorAttachments[0].texture = tex
-        sp.colorAttachments[0].loadAction = .dontCare
-        sp.colorAttachments[0].storeAction = .store
-        if let enc = cmd.makeRenderCommandEncoder(descriptor: sp) {
-            enc.setRenderPipelineState(studioPipe)
-            enc.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
-            enc.setFragmentBuffer(partsBuf, offset: 0, index: 1)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            enc.endEncoding()
+        return sceneTex
+    }
+    private func ensureAcc(_ w: Int, _ h: Int, _ cmd: MTLCommandBuffer) -> MTLTexture? {
+        if acc == nil || acc!.width != w || acc!.height != h {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: w, height: h, mipmapped: false)
+            d.usage = [.shaderRead, .shaderWrite]
+            d.storageMode = .private
+            acc = device.makeTexture(descriptor: d)
+            accVersion = -1
         }
+        if accVersion != state.version, let a = acc {            // anything changed: start the picture again
+            clear(a, cmd)
+            accVersion = state.version
+            ptRow = 0
+            ptPasses = 0
+        }
+        return acc
+    }
+    private func clear(_ tex: MTLTexture, _ cmd: MTLCommandBuffer) {
+        // a cleared rgba32Float texture via a render pass with a clear colour of zero
+        let rp = MTLRenderPassDescriptor()
+        rp.colorAttachments[0].texture = tex
+        rp.colorAttachments[0].loadAction = .clear
+        rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        rp.colorAttachments[0].storeAction = .store
+        cmd.makeRenderCommandEncoder(descriptor: rp)?.endEncoding()
+    }
+    private func encodePT(_ cmd: MTLCommandBuffer, acc: MTLTexture, rowStart: Int, rowCount: Int, uniforms u: Uniforms) {
+        guard let enc = cmd.makeComputeCommandEncoder() else { return }
+        var uu = u
+        var p = ptParams(rowStart: rowStart, rowCount: rowCount)
+        enc.setComputePipelineState(ptPipe)
+        enc.setBytes(&uu, length: MemoryLayout<Uniforms>.stride, index: 0)
+        enc.setBuffer(partsBuf, offset: 0, index: 1)
+        enc.setBytes(&p, length: MemoryLayout<PTParams>.stride, index: 2)
+        enc.setBuffer(causBuf, offset: 0, index: 3)
+        enc.setTexture(acc, index: 0)
+        enc.dispatchThreads(MTLSize(width: acc.width, height: rowCount, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        enc.endEncoding()
+    }
+
+    var pathTracing: Bool { state.renderMode == .path }
+    private var appActive: Bool { NSApp?.isActive ?? true }
+    var ptTarget: Int { Int(state.doc.settings.maxSamples) }
+
+    func draw(in view: MTKView) {
+        let now = CACurrentMediaTime()
+        let moving = state.interacting || now - state.lastTouch < 0.16
+        let size = view.drawableSize
+        guard size.width >= 1, size.height >= 1 else { return }
+        let ptWork = pathTracing && !moving && (appActive || forceActive || state.flatOut) && (ptPasses < ptTarget || accVersion != state.version)
+        let studioCaustics = !pathTracing && !moving && causticOn && causticPasses < 24
+        let need = state.version != drawnVersion || overlayDirty || size != drawnSize || (!moving && drawnQuality == .draft) || ptWork || studioCaustics
+        guard need else { return }
+        repackIfNeeded()
+        let backing = Double(view.window?.backingScaleFactor ?? 2)
+        guard let cmd = queue.makeCommandBuffer() else { return }
+        let t0 = CACurrentMediaTime()
+        let q: Quality = moving ? .draft : (pathTracing ? .pathTrace : .final)
+        let (w, h) = renderSize(size, q == .draft ? .draft : .final, backing: backing)
+        guard let tex = ensureSceneTex(w, h) else { return }
+        let u = uniforms(width: w, height: h, quality: q == .draft ? .draft : .final)
+        var ptRowsThisFrame = 0
+
+        if q == .pathTrace, let a = ensureAcc(w, h, cmd) {
+            if ptWork && ptPasses < ptTarget {
+                let budget = state.flatOut || forceActive ? 40.0 : 8.0
+                if causticOn && causticPasses < 600 { encodePhotons(cmd, count: photonChunk, splat: 1.5, uniforms: u) }
+                ptRowsThisFrame = max(4, min(h - ptRow, Int(budget / max(msPerRow, 1e-4))))
+                encodePT(cmd, acc: a, rowStart: ptRow, rowCount: ptRowsThisFrame, uniforms: u)
+                ptRow += ptRowsThisFrame
+                if ptRow >= h { ptRow = 0; ptPasses += 1 }
+            }
+            var uu = u
+            let rp = MTLRenderPassDescriptor()
+            rp.colorAttachments[0].texture = tex
+            rp.colorAttachments[0].loadAction = .dontCare
+            rp.colorAttachments[0].storeAction = .store
+            if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
+                enc.setRenderPipelineState(displayPipe)
+                enc.setFragmentBytes(&uu, length: MemoryLayout<Uniforms>.stride, index: 0)
+                enc.setFragmentTexture(a, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+            }
+        } else {
+            if causticOn && causticPasses < (moving ? 1 : 24) {
+                encodePhotons(cmd, count: moving ? photonChunk : photonChunk * 2, splat: moving ? 3 : 1.5, uniforms: u)
+            }
+            encodeStudio(cmd, tex, u)
+        }
+        guard let rpd = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else { cmd.commit(); return }
         rpd.colorAttachments[0].loadAction = .dontCare
         if let enc = cmd.makeRenderCommandEncoder(descriptor: rpd) {
             enc.setRenderPipelineState(presentPipe)
@@ -169,9 +327,17 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.endEncoding()
         }
         cmd.present(drawable)
-        cmd.addCompletedHandler { [weak self] _ in
-            let ms = (CACurrentMediaTime() - t0) * 1000
-            DispatchQueue.main.async { self?.lastFrameMs = ms }
+        Perf.shared.add("cpu", (CACurrentMediaTime() - now) * 1000)
+        Perf.shared.count(q == .draft ? "draft" : "final")
+        let rowsDone = ptRowsThisFrame
+        cmd.addCompletedHandler { [weak self] cb in
+            let ms = cb.gpuEndTime > cb.gpuStartTime ? (cb.gpuEndTime - cb.gpuStartTime) * 1000 : (CACurrentMediaTime() - t0) * 1000
+            Perf.shared.add("gpu", ms)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.lastFrameMs = ms
+                if rowsDone > 0 { self.msPerRow = 0.7 * self.msPerRow + 0.3 * (ms / Double(rowsDone)) }   // learn the cost per row
+            }
         }
         cmd.commit()
         drawnVersion = state.version
@@ -184,6 +350,24 @@ final class Renderer: NSObject, MTKViewDelegate {
             if draftTimes.count > 4 { movingFPS = Double(draftTimes.count - 1) / (draftTimes.last! - draftTimes.first!) }
         } else {
             draftTimes.removeAll()
+        }
+    }
+
+    private func encodeStudio(_ cmd: MTLCommandBuffer, _ tex: MTLTexture, _ u: Uniforms) {
+        var uu = u
+        var p = ptParams(rowStart: 0, rowCount: 0)
+        let sp = MTLRenderPassDescriptor()
+        sp.colorAttachments[0].texture = tex
+        sp.colorAttachments[0].loadAction = .dontCare
+        sp.colorAttachments[0].storeAction = .store
+        if let enc = cmd.makeRenderCommandEncoder(descriptor: sp) {
+            enc.setRenderPipelineState(studioPipe)
+            enc.setFragmentBytes(&uu, length: MemoryLayout<Uniforms>.stride, index: 0)
+            enc.setFragmentBuffer(partsBuf, offset: 0, index: 1)
+            enc.setFragmentBytes(&p, length: MemoryLayout<PTParams>.stride, index: 2)
+            enc.setFragmentBuffer(causBuf, offset: 0, index: 3)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.endEncoding()
         }
     }
 
@@ -219,7 +403,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         if code == -2 { return PickResult(kind: .floor, index: nil, point: pt) }
         return PickResult(kind: .none, index: nil, point: nil)
     }
-    // ndc: -1..1 both ways, y up
     func pick(ndc: SIMD2<Double>, aspect: Double) -> PickResult {
         repackIfNeeded()
         var u = uniforms(width: Int(1000 * aspect), height: 1000, quality: .final)
@@ -239,53 +422,147 @@ final class Renderer: NSObject, MTKViewDelegate {
         return runPick(u)
     }
 
-    // ------------------------------------------------------------ a still picture, off screen (Export image)
+    // ------------------------------------------------------------ still pictures (export, headless, agents)
+    private func readRGBA8(_ tex: MTLTexture) -> CGImage? {
+        let w = tex.width, h = tex.height
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        tex.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider,
+                       decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+    private func rgba8Target(_ w: Int, _ h: Int) -> MTLTexture? {
+        let o = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
+        o.usage = [.renderTarget]
+        o.storageMode = .shared
+        return device.makeTexture(descriptor: o)
+    }
+    private func fullscreen(_ cmd: MTLCommandBuffer, _ pipe: MTLRenderPipelineState, into target: MTLTexture, _ setup: (MTLRenderCommandEncoder) -> Void) {
+        let rp = MTLRenderPassDescriptor()
+        rp.colorAttachments[0].texture = target
+        rp.colorAttachments[0].loadAction = .dontCare
+        rp.colorAttachments[0].storeAction = .store
+        guard let enc = cmd.makeRenderCommandEncoder(descriptor: rp) else { return }
+        enc.setRenderPipelineState(pipe)
+        setup(enc)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
+    }
+    // the studio view at an exact size
     func capture(width: Int, height: Int) -> CGImage? {
         repackIfNeeded()
+        if causticOn {                                   // let the floor's caustics fill in first
+            while causticPasses < 24, let cmd = queue.makeCommandBuffer() {
+                encodePhotons(cmd, count: photonChunk * 4, splat: 1.5, uniforms: uniforms(width: width, height: height, quality: .final))
+                cmd.commit(); cmd.waitUntilCompleted()
+            }
+        }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
         d.usage = [.renderTarget, .shaderRead]
         d.storageMode = .private
-        let o = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
-        o.usage = [.renderTarget]
-        o.storageMode = .shared
-        guard let tex = device.makeTexture(descriptor: d), let outTex = device.makeTexture(descriptor: o),
-              let cmd = queue.makeCommandBuffer() else { return nil }
-        var u = uniforms(width: width, height: height, quality: .final)
-        let sp = MTLRenderPassDescriptor()
-        sp.colorAttachments[0].texture = tex
-        sp.colorAttachments[0].loadAction = .dontCare
-        sp.colorAttachments[0].storeAction = .store
-        if let enc = cmd.makeRenderCommandEncoder(descriptor: sp) {
-            enc.setRenderPipelineState(studioPipe)
-            enc.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
-            enc.setFragmentBuffer(partsBuf, offset: 0, index: 1)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            enc.endEncoding()
+        guard let tex = device.makeTexture(descriptor: d), let out = rgba8Target(width, height), let cmd = queue.makeCommandBuffer() else { return nil }
+        encodeStudio(cmd, tex, uniforms(width: width, height: height, quality: .final))
+        fullscreen(cmd, present8Pipe, into: out) { $0.setFragmentTexture(tex, index: 0) }
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        return readRGBA8(out)
+    }
+    // A path-traced picture: runs to `samples` in GPU jobs of about `budgetMs` each, waiting between them, so even a big
+    // render never hogs the GPU in one go. progress(samplesDone) can stop it early by returning false.
+    func renderPath(width: Int, height: Int, samples: Int, budgetMs: Double = 40, progress: ((Int) -> Bool)? = nil) -> CGImage? {
+        repackIfNeeded()
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: width, height: height, mipmapped: false)
+        d.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        d.storageMode = .private
+        guard let a = device.makeTexture(descriptor: d), let out = rgba8Target(width, height) else { return nil }
+        let u = uniforms(width: width, height: height, quality: .final)
+        if let cmd = queue.makeCommandBuffer() { clear(a, cmd); cmd.commit() }
+        var row = 0, done = 0, perRow = 0.05
+        while done < samples {
+            guard let cmd = queue.makeCommandBuffer() else { break }
+            if causticOn && causticPasses < 600 { encodePhotons(cmd, count: photonChunk, splat: 1.5, uniforms: u) }
+            let n = max(4, min(height - row, Int(budgetMs / max(perRow, 1e-4))))
+            encodePT(cmd, acc: a, rowStart: row, rowCount: n, uniforms: u)
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            let ms = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000
+            if ms > 0 { perRow = 0.7 * perRow + 0.3 * ms / Double(n) }
+            row += n
+            if row >= height { row = 0; done += 1; if let p = progress, !p(done) { break } }
         }
-        // the present shader writes 8-bit colour; reuse it with an rgba8 target
-        let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = device.makeDefaultLibrary()?.makeFunction(name: "fullscreenVertex")
-        desc.fragmentFunction = device.makeDefaultLibrary()?.makeFunction(name: "presentFragment")
-        desc.colorAttachments[0].pixelFormat = .rgba8Unorm
-        guard let pp = try? device.makeRenderPipelineState(descriptor: desc) else { return nil }
-        let op = MTLRenderPassDescriptor()
-        op.colorAttachments[0].texture = outTex
-        op.colorAttachments[0].loadAction = .dontCare
-        op.colorAttachments[0].storeAction = .store
-        if let enc = cmd.makeRenderCommandEncoder(descriptor: op) {
-            enc.setRenderPipelineState(pp)
-            enc.setFragmentTexture(tex, index: 0)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            enc.endEncoding()
+        guard let cmd = queue.makeCommandBuffer() else { return nil }
+        var uu = u
+        fullscreen(cmd, display8Pipe, into: out) { enc in
+            enc.setFragmentBytes(&uu, length: MemoryLayout<Uniforms>.stride, index: 0)
+            enc.setFragmentTexture(a, index: 0)
         }
         cmd.commit()
         cmd.waitUntilCompleted()
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        outTex.getBytes(&bytes, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
-        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: cs,
-                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider,
-                       decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        return readRGBA8(out)
+    }
+    // the on-screen path-traced picture as it is now (Export image in the path-traced view)
+    func capturePathNow() -> CGImage? {
+        guard let a = acc, ptPasses > 0 || ptRow > 0, let out = rgba8Target(a.width, a.height), let cmd = queue.makeCommandBuffer() else { return nil }
+        var u = uniforms(width: a.width, height: a.height, quality: .final)
+        fullscreen(cmd, display8Pipe, into: out) { enc in
+            enc.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+            enc.setFragmentTexture(a, index: 0)
+        }
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        return readRGBA8(out)
+    }
+
+    // ------------------------------------------------------------ test probes
+    // average radiance along ONE fixed ray over many samples (the white-furnace checks)
+    func ptProbe(ro: SIMD3<Double>, rd: SIMD3<Double>, samples: Int, setup: (inout Uniforms) -> Void) -> SIMD3<Double> {
+        repackIfNeeded()
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: 1, height: 1, mipmapped: false)
+        d.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        d.storageMode = .shared
+        guard let a = device.makeTexture(descriptor: d) else { return .zero }
+        var u = uniforms(width: 64, height: 64, quality: .final)
+        u.flags.w = 2
+        u.pickRo = SIMD4(Float(ro.x), Float(ro.y), Float(ro.z), 0)
+        u.pickRd = SIMD4(Float(rd.x), Float(rd.y), Float(rd.z), 0)
+        setup(&u)
+        if let cmd = queue.makeCommandBuffer() { clear(a, cmd); cmd.commit(); cmd.waitUntilCompleted() }
+        var left = samples
+        while left > 0, let cmd = queue.makeCommandBuffer() {
+            for _ in 0..<min(64, left) { encodePT(cmd, acc: a, rowStart: 0, rowCount: 1, uniforms: u) }
+            left -= min(64, left)
+            cmd.commit(); cmd.waitUntilCompleted()
+        }
+        var px = [Float](repeating: 0, count: 4)
+        a.getBytes(&px, bytesPerRow: 16, from: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0)
+        return SIMD3(Double(px[0]), Double(px[1]), Double(px[2])) / Double(max(px[3], 1))
+    }
+    // the caustic map's average irradiance over a small square of floor around (x, z)
+    func causticProbe(x: Double, z: Double, halfTexels: Int = 8) -> SIMD3<Double> {
+        let n = causticRes
+        guard let shared = device.makeBuffer(length: causBuf.length, options: .storageModeShared), let cmd = queue.makeCommandBuffer(),
+              let blit = cmd.makeBlitCommandEncoder() else { return .zero }
+        blit.copy(from: causBuf, sourceOffset: 0, to: shared, destinationOffset: 0, size: causBuf.length)
+        blit.endEncoding()
+        cmd.commit(); cmd.waitUntilCompleted()
+        let f = shared.contents().bindMemory(to: Float.self, capacity: n * n * 3)
+        let cx = Int(((x - Double(recv.x)) / (2 * Double(recv.z)) + 0.5) * Double(n)), cz = Int(((z - Double(recv.y)) / (2 * Double(recv.z)) + 0.5) * Double(n))
+        var sum = SIMD3<Double>.zero, cnt = 0.0
+        for j in (cz - halfTexels)...(cz + halfTexels) { for i in (cx - halfTexels)...(cx + halfTexels) where i >= 0 && j >= 0 && i < n && j < n {
+            let k = (j * n + i) * 3
+            sum += SIMD3(Double(f[k]), Double(f[k + 1]), Double(f[k + 2])); cnt += 1
+        } }
+        let passes = causticPasses
+        return passes > 0 ? sum / cnt / passes : .zero
+    }
+    func runPhotonPasses(_ passes: Int) {
+        repackIfNeeded()
+        let u = uniforms(width: 64, height: 64, quality: .final)
+        for _ in 0..<(passes * 4) {
+            guard let cmd = queue.makeCommandBuffer() else { break }
+            encodePhotons(cmd, count: photonChunk, splat: 1.5, uniforms: u)
+            cmd.commit(); cmd.waitUntilCompleted()
+        }
     }
 }

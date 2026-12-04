@@ -34,8 +34,13 @@ enum Headless {
                 let p = args[j + 1].split(separator: "x").compactMap { Int($0) }
                 if p.count == 2 { w = p[0]; h = p[1] }
             }
-            guard let r = makeRenderer(state), let img = r.capture(width: w, height: h),
+            var samples = 0
+            if let j = args.firstIndex(of: "--path"), j + 1 < args.count { samples = Int(args[j + 1]) ?? 256 }
+            let t0 = Date()
+            guard let r = makeRenderer(state),
+                  let img = samples > 0 ? r.renderPath(width: w, height: h, samples: samples, budgetMs: 60) : r.capture(width: w, height: h),
                   let data = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) else { return true }
+            print(String(format: "rendered %dx%d, %d samples, %.1f s", w, h, samples, Date().timeIntervalSince(t0)))
             try? data.write(to: URL(fileURLWithPath: out))
             return true
         }
@@ -126,6 +131,32 @@ enum Headless {
             allOK = allOK && ok
             lines.append("\(ok ? "ok  " : "FAIL") scene file: 2 good parts kept, the unknown one dropped, fields read")
         } else { allOK = false; lines.append("FAIL scene file did not decode") }
+        // the path tracer, white-furnace style: the world glows 1 everywhere, no floor, no sun
+        state.doc.settings.bounces = 16
+        func furnace(_ name: String, env: Int32, mat: Mat, color: String, _ lo: Double, _ hi: Double) {
+            state.doc.parts = [P("sphere") { $0.size = [0.5, 0.5, 0.5]; $0.mat = mat; $0.color = color }]
+            let v = renderer.ptProbe(ro: SIMD3(0, 0, 3), rd: SIMD3(0, 0, -1), samples: 1024) { u in
+                u.flags.z = env; u.flags.x = 0; u.powers.x = 0; u.powers.y = 1
+            }
+            let lum = (v.x + v.y + v.z) / 3
+            let ok = lum >= lo && lum <= hi
+            allOK = allOK && ok
+            lines.append(String(format: "%@ %@  got %.4f  want %.2f to %.2f", ok ? "ok  " : "FAIL", name, lum, lo, hi))
+        }
+        furnace("furnace: white diffuse ball ~1", env: 3, mat: Mat(rough: 1), color: "#ffffff", 0.9, 1.03)
+        furnace("furnace: mirror ball ~1", env: 3, mat: Mat(rough: 0.02, metal: 1), color: "#ffffff", 0.96, 1.03)
+        furnace("furnace: clear glass ball ~1", env: 3, mat: Mat(rough: 0, glass: 1, ior: 1.5), color: "#ffffff", 0.95, 1.03)
+        furnace("furnace: rough metal ball <= 1", env: 3, mat: Mat(rough: 0.6, metal: 1), color: "#ffffff", 0.8, 1.03)
+        furnace("glowing ball gives its glow (dark world)", env: 2, mat: Mat(rough: 1, glow: 2), color: "#ffffff", 1.95, 2.1)
+        // the caustic map's energy: a sheet of IOR-1 'glass' under an overhead sun lands as plain sunlight, 3 x (1, 0.93, 0.84)
+        state.doc.settings.floor = true; state.doc.settings.lightEl = 90; state.doc.settings.sunPower = 1; state.doc.settings.sunSize = 0.5
+        state.doc.parts = [P("box") { $0.size = [0.6, 0.04, 0.6]; $0.pos = [0, 0.6, 0]; $0.color = "#ffffff"; $0.mat = Mat(rough: 0, glass: 1, ior: 1) }]
+        renderer.runPhotonPasses(24)
+        let e = renderer.causticProbe(x: 0, z: 0, halfTexels: 24)
+        let want = SIMD3<Double>(3, 2.79, 2.52)
+        let cok = renderer.causticOn && abs(e.x / want.x - 1) < 0.08 && abs(e.y / want.y - 1) < 0.08 && abs(e.z / want.z - 1) < 0.08
+        allOK = allOK && cok
+        lines.append(String(format: "%@ caustic map: light through a flat sheet = plain sunlight  got %.3f %.3f %.3f  want 3 2.79 2.52", cok ? "ok  " : "FAIL", e.x, e.y, e.z))
         let n = lines.count, bad = lines.filter { $0.hasPrefix("FAIL") }.count
         lines.insert("\(n - bad) of \(n) passed", at: 0)
         return (allOK, lines)

@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 import simd
 
 enum GizmoMode: String { case move, rotate, size }
+enum RenderMode: String { case studio, path }
 
 struct OrbitCamera: Equatable {
     var target = SIMD3<Double>(0, 0.45, 0)
@@ -53,7 +54,13 @@ struct OrbitCamera: Equatable {
 private struct Snap: Codable { var parts: [Part]; var settings: Settings }
 
 final class AppState: ObservableObject {
-    @Published var doc = demoScene() { didSet { touch() } }
+    // Not @Published on purpose: during a drag the scene changes on every mouse event, and redrawing the whole panel each
+    // time made dragging crawl. The 3D view reads `doc` directly at full speed; the panels refresh at most 10 times a
+    // second while a drag is on, and straight away otherwise (publishPanels).
+    var doc = demoScene() { didSet { docVersion &+= 1; touch(); docChanged() } }
+    private(set) var docVersion = 0                    // the scene itself changed (not just the camera): caustics start again
+    @Published var renderMode: RenderMode = .studio { didSet { touch() } }
+    @Published var flatOut = false { didSet { touch() } }   // path tracing may use most of the GPU
     @Published var selId: String? { didSet { touch() } }
     @Published var gizmoMode: GizmoMode = .move { didSet { touch() } }
     @Published var localAxes = false { didSet { touch() } }
@@ -69,7 +76,24 @@ final class AppState: ObservableObject {
 
     private(set) var version = 0
     var lastTouch: CFTimeInterval = 0
-    var interacting = false                            // a drag is in progress (draw the quick picture)
+    var interacting = false { didSet { if oldValue && !interacting { publishPanels() } } }   // a drag is in progress
+    private var panelPending = false
+    private var lastPanelPublish: CFTimeInterval = 0
+    private func docChanged() {
+        guard interacting else { publishPanels(); return }
+        let now = CACurrentMediaTime()
+        if now - lastPanelPublish > 0.1 { publishPanels() }
+        else if !panelPending {
+            panelPending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.publishPanels() }
+        }
+    }
+    func publishPanels() {
+        panelPending = false
+        lastPanelPublish = CACurrentMediaTime()
+        Perf.shared.count("publish")
+        objectWillChange.send()
+    }
     private var undoStack: [Data] = [], redoStack: [Data] = []
     private var committed = Data()
     var exportImage: (() -> CGImage?)?                 // set by the viewport

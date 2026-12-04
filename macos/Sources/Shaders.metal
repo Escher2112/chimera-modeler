@@ -26,6 +26,33 @@ struct Uniforms {
 
 constant float PI = 3.14159265358979;
 
+struct PTParams {
+  int4 a;      // x unused, y bounces, z first row, w row count (photon pass: x grid, y pass, z first photon, w photons)
+  float4 b;    // x aperture, y focus distance, z brightest sample allowed, w glass tint strength
+  float4 recv; // the floor patch the caustic map covers: centre x, centre z, half size; w = 1 when the map holds anything
+  float4 c;    // x 1 / photon passes, y map resolution, z map texel size in world units, w splat radius in texels
+  float4 launch; // photons start over a square facing the sun: centre xyz, half size w
+};
+
+float3 causticAt(constant PTParams& P, device const float* caus, float2 xz) {
+  if (P.recv.w <= 0.0) return float3(0.0);
+  int res = int(P.c.y);
+  float2 uv = (xz - P.recv.xy) / (2.0 * P.recv.z) + 0.5;
+  if (any(uv < 0.0) || any(uv > 1.0)) return float3(0.0);
+  float2 q = uv * float(res) - 0.5;
+  int2 i0 = int2(floor(q));
+  float2 f = q - float2(i0);
+  float3 acc = float3(0.0);
+  for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
+    int2 t = clamp(i0 + int2(i, j), int2(0), int2(res - 1));
+    int k = (t.y * res + t.x) * 3;
+    float w = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y);
+    acc += w * float3(caus[k], caus[k + 1], caus[k + 2]);
+  }
+  return acc * P.c.x;
+}
+
+
 struct Ctx { constant Uniforms& U; device const float4* parts; };
 
 inline float4 T(Ctx c, int i, int k) { return c.parts[i * 8 + k]; }
@@ -397,7 +424,8 @@ vertex VOut fullscreenVertex(uint vid [[vertex_id]]) {
   return o;
 }
 
-fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]]) {
+fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]],
+                               constant PTParams& P [[buffer(2)]], device const float* caus [[buffer(3)]]) {
   Ctx c{U, parts};
   if (abs(U.magic.x - 1234.5) > 0.01) return float4(1.0, 0.0, 1.0, 1.0);   // Swift and Metal disagree about Uniforms
   float2 ndc = float2(in.position.x / U.res.x * 2.0 - 1.0, 1.0 - in.position.y / U.res.y * 2.0);
@@ -415,6 +443,7 @@ fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buff
     float3 p = ro + rd * h.tFloor;
     float2 fwv = fwidth(p.xz);
     col = shadeFloor(c, p, rd, h.tFloor, max(fwv.x, fwv.y));
+    col += floorAlbedo(c, p.xz, max(fwv.x, fwv.y)) * causticAt(P, caus, p.xz) * (1.0 / 3.0) * (1.0 - clamp(1.0 - exp(-0.035 * h.tFloor), 0.0, 1.0));
   } else {
     col = envSky(c, rd) * U.powers.w;
   }
@@ -478,3 +507,312 @@ vertex LOut lineVertex(uint vid [[vertex_id]], uint iid [[instance_id]], device 
 }
 
 fragment float4 lineFragment(LOut in [[stage_in]]) { return in.color; }
+
+// ======================================================================== the path tracer and the caustic photons
+// Port of PT_FRAG and PHOTON_VERT in web/js/shader.js. Differences, all for speed and the GPU budget: the path tracer is
+// a compute kernel that does a band of rows per dispatch (the renderer sizes the band to fit a time budget per frame);
+// each pixel keeps its own sample count in the alpha channel; photons are a compute kernel that adds into the caustic
+// map with atomic adds (the same Epanechnikov kernel, so the map still holds irradiance).
+
+
+inline uint pcg(uint v) {
+  uint s = v * 747796405u + 2891336453u;
+  uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+inline float rnd(thread uint& seed) { seed = pcg(seed); return float(seed) * (1.0 / 4294967296.0); }
+
+float3x3 basisFrom(float3 n) {
+  float s = n.z >= 0.0 ? 1.0 : -1.0;
+  float a = -1.0 / (s + n.z);
+  float b = n.x * n.y * a;
+  return float3x3(float3(1.0 + s * n.x * n.x * a, s * b, -s * n.x), float3(b, s + n.y * n.y * a, -n.y), n);
+}
+float3 cosineSample(float3 n, thread uint& seed) {
+  float r1 = rnd(seed), r2 = rnd(seed);
+  float phi = 2.0 * PI * r1, r = sqrt(r2);
+  return basisFrom(n) * float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - r2)));
+}
+float3 coneSample(float3 dir, float cosMax, thread uint& seed) {
+  float cz = 1.0 - rnd(seed) * (1.0 - cosMax);
+  float s = sqrt(max(0.0, 1.0 - cz * cz));
+  float phi = 2.0 * PI * rnd(seed);
+  return basisFrom(dir) * float3(s * cos(phi), s * sin(phi), cz);
+}
+float3 sampleVNDF(float3 Ve, float alpha, thread uint& seed) {
+  float3 Vh = normalize(float3(alpha * Ve.x, alpha * Ve.y, Ve.z));
+  float lensq = Vh.x * Vh.x + Vh.y * Vh.y;
+  float3 T1 = lensq > 0.0 ? float3(-Vh.y, Vh.x, 0.0) * rsqrt(lensq) : float3(1.0, 0.0, 0.0);
+  float3 T2 = cross(Vh, T1);
+  float r = sqrt(rnd(seed)), phi = 2.0 * PI * rnd(seed);
+  float t1 = r * cos(phi), t2 = r * sin(phi);
+  float s = 0.5 * (1.0 + Vh.z);
+  t2 = (1.0 - s) * sqrt(max(0.0, 1.0 - t1 * t1)) + s * t2;
+  float3 Nh = t1 * T1 + t2 * T2 + sqrt(max(0.0, 1.0 - t1 * t1 - t2 * t2)) * Vh;
+  return normalize(float3(alpha * Nh.x, alpha * Nh.y, max(0.0, Nh.z)));
+}
+float smithG1(float NoX, float a) { float a2 = a * a; return 2.0 * NoX / (NoX + sqrt(a2 + (1.0 - a2) * NoX * NoX)); }
+float fresnelDielectric(float cosi, float eta) {
+  float sint2 = eta * eta * (1.0 - cosi * cosi);
+  if (sint2 >= 1.0) return 1.0;
+  float cost = sqrt(1.0 - sint2);
+  float rs = (eta * cosi - cost) / (eta * cosi + cost);
+  float rp = (cosi - eta * cost) / (cosi + eta * cost);
+  return 0.5 * (rs * rs + rp * rp);
+}
+float3 sunIrr(Ctx c) { return SUN_COL * 3.0 * c.U.powers.x; }
+float3 sunRad(Ctx c) { return sunIrr(c) / (2.0 * PI * max(1.0 - c.U.lightDir.w, 1e-7)); }
+
+
+bool occluded(Ctx c, float3 ro, float3 rd) {
+  if (c.U.counts.x == 0 || c.U.bound.w <= 0.0) return false;
+  float2 tb = sphIntersect(ro, rd, c.U.bound.xyz, c.U.bound.w);
+  if (tb.y <= 0.0) return false;
+  return marchS(c, ro, rd, max(tb.x, 0.0), tb.y, 1.0) > 0.0;
+}
+
+float3 trace(Ctx c, constant PTParams& P, device const float* caus, float3 ro, float3 rd, thread uint& seed) {
+  float3 L = float3(0.0), thr = float3(1.0);
+  bool inside = false, lastSpec = true, floorBounce = false;
+  float3 sd = normalize(c.U.lightDir.xyz);
+  float floorY = c.U.floorCol.w;
+  int env = c.U.flags.z;
+  for (int b = 0; b < 32; b++) {
+    if (b >= P.a.y) break;
+    float tF = -1.0;
+    if (c.U.flags.x == 1 && rd.y < -1e-6 && ro.y > floorY) tF = (floorY - ro.y) / rd.y;
+    float tH = -1.0;
+    if (c.U.counts.x > 0 && c.U.bound.w > 0.0) {
+      float2 tb = sphIntersect(ro, rd, c.U.bound.xyz, c.U.bound.w);
+      if (tb.y > 0.0) {
+        float t0 = max(tb.x, 0.0), t1 = tb.y;
+        if (tF > 0.0) t1 = min(t1, tF);
+        if (t1 > t0) tH = marchS(c, ro, rd, t0, t1, inside ? -1.0 : 1.0);
+      }
+    }
+    if (tH < 0.0 && tF < 0.0) {
+      float3 e = envSky(c, rd);
+      bool viaMap = floorBounce && P.recv.w > 0.0;
+      if (lastSpec && !viaMap && c.U.powers.x > 0.0 && env != 3 && dot(rd, sd) > c.U.lightDir.w) e += sunRad(c);
+      if (b == 0) e *= c.U.powers.w;
+      L += thr * e;
+      break;
+    }
+    bool isFloor = tH < 0.0;
+    float t = isFloor ? tF : tH;
+    float3 p = ro + rd * t;
+    if (inside) { Mat md; int i2; mapM(c, ro, md, i2); thr *= pow(max(md.col, float3(0.002)), float3(t * P.b.w)); }
+    Mat m; float3 n;
+    if (isFloor) {
+      n = float3(0.0, 1.0, 0.0);
+      m = Mat{floorAlbedo(c, p.xz, c.U.res.z * t * 1.5), 1.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 1.0};
+      L += thr * m.col / PI * causticAt(P, caus, p.xz);
+    } else {
+      int idx;
+      mapM(c, p, m, idx);
+      n = waveNormal(calcNormal(c, p, clamp(0.5 * c.U.res.z * t, 2e-4, 5e-3)), p, m);
+    }
+    if (m.glow > 0.0 && !inside) L += thr * m.col * m.glow;
+    float3 wo = -rd;
+    float eps = max(2e-3, c.U.res.z * t);
+    if (!isFloor && (inside || (m.glass > 0.0 && rnd(seed) < m.glass))) {
+      bool entering = dot(n, wo) > 0.0;
+      float3 nf = entering ? n : -n;
+      float eta = entering ? 1.0 / m.ior : m.ior;
+      float3 h = nf;
+      float a = m.rough * m.rough;
+      if (a > 1e-3) { float3x3 B = basisFrom(nf); h = B * sampleVNDF(transpose(B) * wo, a, seed); }
+      float F = fresnelDielectric(clamp(dot(wo, h), 0.0, 1.0), eta);
+      float3 tdir = refract(rd, h, eta);
+      if (rnd(seed) < F || dot(tdir, tdir) < 1e-6) { rd = reflect(rd, h); ro = p + nf * eps; }
+      else { rd = normalize(tdir); ro = p - nf * eps; inside = !inside; }
+      lastSpec = true;
+      continue;
+    }
+    float3 nf = dot(n, wo) > 0.0 ? n : -n;
+    float NoV = max(dot(nf, wo), 1e-4);
+    if (m.coat > 0.0) {
+      float Fc = m.coat * (0.04 + 0.96 * pow(1.0 - NoV, 5.0));
+      if (rnd(seed) < Fc) {
+        float3x3 B = basisFrom(nf);
+        rd = reflect(rd, B * sampleVNDF(transpose(B) * wo, 0.03, seed));
+        if (dot(rd, nf) <= 0.0) break;
+        ro = p + nf * eps;
+        lastSpec = true;
+        continue;
+      }
+    }
+    float3 F0 = mix(float3(0.04), m.col, m.metal);
+    float3 Fv = F0 + (1.0 - F0) * pow(1.0 - NoV, 5.0);
+    float pSpec = m.metal > 0.999 ? 1.0 : clamp(max(Fv.r, max(Fv.g, Fv.b)) * (1.0 - m.metal) + m.metal, 0.06, 0.94);
+    float3 diffAlb = m.col * (1.0 - m.metal) * (1.0 - Fv);
+    float a = max(m.rough * m.rough, 0.002);
+    bool sharp = a < 0.04;
+    if (c.U.powers.x > 0.0 && env != 3 && (pSpec < 1.0 || !sharp)) {
+      float3 ws = coneSample(sd, c.U.lightDir.w, seed);
+      float cw = dot(nf, ws);
+      if (cw > 0.0 && !occluded(c, p + nf * eps, ws)) {
+        float3 f = diffAlb / PI;
+        if (!sharp) {
+          float3 hh = normalize(ws + wo);
+          float NoH = max(dot(nf, hh), 0.0), a2 = a * a, dd = NoH * NoH * (a2 - 1.0) + 1.0;
+          float3 Fh = F0 + (1.0 - F0) * pow(1.0 - clamp(dot(ws, hh), 0.0, 1.0), 5.0);
+          f += Fh * (a2 / (PI * dd * dd)) * smithG1(NoV, a) * smithG1(cw, a) / (4.0 * NoV * cw);
+        }
+        L += thr * f * cw * sunIrr(c);
+      }
+    }
+    if (rnd(seed) < pSpec) {
+      float3x3 B = basisFrom(nf);
+      float3 h = B * sampleVNDF(transpose(B) * wo, a, seed);
+      float3 wi = reflect(rd, h);
+      float NoL = dot(nf, wi);
+      if (NoL <= 0.0) break;
+      float3 F = F0 + (1.0 - F0) * pow(1.0 - clamp(dot(wi, h), 0.0, 1.0), 5.0);
+      thr *= F * smithG1(NoL, a) / pSpec;
+      rd = wi;
+      lastSpec = sharp;
+    } else {
+      rd = cosineSample(nf, seed);
+      thr *= diffAlb / (1.0 - pSpec);
+      lastSpec = false;
+      if (isFloor) floorBounce = true;
+    }
+    ro = p + nf * eps;
+    if (b >= 3) {
+      float q = clamp(max(thr.r, max(thr.g, thr.b)), 0.05, 0.95);
+      if (rnd(seed) > q) break;
+      thr /= q;
+    }
+  }
+  return L;
+}
+
+kernel void ptKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], constant PTParams& P [[buffer(2)]],
+                     device const float* caus [[buffer(3)]], texture2d<float, access::read_write> acc [[texture(0)]],
+                     uint2 gid [[thread_position_in_grid]]) {
+  uint w = acc.get_width(), h = acc.get_height();
+  uint x = gid.x, y = gid.y + uint(P.a.z);
+  if (x >= w || y >= h || int(gid.y) >= P.a.w) return;
+  Ctx c{U, parts};
+  float4 prev = acc.read(uint2(x, y));
+  uint seed = pcg(x + pcg(y + pcg(uint(prev.a) * 7919u + 13u)));
+  float3 ro, rd;
+  if (U.flags.w == 2) { ro = U.pickRo.xyz; rd = normalize(U.pickRd.xyz); }
+  else {
+    float2 jit = float2(rnd(seed), rnd(seed));
+    float2 ndc = float2((float(x) + jit.x) / float(w) * 2.0 - 1.0, 1.0 - (float(y) + jit.y) / float(h) * 2.0);
+    cameraRay(c, ndc, ro, rd);
+    if (P.b.x > 0.0) {
+      float3 fwd = -normalize(U.camWorld[2].xyz), right = normalize(U.camWorld[0].xyz), up = normalize(U.camWorld[1].xyz);
+      float3 focusP = ro + rd * (P.b.y / max(dot(rd, fwd), 1e-4));
+      float r = P.b.x * sqrt(rnd(seed)), phi = 2.0 * PI * rnd(seed);
+      ro += right * (r * cos(phi)) + up * (r * sin(phi));
+      rd = normalize(focusP - ro);
+    }
+  }
+  float3 L = trace(c, P, caus, ro, rd, seed);
+  if (any(isnan(L)) || any(isinf(L))) L = float3(0.0);
+  float mx = max(L.r, max(L.g, L.b));
+  if (mx > P.b.z) L *= P.b.z / mx;
+  acc.write(prev + float4(L, 1.0), uint2(x, y));
+}
+
+fragment float4 ptDisplayFragment(VOut in [[stage_in]], constant Uniforms& U [[buffer(0)]], texture2d<float> acc [[texture(0)]]) {
+  float4 a = acc.read(uint2(in.position.xy));
+  float3 col = a.a > 0.0 ? a.rgb / a.a : float3(0.0);
+  return float4(toSRGB(clamp(PBRNeutralToneMapping(max(col * U.powers.z, float3(0.0))), 0.0, 1.0)), 1.0);
+}
+
+kernel void photonKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], constant PTParams& P [[buffer(2)]],
+                         device atomic_float* caus [[buffer(3)]], uint gid [[thread_position_in_grid]]) {
+  if (int(gid) >= P.a.w) return;
+  Ctx c{U, parts};
+  int grid = P.a.x;
+  int id = int(gid) + P.a.z;
+  uint seed = pcg(uint(id) * 9781u + pcg(uint(P.a.y) * 6271u + 17u));
+  float3 sd = normalize(U.lightDir.xyz);
+  float3x3 B = basisFrom(sd);
+  float2 o = ((float2(float(id % grid), float(id / grid)) + float2(rnd(seed), rnd(seed))) / float(grid)) * 2.0 - 1.0;
+  float R = P.launch.w;
+  float3 ro = P.launch.xyz + sd * (2.5 * R) + (B[0] * o.x + B[1] * o.y) * R;
+  float3 rd = -coneSample(sd, U.lightDir.w, seed);
+  float3 thr = sunIrr(c) * (4.0 * R * R) / float(grid * grid);
+  bool inside = false;
+  int bounces = 0;
+  float floorY = U.floorCol.w;
+  for (int b = 0; b < 12; b++) {
+    float tF = -1.0;
+    if (U.flags.x == 1 && rd.y < -1e-6 && ro.y > floorY) tF = (floorY - ro.y) / rd.y;
+    float tH = -1.0;
+    if (U.counts.x > 0 && U.bound.w > 0.0) {
+      float2 tb = sphIntersect(ro, rd, U.bound.xyz, U.bound.w);
+      if (tb.y > 0.0) {
+        float t0 = max(tb.x, 0.0), t1 = tb.y;
+        if (tF > 0.0) t1 = min(t1, tF);
+        if (t1 > t0) tH = marchS(c, ro, rd, t0, t1, inside ? -1.0 : 1.0);
+      }
+    }
+    if (tH < 0.0 && tF < 0.0) return;
+    float t = tH < 0.0 ? tF : tH;
+    float3 p = ro + rd * t;
+    if (inside) { Mat md; int i2; mapM(c, ro, md, i2); thr *= pow(max(md.col, float3(0.002)), float3(t)); }
+    if (tH < 0.0) {
+      if (bounces == 0) return;
+      int res = int(P.c.y);
+      float2 uv = (p.xz - P.recv.xy) / (2.0 * P.recv.z) + 0.5;
+      if (any(uv < 0.0) || any(uv > 1.0)) return;
+      float2 q = uv * float(res);
+      float rad = P.c.w;                              // splat radius in texels
+      int r = int(ceil(rad));
+      // Epanechnikov weights (1 - d^2), normalised by their actual sum on the texel grid, so each photon lands exactly
+      // its power: value = power * w / (sum w * texel area) is irradiance, and summed over its texels gives the power back
+      float wsum = 0.0;
+      for (int j = -r; j <= r; j++) for (int i = -r; i <= r; i++) {
+        float2 d = (float2(int2(floor(q)) + int2(i, j)) + 0.5 - q) / rad;
+        wsum += max(1.0 - dot(d, d), 0.0);
+      }
+      if (wsum <= 0.0) return;
+      float norm = 1.0 / (wsum * P.c.z * P.c.z);
+      for (int j = -r; j <= r; j++) for (int i = -r; i <= r; i++) {
+        int2 tx = int2(floor(q)) + int2(i, j);
+        if (any(tx < 0) || any(tx >= res)) continue;
+        float2 d = (float2(tx) + 0.5 - q) / rad;
+        float d2 = dot(d, d);
+        if (d2 >= 1.0) continue;
+        float3 v = thr * norm * (1.0 - d2);
+        int k = (tx.y * res + tx.x) * 3;
+        atomic_fetch_add_explicit(&caus[k], v.x, memory_order_relaxed);
+        atomic_fetch_add_explicit(&caus[k + 1], v.y, memory_order_relaxed);
+        atomic_fetch_add_explicit(&caus[k + 2], v.z, memory_order_relaxed);
+      }
+      return;
+    }
+    Mat m; int idx;
+    mapM(c, p, m, idx);
+    float3 n = waveNormal(calcNormal(c, p, 1e-3), p, m);
+    float3 wo = -rd;
+    float eps = 2e-3;
+    if (inside || (m.glass > 0.0 && rnd(seed) < m.glass)) {
+      bool entering = dot(n, wo) > 0.0;
+      float3 nf = entering ? n : -n;
+      float eta = entering ? 1.0 / m.ior : m.ior;
+      float F = fresnelDielectric(clamp(dot(wo, nf), 0.0, 1.0), eta);
+      float3 tdir = refract(rd, nf, eta);
+      if (rnd(seed) < F || dot(tdir, tdir) < 1e-6) { rd = reflect(rd, nf); ro = p + nf * eps; }
+      else { rd = normalize(tdir); ro = p - nf * eps; inside = !inside; }
+      bounces++;
+      continue;
+    }
+    if (m.metal > 0.5 && m.rough < 0.2) {
+      float3 nf = dot(n, wo) > 0.0 ? n : -n;
+      float3 F0 = mix(float3(0.04), m.col, m.metal);
+      thr *= F0 + (1.0 - F0) * pow(1.0 - clamp(dot(nf, wo), 0.0, 1.0), 5.0);
+      rd = reflect(rd, nf);
+      ro = p + nf * eps;
+      bounces++;
+      continue;
+    }
+    return;
+  }
+}

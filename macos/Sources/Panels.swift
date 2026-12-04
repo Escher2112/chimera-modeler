@@ -18,6 +18,7 @@ private let axisTint: [Color] = [Color(hex: "#ff8c1a"), Color(hex: "#eeeeee"), C
 struct ContentView: View {
     @ObservedObject var state: AppState
     var body: some View {
+        let _ = Perf.shared.count("ui")
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Toolbox(state: state).frame(width: 82)
@@ -42,6 +43,9 @@ struct ContentView: View {
                 Toggle("Snap", isOn: $state.snap).help("0.05 steps, 15° turns (S)")
                 Button { state.undo() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(!state.canUndo).help("Undo ⌘Z")
                 Button { state.redo() } label: { Image(systemName: "arrow.uturn.forward") }.disabled(!state.canRedo).help("Redo ⇧⌘Z")
+                Toggle(isOn: Binding(get: { state.renderMode == .path }, set: { state.renderMode = $0 ? .path : .studio })) {
+                    Label("Render", systemImage: "sparkles")
+                }.help("path-traced render: light bounces, soft shadows, reflections, glass, caustics; refines while nothing moves (P)")
                 Button { state.exportPNG() } label: { Image(systemName: "camera") }.help("Export the picture as a PNG")
             }
         }
@@ -257,6 +261,15 @@ struct SceneInspector: View {
         Picker("Sharpness", selection: Binding(get: { state.doc.settings.res }, set: { state.doc.settings.res = $0; state.commit() })) {
             Text("Fast (0.75×)").tag(0.75); Text("Normal (1×)").tag(1.0); Text("Sharp (1.5×)").tag(1.5); Text("Retina (2×)").tag(2.0)
         }
+        Text("RENDER").font(.caption2).foregroundStyle(.secondary).padding(.top, 10)
+        Picker("", selection: $state.renderMode) {
+            Text("Studio view").tag(RenderMode.studio); Text("Path traced").tag(RenderMode.path)
+        }.pickerStyle(.segmented).labelsHidden()
+        Toggle("Render flat out", isOn: $state.flatOut).help("let the path tracer use most of the GPU (the rest of the Mac gets slower)")
+        NumberRow(label: "Samples", value: sb(\.maxSamples), range: 16...4096, hard: 1...100000, digits: 0, tip: "the render stops refining here", commit: state.commit)
+        NumberRow(label: "Bounces", value: sb(\.bounces), range: 1...16, hard: 1...16, digits: 0, tip: "glass needs 8 or more", commit: state.commit)
+        NumberRow(label: "Sun size°", value: sb(\.sunSize), range: 0.25...15, hard: 0.05...45, digits: 2, tip: "a bigger sun gives softer shadows", commit: state.commit)
+        NumberRow(label: "Lens blur", value: sb(\.aperture), range: 0...0.2, hard: 0...10, digits: 3, tip: "depth of field; sharp at the orbit pivot", commit: state.commit)
         Toggle("Show cutter outlines", isOn: $state.showCutters)
         HStack {
             Button("Frame all") { state.frameAll() }.help("A")
@@ -315,8 +328,11 @@ struct StatusLine: View {
         let n = state.doc.parts.count, hidden = state.doc.parts.filter(\.hidden).count
         var s = "\(n) part\(n == 1 ? "" : "s")" + (hidden > 0 ? " (\(hidden) hidden)" : "")
         if let r = state.renderer {
-            if r.movingFPS > 0 { s += String(format: " · moving %.0f fps", r.movingFPS) }
-            s += String(format: " · last frame %.0f ms", r.lastFrameMs)
+            if state.renderMode == .path {
+                s += " · path traced \(r.ptPasses) / \(Int(state.doc.settings.maxSamples)) samples" + (r.ptPasses >= r.ptTarget ? " (done)" : "")
+                if r.causticOn { s += String(format: " · caustics %.0f passes", r.causticPasses) }
+            } else if r.movingFPS > 0 { s += String(format: " · moving %.0f fps", r.movingFPS) }
+            s += String(format: " · GPU %.0f ms a frame", r.lastFrameMs)
         }
         return s
     }

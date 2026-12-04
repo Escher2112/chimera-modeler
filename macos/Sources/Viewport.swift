@@ -237,6 +237,7 @@ final class ModelerView: MTKView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        Perf.shared.count("event")
         let pt = convert(event.locationInWindow, from: nil)
         guard let d = drag else { return }
         switch d {
@@ -330,6 +331,7 @@ final class ModelerView: MTKView {
 
     // trackpad: two fingers orbit, shift + two fingers pan, pinch zooms. A mouse wheel zooms.
     override func scrollWheel(with event: NSEvent) {
+        Perf.shared.count("event")
         if event.hasPreciseScrollingDeltas {
             if event.modifierFlags.contains(.shift) {
                 let b = state.camera.basis, k = state.camera.distance * 0.0025
@@ -356,6 +358,7 @@ final class ModelerView: MTKView {
         case "q": state.localAxes.toggle()
         case "s": state.snap.toggle()
         case "f": state.focusSelected()
+        case "p": state.renderMode = state.renderMode == .path ? .studio : .path
         case "a": state.frameAll()
         case "h": state.toggleHidden()
         case "[": state.moveSelected(-1)
@@ -397,7 +400,8 @@ struct ViewportView: NSViewRepresentable {
         v.delegate = r
         r.overlay = { [unowned v] in v.overlaySegments() }
         context.coordinator.renderer = r
-        state.exportImage = { [unowned v, unowned r] in
+        state.exportImage = { [unowned v, unowned r, unowned state] in
+            if state.renderMode == .path, let img = r.capturePathNow() { return img }
             let s = v.drawableSize
             return r.capture(width: Int(s.width), height: Int(s.height))
         }
