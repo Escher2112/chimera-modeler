@@ -8,6 +8,12 @@ Sculpt with smooth signed-distance shapes in your browser. Drag a part and the f
 an M1 Max). Glass, gold, chrome, lacquer, a glowing core, photon caustics, depth of field. The scene is in
 [examples/](examples/).*
 
+<img src="docs/cornell.png" width="49%" alt="A Cornell box lit through a skylight"> <img src="docs/atelier.png" width="49%" alt="A sunlit room">
+
+*Left: a Cornell box lit only by the sun through a skylight; the light bounces, carrying the orange and blue walls onto
+everything (1000×1000, 1536 samples). Right: a room lit by sun through a window, every shadow filled by bounced light
+(1440×960, 896 samples).*
+
 ![The modeler](docs/screenshot.png)
 
 Free and open source (MIT). No build step and nothing to install: one HTML page, plain JavaScript modules, and a small

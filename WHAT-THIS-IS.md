@@ -68,7 +68,15 @@ version for any computer.
   ~/Library/Application Support/Chimera Modeler. Headless checks: `"Chimera Modeler" --selftest out.txt` = 34/34 (the same
   ray checks as the web version, same hit points to 4 decimals, plus a scene-file decode check);
   `--capture out.png --scene demo|pool|file.json --size WxH` renders without a window. Installed in /Applications.
-- IN FLIGHT: macOS steps 3-5: path tracer + caustics with a GPU time budget, the agent commands built into the app, more checks.
+- 2026-12-04 ~15:10: **macOS step 3 done**: Metal path tracer (compute, a band of rows per frame sized to an 8 ms GPU budget,
+  40 ms with "Render flat out", paused in the background), caustic photons with atomic adds (each splat normalised by its own
+  weights), Render toggle (P), headless `--capture ... --path N`. Panels no longer redraw on every drag event (the scene isn't
+  @Published; they refresh at most 10x a second during a drag); `perf.log` in Application Support records frame timings.
+  Self-test 40/40 (furnace: diffuse 0.985, mirror 1.000, glass 1.000, rough metal 0.83, glow 2.005; caustic energy 2.97 vs 3.00).
+- 2026-12-04 15:20-16:10: **examples/** (orrery 65 parts, Cornell box 12, atelier 55), rendered headless in the app:
+  orrery 1600x1000 1024 spp 500 s; Cornell 1000x1000 1536 spp 942 s. The orrery is on the README.
+- IN FLIGHT: macOS steps 4-5: the agent commands built into the app (same as API.md), more checks; per-ray part lists for big
+  scenes (the 55-65 part examples take about 1 s per sample per megapixel).
 
 ## DON'T DO THIS AGAIN
 - An ACES curve over strong lights washed every colour toward pastel (orange read as yellow). Keep lights moderate and the
