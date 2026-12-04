@@ -123,6 +123,19 @@ export function runSelfTest(view) {
   probe('furnace: clear glass ball ~1', 3, { rough: 0, glass: 1, ior: 1.5 }, '#ffffff', 0.95, 1.03);
   probe('furnace: rough metal ball <= 1', 3, { rough: 0.6, metal: 1 }, '#ffffff', 0.8, 1.03);
   probe('glowing ball gives its glow (dark world)', 2, { rough: 1, glow: 2 }, '#ffffff', 1.95, 2.1);
+  // The caustic map's energy: a flat sheet of "glass" that bends nothing (IOR 1) under a sun straight overhead. Every
+  // photon goes straight through it, so the map under the sheet must equal plain sunlight, 3 x (1, 0.93, 0.84).
+  {
+    const k2 = { light: u.uLightDir.value.clone(), floor: u.uFloorOn.value, floorY: u.uFloorY.value, cos: u.uSunCos.value };
+    u.uLightDir.value.set(0, 1, 0); u.uFloorOn.value = 1; u.uFloorY.value = 0; u.uEnv.value = 0; u.uSunPower.value = 1;
+    u.uSunCos.value = Math.cos((0.5 * Math.PI) / 180);
+    view.setParts([P('box', { size: [0.6, 0.04, 0.6], pos: [0, 0.6, 0], color: '#ffffff', mat: Object.assign(defaultMat(), { glass: 1, ior: 1, rough: 0 }) })]);
+    for (let i = 0; i < 24; i++) view.causticStep(3);
+    const e = view.causticProbe(0, 0, 8), want = [3, 2.79, 2.52];
+    results.push({ name: 'caustic map: light through a flat sheet = plain sunlight', ok: view.causticOn && e.every((v, i) => Math.abs(v / want[i] - 1) < 0.08),
+      kind: 'caustic', got: e.map((x) => +x.toFixed(3)), expect: { kind: 'within 8% of 3, 2.79, 2.52' } });
+    u.uLightDir.value.copy(k2.light); u.uFloorOn.value = k2.floor; u.uFloorY.value = k2.floorY; u.uSunCos.value = k2.cos;
+  }
   u.uEnv.value = keep.env; u.uSunPower.value = keep.sun; u.uSkyPower.value = keep.sky;
   pu.uBounces.value = keep.bounces; pu.uClampLum.value = keep.clampL; pu.uAperture.value = keep.ap;
 

@@ -44,7 +44,7 @@ export function uid() { return 'p' + Math.random().toString(36).slice(2, 9); }
 
 export function defaultSettings() {
   return {
-    floor: true, floorY: 0, shadows: true, ao: true, lightAz: 35, lightEl: 55, bg: 1, res: 1,
+    floor: true, floorY: 0, floorColor: '#54565a', grid: true, shadows: true, ao: true, lightAz: 35, lightEl: 55, bg: 1, res: 1,
     // the path-traced render (and the exposure, which the studio view uses too)
     env: 'studio', sunSize: 2.5, sunPower: 1, skyPower: 1, exposure: 1, bounces: 6, aperture: 0, maxSamples: 512,
   };
@@ -53,8 +53,8 @@ export const ENVS = ['studio', 'sky', 'dark'];
 
 // Materials. rough 0 = mirror-smooth, 1 = chalky. metal 0/1. glass = how much light goes through (0 opaque, 1 clear);
 // ior = how hard glass bends light (water 1.33, glass 1.5, diamond 2.42). coat = a clear lacquer layer on top (car paint).
-// glow = light it gives off, times its colour.
-export function defaultMat() { return { rough: 0.4, metal: 0, glass: 0, ior: 1.5, coat: 0, glow: 0 }; }
+// glow = light it gives off, times its colour. waves = ripples on its upward faces (water), waveSize = how big they are.
+export function defaultMat() { return { rough: 0.4, metal: 0, glass: 0, ior: 1.5, coat: 0, glow: 0, waves: 0, waveSize: 1 }; }
 export const MAT_PRESETS = {
   plastic:  { label: 'Plastic',       mat: { rough: 0.35 } },
   clay:     { label: 'Clay',          mat: { rough: 0.95 } },
@@ -64,7 +64,7 @@ export const MAT_PRESETS = {
   gold:     { label: 'Gold',          mat: { rough: 0.18, metal: 1 }, color: '#ffe39e' },
   glass:    { label: 'Glass',         mat: { rough: 0, glass: 1, ior: 1.5 }, color: '#ffffff' },
   frosted:  { label: 'Frosted glass', mat: { rough: 0.35, glass: 1, ior: 1.5 }, color: '#ffffff' },
-  water:    { label: 'Water',         mat: { rough: 0, glass: 1, ior: 1.33 }, color: '#dff3f6' },
+  water:    { label: 'Water',         mat: { rough: 0, glass: 1, ior: 1.33, waves: 0.6 }, color: '#dff3f6' },
   diamond:  { label: 'Diamond',       mat: { rough: 0, glass: 1, ior: 2.42 }, color: '#ffffff' },
   glow:     { label: 'Glow',          mat: { rough: 0.5, glow: 3 } },
 };
@@ -107,6 +107,27 @@ export function demoScene() {
   return s;
 }
 
+// Caustics showcase: a pool (its bottom is the floor, so the caustics land on it), water with ripples, and a glass ball.
+export function poolScene() {
+  const s = emptyScene();
+  s.name = 'pool';
+  s.settings.env = 'sky';
+  s.settings.lightAz = 30;
+  s.settings.lightEl = 62;
+  s.settings.sunSize = 0.6;
+  s.settings.bounces = 10;
+  s.settings.floorColor = '#bfe2ec';               // pale pool tiles, so the caustics show
+  s.settings.exposure = 0.8;
+  s.camera = { pos: [2.3, 2.1, 2.7], target: [0.35, 0.15, 0.05] };
+  s.parts = [
+    makePart('box', { name: 'Pool walls', pos: [0, 0.25, 0], size: [1.2, 0.25, 0.8], round: 0.03, color: '#e9eef0', blend: 0, mat: Object.assign(defaultMat(), { rough: 0.6 }) }),
+    makePart('box', { name: 'Pool inside', op: 'subtract', pos: [0, 0.3, 0], size: [1.1, 0.4, 0.7], round: 0, color: '#e9eef0', blend: 0.02 }),
+    makePart('box', { name: 'Water', pos: [0, 0.17, 0], size: [1.095, 0.22, 0.695], round: 0, color: '#dff3f6', blend: 0, mat: presetMat('water') }),
+    makePart('sphere', { name: 'Glass ball', pos: [1.75, 0.3, 0.45], size: [0.3, 0.3, 0.3], color: '#ffffff', blend: 0, mat: presetMat('glass') }),
+  ];
+  return s;
+}
+
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const vec3ok = (v) => Array.isArray(v) && v.length === 3 && v.every(isNum);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -122,6 +143,7 @@ export function sanitizeScene(raw) {
     for (const k of Object.keys(out.settings)) {
       if (typeof src.settings[k] === typeof out.settings[k]) out.settings[k] = src.settings[k];
     }
+    if (!/^#[0-9a-fA-F]{6}$/.test(out.settings.floorColor)) out.settings.floorColor = '#54565a';
     if (!ENVS.includes(out.settings.env)) { warnings.push(`unknown env ${out.settings.env}`); out.settings.env = 'studio'; }
     out.settings.bounces = clamp(Math.round(out.settings.bounces), 1, 16);
     out.settings.maxSamples = clamp(Math.round(out.settings.maxSamples), 1, 100000);
@@ -151,7 +173,7 @@ export function sanitizeScene(raw) {
     if (Array.isArray(p.mirror) && p.mirror.length === 3) q.mirror = p.mirror.map(Boolean);
     if (typeof p.hidden === 'boolean') q.hidden = p.hidden;
     if (p.mat && typeof p.mat === 'object') {
-      const lim = { rough: [0, 1], metal: [0, 1], glass: [0, 1], ior: [1, 3], coat: [0, 1], glow: [0, 100] };
+      const lim = { rough: [0, 1], metal: [0, 1], glass: [0, 1], ior: [1, 3], coat: [0, 1], glow: [0, 100], waves: [0, 3], waveSize: [0.05, 20] };
       for (const [k, [a, b]] of Object.entries(lim)) if (isNum(p.mat[k])) q.mat[k] = clamp(p.mat[k], a, b);
     }
     out.parts.push(q);

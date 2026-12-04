@@ -5,7 +5,7 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { SDFView } from './renderer.js';
 import {
   TYPES, OPS, STYLES, TYPE_INFO, OP_INFO, STYLE_INFO, makePart, sanitizeScene, demoScene, emptyScene, uid,
-  restHeight, sceneBound, MAT_PRESETS, presetMat,
+  restHeight, sceneBound, MAT_PRESETS, presetMat, poolScene,
 } from './scene.js';
 import { ghostGeometry, ghostMaterial } from './ghosts.js';
 import { runSelfTest, runBench } from './selftest.js';
@@ -75,6 +75,7 @@ function syncMirrorGhosts() {
 function draw(q) {
   sizeCanvas(q);
   syncMirrorGhosts();
+  if (view.causticOn && view.causticPasses === 0) view.causticStep(q === 'draft' ? 8 : 4);   // live caustics, coarse while moving
   view.render(q);
   lastQ = q;
   const now = performance.now();
@@ -101,7 +102,10 @@ function drawPath(now) {
   syncMirrorGhosts();
   view.ptUniforms.uFocus.value = focusDistance();
   const n = Math.min(ptSpp, state.doc.settings.maxSamples - view.ptFrame);
-  for (let i = 0; i < n; i++) view.ptStep();
+  for (let i = 0; i < n; i++) {
+    if (view.causticOn && view.causticPasses < 600) view.causticStep(3);   // the caustic map sharpens alongside the render
+    view.ptStep();
+  }
   view.ptDisplay();
   lastQ = 'path';
   // keep the page responsive: more samples per frame while frames are quick, fewer when slow
@@ -130,6 +134,10 @@ function frame(now) {
   }
   if (needDraw || needOverlay) { needDraw = needOverlay = false; draw(moving ? 'draft' : 'final'); }
   else if (!moving && lastQ === 'draft') draw('final');
+  else if (!moving && view.causticOn && view.causticPasses < 48) {   // still: let the caustics fill in
+    view.causticStep(3); view.causticStep(3);
+    draw('final');
+  }
 }
 function setRenderMode(mode) {
   state.renderMode = mode;
@@ -138,6 +146,7 @@ function setRenderMode(mode) {
   b.textContent = mode === 'path' ? 'Rendering' : 'Render';
   view.ptReset();
   ptSpp = 1;
+  rebuildGhosts(true);
   if (!selected()) renderPanel();
   requestDraw();
 }
@@ -467,6 +476,7 @@ function rebuildGhosts(force = false) {
       }
     }
   }
+  cutGroup.visible = state.renderMode !== 'path';                // a render shows the model, not its construction lines
   const cutters = state.showCutters ? state.doc.parts.filter((q) => (q.op === 'subtract' || q.op === 'intersect') && q.id !== state.selId && !q.hidden) : [];
   const ck = JSON.stringify(cutters.map((q) => [q.id, q.type, q.size, q.pos, q.rot]));
   if (force || ck !== cutKey) {
@@ -701,6 +711,8 @@ function partPanel(panel, p) {
   panel.append(mrow('Bend (IOR)', 'ior', { min: 1, max: 2.5, hardMin: 1, hardMax: 3, tip: 'how strongly glass bends light: water 1.33, glass 1.5, diamond 2.42' }));
   panel.append(mrow('Clear coat', 'coat', { min: 0, max: 1, hardMin: 0, hardMax: 1, tip: 'a glossy lacquer on top, like car paint' }));
   panel.append(mrow('Glow', 'glow', { min: 0, max: 10, step: 0.05, hardMin: 0, hardMax: 100, tip: 'light it gives off, in its own colour' }));
+  panel.append(mrow('Ripples', 'waves', { min: 0, max: 2, hardMin: 0, hardMax: 3, tip: 'ripples on its upper faces, like water; with glass they throw caustics on the floor' }));
+  panel.append(mrow('Ripple size', 'waveSize', { min: 0.1, max: 4, hardMin: 0.05, hardMax: 20 }));
 
   panel.append(h('div', { class: 'sub', text: 'Size' }));
   for (const [label, idx, factor] of info.fields) {
@@ -733,6 +745,11 @@ function scenePanel(panel) {
   panel.append(h('div', { class: 'ptitle' }, h('span', { class: 'scene-ttl', text: 'Scene' })));
   panel.append(h('p', { class: 'note', text: 'Click a shape to select it, then drag it. Add shapes from the left (or keys 1-7).' }));
   panel.append(toggleRow('Floor', () => s.floor, (v) => { s.floor = v; }));
+  const fc = h('input', { type: 'color', value: s.floorColor });
+  fc.addEventListener('input', () => { s.floorColor = fc.value; liveEdit(); });
+  fc.addEventListener('change', () => commit());
+  panel.append(h('div', { class: 'row' }, h('label', { text: 'Floor colour' }), fc));
+  panel.append(toggleRow('Grid lines', () => s.grid !== false, (v) => { s.grid = v; }));
   panel.append(numRow('Floor height', () => s.floorY, (v) => { s.floorY = v; }, { min: -2, max: 2, step: 0.01, digits: 3 }));
   panel.append(toggleRow('Shadows (studio view)', () => s.shadows, (v) => { s.shadows = v; }));
   panel.append(toggleRow('Contact shading (studio view)', () => s.ao, (v) => { s.ao = v; }, 'ambient occlusion: darkens creases and where things meet'));
@@ -899,7 +916,7 @@ async function openDialog() {
   picked = null;
   let list = [];
   try { list = await (await fetch('/api/scenes')).json(); } catch { toast('Could not reach the server'); return; }
-  const items = [{ name: 'demo', builtin: true }].concat(list.filter((s) => !s.name.startsWith('_')));
+  const items = [{ name: 'demo', builtin: true }, { name: 'pool', builtin: true }].concat(list.filter((s) => !s.name.startsWith('_')));
   const choice = await modal('Open', h('ul', { class: 'filelist' }, items.map((s) => h('li', {
     onclick: (e) => { e.currentTarget.closest('.box').querySelectorAll('li').forEach((li) => li.classList.remove('on')); e.currentTarget.classList.add('on'); picked = s; },
     ondblclick: () => { picked = s; $('modal').querySelector('.btns .primary').click(); },
@@ -908,7 +925,7 @@ async function openDialog() {
   [{ label: 'Cancel', value: null }, { label: 'Open', value: () => picked, primary: true }]);
   if (!choice) return;
   if (!(await guardUnsaved())) return;
-  if (choice.builtin) { loadDoc(demoScene(), ''); commitAutosaveNow(); return; }
+  if (choice.builtin) { loadDoc(choice.name === 'pool' ? poolScene() : demoScene(), ''); commitAutosaveNow(); return; }
   try {
     const r = await fetch('/api/scenes/' + encodeURIComponent(choice.name));
     if (!r.ok) throw new Error(await r.text());
@@ -1031,6 +1048,7 @@ async function start() {
       if (r.ok) { loadDoc(await r.json(), want); loaded = true; }
     } catch { /* fall through */ }
   }
+  if (!loaded && params.has('pool')) { loadDoc(poolScene(), ''); loaded = true; }
   if (!loaded && !params.has('demo') && !params.has('selftest') && !params.has('bench')) {
     try {
       const r = await fetch('/api/scenes/_autosave');

@@ -1,7 +1,7 @@
 // Chimera modeler: the viewport. A three.js renderer whose background quad is the SDF ray marcher. It writes depth,
 // so ordinary three.js objects (the move/rotate handles now, meshes later) sit in the same space.
 import * as THREE from '../vendor/three/three.module.js';
-import { VERT, FRAG, PT_FRAG, DISPLAY_FRAG } from './shader.js';
+import { VERT, FRAG, PT_FRAG, DISPLAY_FRAG, PHOTON_VERT, PHOTON_FRAG } from './shader.js';
 import { TYPES, OPS, STYLES, STYLE_INFO, ENVS, boundRadius, sceneBound, hexToLinear } from './scene.js';
 
 export const MAXP = 1024;     // rows in the part texture
@@ -30,8 +30,9 @@ export function packParts(parts, out) {
     m.makeRotationFromEuler(e);
     const me = m.elements;
     out[o + 8] = me[0]; out[o + 9] = me[1]; out[o + 10] = me[2]; out[o + 11] = p.round || 0;
-    out[o + 12] = me[4]; out[o + 13] = me[5]; out[o + 14] = me[6]; out[o + 15] = 0;
-    out[o + 16] = me[8]; out[o + 17] = me[9]; out[o + 18] = me[10]; out[o + 19] = 0;
+    const wv = p.mat || {};
+    out[o + 12] = me[4]; out[o + 13] = me[5]; out[o + 14] = me[6]; out[o + 15] = wv.waves ?? 0;
+    out[o + 16] = me[8]; out[o + 17] = me[9]; out[o + 18] = me[10]; out[o + 19] = wv.waveSize ?? 1;
     const mt = p.mat || {};
     out[o + 20] = p.size[0]; out[o + 21] = p.size[1]; out[o + 22] = p.size[2]; out[o + 23] = mt.coat ?? 0;
     const c = hexToLinear(p.color);
@@ -72,6 +73,8 @@ export class SDFView {
       uStepScale: U(0.9), uBound: U(new THREE.Vector4(0, 0, 0, 0)), uFloorY: U(0), uFloorOn: U(1),
       uLightDir: U(new THREE.Vector3(0.5, 0.8, 0.4)), uBgLevel: U(1),
       uEnv: U(0), uSunCos: U(Math.cos(2.5 * D2R)), uSunPower: U(1), uSkyPower: U(1), uExposure: U(1),
+      uCaustic: U(null), uRecv: U(new THREE.Vector4(0, 0, 1, 0)), uCausticScale: U(0),
+      uFloorCol: U(new THREE.Vector3(0.09, 0.093, 0.1)), uGridOn: U(1),
       uMode: U(0), uPickNdc: U(new THREE.Vector2()), uPickRo: U(new THREE.Vector3()), uPickRd: U(new THREE.Vector3(0, -1, 0)),
     };
     this.material = new THREE.RawShaderMaterial({
@@ -119,6 +122,31 @@ export class SDFView {
     this.dispQuad.renderOrder = -1000;
     this.dispQuad.visible = false;
     this.scene.add(this.dispQuad);
+    // Caustics: photons from the sun splatted into a floor map (see PHOTON_VERT in shader.js)
+    this.causticRes = 1024;
+    this.causticRT = new THREE.WebGLRenderTarget(this.causticRes, this.causticRes, {
+      type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false,
+    });
+    this.uniforms.uCaustic.value = this.causticRT.texture;
+    this.photonGrid = 384;                                   // 147,456 photons per pass
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.photonGrid * this.photonGrid * 3), 3));
+    this.photonUniforms = Object.assign({}, this.uniforms, {
+      uCaustic: U(null),                                     // never read the map while drawing into it
+      uGrid: U(this.photonGrid), uPass: U(0), uLaunch: U(new THREE.Vector4()), uPointSize: U(4), uTexelW: U(0.01),
+    });
+    this.photonMaterial = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: PHOTON_VERT, fragmentShader: PHOTON_FRAG, uniforms: this.photonUniforms,
+      depthTest: false, depthWrite: false, transparent: true,
+      blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+    });
+    const photons = new THREE.Points(pg, this.photonMaterial);
+    photons.frustumCulled = false;
+    this.photonScene = new THREE.Scene();
+    this.photonScene.add(photons);
+    this.causticOn = false;
+    this.causticPasses = 0;
+
     this.acc = null;
     this.accSize = [0, 0];
     this.ptFrame = 0;
@@ -152,6 +180,59 @@ export class SDFView {
     this.tex.needsUpdate = true;
     const b = sceneBound(parts);
     this.uniforms.uBound.value.set(b[0], b[1], b[2], b[3]);
+    this._causticSetup();
+  }
+
+  // ---------------------------------------------------------------- caustics
+  // Only worth running when something can focus sunlight: glass, or a mirror-like metal.
+  _causticSetup() {
+    const u = this.uniforms;
+    const focuses = this.parts.some((p) => !p.hidden && p.op !== 'subtract' && p.mat && (p.mat.glass > 0 || (p.mat.metal > 0.5 && p.mat.rough < 0.2)));
+    const b = u.uBound.value;
+    this.causticOn = focuses && b.w > 0 && u.uFloorOn.value === 1 && u.uSunPower.value > 0 && u.uEnv.value !== 3;
+    const sd = u.uLightDir.value.clone().normalize();
+    const reach = 1 / Math.max(sd.y / Math.max(Math.hypot(sd.x, sd.z), 1e-3), 0.3);   // light lands further away when the sun is low
+    const half = Math.max(0.5, b.w * (1 + reach));
+    u.uRecv.value.set(b.x, b.z, half, this.causticOn ? 1 : 0);
+    this.photonUniforms.uLaunch.value.set(b.x, b.y, b.z, b.w * 1.05);
+    this.photonUniforms.uTexelW.value = (2 * half) / this.causticRes;
+    this.causticReset();
+  }
+  causticReset() {
+    this.causticPasses = 0;
+    this.uniforms.uCausticScale.value = 0;
+    const old = new THREE.Color(), oldA = this.gl.getClearAlpha();
+    this.gl.getClearColor(old);
+    this.gl.setRenderTarget(this.causticRT);
+    this.gl.setClearColor(0x000000, 0);
+    this.gl.clear(true, false, false);
+    this.gl.setRenderTarget(null);
+    this.gl.setClearColor(old, oldA);
+  }
+  // one more pass of photons; pointSize in map texels (big = smooth but blurry, for while things move)
+  causticStep(pointSize = 3) {
+    if (!this.causticOn) return;
+    this.photonUniforms.uPass.value = this.causticPasses;
+    this.photonUniforms.uPointSize.value = pointSize;
+    const auto = this.gl.autoClear;
+    this.gl.autoClear = false;
+    this.gl.setRenderTarget(this.causticRT);
+    this.gl.render(this.photonScene, this.camera);
+    this.gl.setRenderTarget(null);
+    this.gl.autoClear = auto;
+    this.causticPasses++;
+    this.uniforms.uCausticScale.value = 1 / this.causticPasses;
+  }
+  // the caustic map's average irradiance over a small square of floor around (x, z) (the self-test's energy check)
+  causticProbe(x, z, halfTexels = 6) {
+    const r = this.uniforms.uRecv.value, n = this.causticRes;
+    const cx = Math.round(((x - r.x) / (2 * r.z) + 0.5) * n), cz = Math.round(((z - r.y) / (2 * r.z) + 0.5) * n);
+    const w = halfTexels * 2 + 1;
+    const buf = new Uint16Array(w * w * 4);
+    this.gl.readRenderTargetPixels(this.causticRT, cx - halfTexels, cz - halfTexels, w, w, buf);
+    const sum = [0, 0, 0];
+    for (let i = 0; i < w * w; i++) for (let c = 0; c < 3; c++) sum[c] += THREE.DataUtils.fromHalfFloat(buf[i * 4 + c]);
+    return sum.map((v) => (v / (w * w)) * this.uniforms.uCausticScale.value);
   }
 
   setSettings(s) {
@@ -161,6 +242,8 @@ export class SDFView {
     const az = s.lightAz * D2R, el = s.lightEl * D2R;
     u.uLightDir.value.set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
     u.uBgLevel.value = s.bg;
+    u.uFloorCol.value.fromArray(hexToLinear(s.floorColor || '#54565a'));
+    u.uGridOn.value = s.grid === false ? 0 : 1;
     u.uEnv.value = Math.max(0, ENVS.indexOf(s.env));
     u.uSunCos.value = Math.cos(Math.max(0.05, s.sunSize) * D2R);
     u.uSunPower.value = s.sunPower;
@@ -170,6 +253,7 @@ export class SDFView {
     this.ptUniforms.uAperture.value = s.aperture;
     this.shadows = !!s.shadows;
     this.ao = !!s.ao;
+    this._causticSetup();
   }
 
   // ---------------------------------------------------------------- path tracing

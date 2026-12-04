@@ -55,7 +55,20 @@ uniform vec2 uPickNdc;
 uniform vec3 uPickRo;
 uniform vec3 uPickRd;
 
+uniform sampler2D uCaustic;   // light focused onto the floor by glass and water (sum of photon passes)
+uniform vec4 uRecv;           // the patch of floor it covers: centre x, centre z, half size; w = 1 when it holds anything
+uniform float uCausticScale;  // 1 / number of photon passes
+uniform vec3 uFloorCol;       // the floor's colour (linear)
+uniform int uGridOn;
+
 const float PI = 3.14159265358979;
+
+vec3 causticAt(vec2 xz) {
+  if (uRecv.w <= 0.0) return vec3(0.0);
+  vec2 uv = (xz - uRecv.xy) / (2.0 * uRecv.z) + 0.5;
+  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.0);
+  return texture(uCaustic, uv).rgb * uCausticScale;    // irradiance on the floor
+}
 
 vec4 T(int i, int k) { return texelFetch(uParts, ivec2(k, i), 0); }
 
@@ -155,20 +168,39 @@ float mapD(vec3 p) {
   return d;
 }
 
-struct Mat { vec3 col; float rough; float metal; float glass; float ior; float glow; float coat; };
+struct Mat { vec3 col; float rough; float metal; float glass; float ior; float glow; float coat; float waves; float wsize; };
 Mat partMat(int i) {
   vec4 t5 = T(i, 5), t6 = T(i, 6), t7 = T(i, 7);
-  return Mat(t6.rgb, t6.w, t7.x, t7.y, t7.z, t7.w, t5.w);
+  return Mat(t6.rgb, t6.w, t7.x, t7.y, t7.z, t7.w, t5.w, T(i, 3).w, T(i, 4).w);
 }
 Mat mixMat(Mat a, Mat b, float w) {
   return Mat(mix(a.col, b.col, w), mix(a.rough, b.rough, w), mix(a.metal, b.metal, w), mix(a.glass, b.glass, w),
-             mix(a.ior, b.ior, w), mix(a.glow, b.glow, w), mix(a.coat, b.coat, w));
+             mix(a.ior, b.ior, w), mix(a.glow, b.glow, w), mix(a.coat, b.coat, w), mix(a.waves, b.waves, w), mix(a.wsize, b.wsize, w));
+}
+// Ripples: a sum of six sine waves across the world's x-z, applied to the normals of upward faces (the shape itself
+// stays flat, so it costs nothing to march). The photon pass bends light by the same normals, so caustics match.
+vec2 waveGrad(vec2 x) {
+  vec2 g = vec2(0.0);
+  for (int i = 0; i < 6; i++) {
+    float fi = float(i);
+    float ang = fi * 2.39996 + 0.4;
+    vec2 dir = vec2(cos(ang), sin(ang));
+    float k = 2.0 * PI / (0.55 * pow(0.7, fi));          // wavelengths 0.55, 0.39, 0.27, ...
+    float amp = 0.012 * pow(0.68, fi);
+    g += amp * k * dir * cos(k * dot(dir, x) + fi * 1.7);
+  }
+  return g;                                             // slopes stay the same whatever the size
+}
+vec3 waveNormal(vec3 n, vec3 p, Mat m) {
+  if (m.waves <= 0.0) return n;
+  vec2 g = waveGrad(p.xz / max(m.wsize, 0.05));
+  return normalize(n + m.waves * smoothstep(0.3, 0.8, n.y) * vec3(-g.x, 0.0, -g.y));
 }
 
 // distance plus the material here and the index of the part that owns this point (for picking)
 float mapM(vec3 p, out Mat m, out int idx) {
   float d = 1e9;
-  m = Mat(vec3(0.5), 0.4, 0.0, 0.0, 1.5, 0.0, 0.0);
+  m = Mat(vec3(0.5), 0.4, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 1.0);
   idx = -1;
   for (int i = 0; i < uCount; i++) {
     vec4 t1 = T(i, 1);
@@ -272,12 +304,15 @@ vec3 envSky(vec3 rd) {
 // the floor's colour: grey with a grid; the X axis line orange, the Z axis line blue (colour-blind safe: no red/green)
 vec3 floorAlbedo(vec2 g, float fw) {
   fw = max(fw, 1e-5);
-  vec3 base = vec3(0.09, 0.093, 0.10);
+  vec3 base = uFloorCol;
+  if (uGridOn == 0) return base;
   vec2 a = abs(fract(g - 0.5) - 0.5) / fw;
   vec2 a4 = abs(fract(g * 4.0 - 0.5) - 0.5) / (fw * 4.0);
   float major = 1.0 - min(min(a.x, a.y), 1.0);
   float minor = (1.0 - min(min(a4.x, a4.y), 1.0)) * clamp(1.0 - 8.0 * fw, 0.0, 1.0);
-  base += vec3(0.05, 0.053, 0.06) * major + vec3(0.016, 0.017, 0.02) * minor;
+  float lum = dot(base, vec3(0.2126, 0.7152, 0.0722));
+  vec3 line = lum > 0.25 ? base * 0.72 : base * 1.6 + 0.01;   // dark lines on a light floor, light lines on a dark one
+  base = mix(base, line, major * 0.9 + minor * 0.3);
   vec2 ax = abs(g) / fw;
   base = mix(base, vec3(0.50, 0.24, 0.04), (1.0 - min(ax.y, 1.0)) * 0.8);
   base = mix(base, vec3(0.05, 0.17, 0.50), (1.0 - min(ax.x, 1.0)) * 0.8);
@@ -397,6 +432,7 @@ vec3 shadeFloor(vec3 p, vec3 rd, float t) {
   }
   vec3 lin = vec3(0.30, 0.33, 0.40) * ao * uSkyPower + max(L.y, 0.0) * sh * vec3(1.0, 0.96, 0.90) * uSunPower;
   vec3 c = alb * lin;
+  c += alb * causticAt(p.xz) * (1.0 / 3.0);   // the studio sun gives albedo x 1 where the path tracer gives albedo x 3/pi
   float fog = 1.0 - exp(-0.035 * t);
   return mix(c, envSky(rd) * uBgLevel, clamp(fog, 0.0, 1.0));
 }
@@ -449,7 +485,7 @@ void main() {
     vec3 p = ro + rd * tHit;
     Mat m; int idx;
     mapM(p, m, idx);
-    vec3 n = calcNormal(p, clamp(0.5 * uPixEps * tHit, 2e-4, 5e-3));
+    vec3 n = waveNormal(calcNormal(p, clamp(0.5 * uPixEps * tHit, 2e-4, 5e-3)), p, m);
     col = shadePart(p, n, rd, m);
     tDepth = tHit;
   } else if (tFloor > 0.0) {
@@ -532,11 +568,12 @@ bool occluded(vec3 ro, vec3 rd) {
 vec3 trace(vec3 ro, vec3 rd) {
   vec3 L = vec3(0.0), thr = vec3(1.0);
   bool inside = false, lastSpec = true;     // lastSpec: the sun's disc may be counted when a ray hits it
+  bool floorBounce = false;                 // after a diffuse bounce off the floor, sunlight through glass is the caustic map's job
   vec3 sd = sunDir();
   for (int b = 0; b < 32; b++) {
     if (b >= uBounces) break;
-    float tF = -1.0;
-    if (!inside && uFloorOn == 1 && rd.y < -1e-6 && ro.y > uFloorY) tF = (uFloorY - ro.y) / rd.y;
+    float tF = -1.0;                         // the floor stops rays even inside water that stands on it
+    if (uFloorOn == 1 && rd.y < -1e-6 && ro.y > uFloorY) tF = (uFloorY - ro.y) / rd.y;
     float tH = -1.0;
     if (uCount > 0 && uBound.w > 0.0) {
       vec2 tb = sphIntersect(ro, rd, uBound.xyz, uBound.w);
@@ -548,7 +585,8 @@ vec3 trace(vec3 ro, vec3 rd) {
     }
     if (tH < 0.0 && tF < 0.0) {
       vec3 e = envSky(rd);
-      if (lastSpec && uSunPower > 0.0 && uEnv != 3 && dot(rd, sd) > uSunCos) e += sunRad();
+      bool viaMap = floorBounce && uRecv.w > 0.0;
+      if (lastSpec && !viaMap && uSunPower > 0.0 && uEnv != 3 && dot(rd, sd) > uSunCos) e += sunRad();
       if (b == 0) e *= uBgLevel;            // the backdrop the camera sees directly
       L += thr * e;
       break;
@@ -557,21 +595,23 @@ vec3 trace(vec3 ro, vec3 rd) {
     float t = isFloor ? tF : tH;
     vec3 p = ro + rd * t;
     Mat m; vec3 n;
+    Mat medium;                               // what we were travelling through (for its tint)
+    if (inside) { int i2; mapM(ro, medium, i2); thr *= pow(max(medium.col, vec3(0.002)), vec3(t * uAbsorb)); }
     if (isFloor) {
       n = vec3(0.0, 1.0, 0.0);
-      m = Mat(floorAlbedo(p.xz, uPixEps * t * 1.5), 1.0, 0.0, 0.0, 1.5, 0.0, 0.0);
+      m = Mat(floorAlbedo(p.xz, uPixEps * t * 1.5), 1.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 1.0);
+      L += thr * m.col / PI * causticAt(p.xz);  // sunlight focused here by glass and water
     } else {
       int idx;
       mapM(p, m, idx);
-      n = calcNormal(p, clamp(0.5 * uPixEps * t, 2e-4, 5e-3));
+      n = waveNormal(calcNormal(p, clamp(0.5 * uPixEps * t, 2e-4, 5e-3)), p, m);
     }
-    if (inside) thr *= pow(max(m.col, vec3(0.002)), vec3(t * uAbsorb));   // light tinted by travelling through coloured glass
     if (m.glow > 0.0 && !inside) L += thr * m.col * m.glow;
     vec3 wo = -rd;
     float eps = max(2e-3, uPixEps * t);
 
     // glass: reflect or refract (Fresnel decides), rough glass tilts the surface per microfacet
-    if (inside || (m.glass > 0.0 && rnd() < m.glass)) {
+    if (!isFloor && (inside || (m.glass > 0.0 && rnd() < m.glass))) {
       bool entering = dot(n, wo) > 0.0;
       vec3 nf = entering ? n : -n;
       float eta = entering ? 1.0 / m.ior : m.ior;
@@ -635,6 +675,7 @@ vec3 trace(vec3 ro, vec3 rd) {
       rd = cosineSample(nf);
       thr *= diffAlb / (1.0 - pSpec);
       lastSpec = false;
+      if (isFloor) floorBounce = true;
     }
     ro = p + nf * eps;
     if (b >= 3) {                            // Russian roulette: end weak paths early, without bias
@@ -685,5 +726,126 @@ out vec4 outColor;
 void main() {
   vec3 c = texelFetch(uAccum, ivec2(gl_FragCoord.xy), 0).rgb * uInvSamples;
   outColor = vec4(finish(c), 1.0);
+}
+`;
+
+// ============================================================== caustics: photons from the sun, splatted onto the floor
+// Each vertex is one photon. It starts on a square facing the sun, big enough to cover the scene, and travels with the
+// sunlight. It dies on anything that isn't glass or a mirror (that light is already counted as direct sunlight); through
+// glass and water it refracts or reflects (Fresnel decides) and is tinted on the way. If it reaches the floor after at
+// least one such bounce, it is drawn there as a small soft dot, added into the caustic map. The dot's weight integrates
+// to the photon's power, so the map holds irradiance (the self-test checks this with a sheet of "glass" that bends nothing).
+export const PHOTON_VERT = COMMON + /* glsl */`
+in vec3 position;
+uniform int uGrid;            // photons per side, per pass
+uniform int uPass;
+uniform vec4 uLaunch;         // centre and radius of the area the photons start over
+uniform float uPointSize;
+out vec3 vPow;
+
+uint gSeed;
+uint pcg(uint v) {
+  uint s = v * 747796405u + 2891336453u;
+  uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+float rnd() { gSeed = pcg(gSeed); return float(gSeed) * (1.0 / 4294967296.0); }
+vec3 coneSample(vec3 dir, float cosMax) {
+  float c = 1.0 - rnd() * (1.0 - cosMax);
+  float s = sqrt(max(0.0, 1.0 - c * c));
+  float phi = 2.0 * PI * rnd();
+  return basisFrom(dir) * vec3(s * cos(phi), s * sin(phi), c);
+}
+float fresnelDielectric(float cosi, float eta) {
+  float sint2 = eta * eta * (1.0 - cosi * cosi);
+  if (sint2 >= 1.0) return 1.0;
+  float cost = sqrt(1.0 - sint2);
+  float rs = (eta * cosi - cost) / (eta * cosi + cost);
+  float rp = (cosi - eta * cost) / (cosi + eta * cost);
+  return 0.5 * (rs * rs + rp * rp);
+}
+
+void main() {
+  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);    // off screen unless it lands
+  gl_PointSize = uPointSize;
+  vPow = vec3(0.0);
+  int id = gl_VertexID;
+  gSeed = pcg(uint(id) * 9781u + pcg(uint(uPass) * 6271u + 17u));
+  vec3 sd = sunDir();
+  mat3 B = basisFrom(sd);
+  vec2 o = ((vec2(float(id % uGrid), float(id / uGrid)) + vec2(rnd(), rnd())) / float(uGrid)) * 2.0 - 1.0;
+  float R = uLaunch.w;
+  vec3 ro = uLaunch.xyz + sd * (2.5 * R) + (B[0] * o.x + B[1] * o.y) * R;
+  vec3 rd = -coneSample(sd, uSunCos);
+  vec3 thr = sunIrr() * (4.0 * R * R) / float(uGrid * uGrid);    // the power each photon carries
+  bool inside = false;
+  int bounces = 0;
+  for (int b = 0; b < 12; b++) {
+    float tF = -1.0;
+    if (uFloorOn == 1 && rd.y < -1e-6 && ro.y > uFloorY) tF = (uFloorY - ro.y) / rd.y;
+    float tH = -1.0;
+    if (uCount > 0 && uBound.w > 0.0) {
+      vec2 tb = sphIntersect(ro, rd, uBound.xyz, uBound.w);
+      if (tb.y > 0.0) {
+        float t0 = max(tb.x, 0.0), t1 = tb.y;
+        if (tF > 0.0) t1 = min(t1, tF);
+        if (t1 > t0) tH = marchS(ro, rd, t0, t1, inside ? -1.0 : 1.0);
+      }
+    }
+    if (tH < 0.0 && tF < 0.0) return;                 // flew off into the sky
+    float t = tH < 0.0 ? tF : tH;
+    vec3 p = ro + rd * t;
+    if (inside) { Mat md; int i2; mapM(ro, md, i2); thr *= pow(max(md.col, vec3(0.002)), vec3(t)); }
+    if (tH < 0.0) {                                    // the floor
+      if (bounces == 0) return;                       // plain sunlight: the shadow rays already count it
+      vec2 uv = (p.xz - uRecv.xy) / (2.0 * uRecv.z) + 0.5;
+      if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return;
+      gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+      vPow = thr;
+      return;
+    }
+    Mat m; int idx;
+    mapM(p, m, idx);
+    vec3 n = waveNormal(calcNormal(p, 1e-3), p, m);
+    vec3 wo = -rd;
+    float eps = 2e-3;
+    if (inside || (m.glass > 0.0 && rnd() < m.glass)) {
+      bool entering = dot(n, wo) > 0.0;
+      vec3 nf = entering ? n : -n;
+      float eta = entering ? 1.0 / m.ior : m.ior;
+      float F = fresnelDielectric(clamp(dot(wo, nf), 0.0, 1.0), eta);
+      vec3 tdir = refract(rd, nf, eta);
+      if (rnd() < F || dot(tdir, tdir) < 1e-6) { rd = reflect(rd, nf); ro = p + nf * eps; }
+      else { rd = normalize(tdir); ro = p - nf * eps; inside = !inside; }
+      bounces++;
+      continue;
+    }
+    if (m.metal > 0.5 && m.rough < 0.2) {             // a mirror-like metal also focuses light
+      vec3 nf = dot(n, wo) > 0.0 ? n : -n;
+      vec3 F0 = mix(vec3(0.04), m.col, m.metal);
+      thr *= F0 + (1.0 - F0) * pow(1.0 - clamp(dot(nf, wo), 0.0, 1.0), 5.0);
+      rd = reflect(rd, nf);
+      ro = p + nf * eps;
+      bounces++;
+      continue;
+    }
+    return;                                            // anything else soaks it up
+  }
+}
+`;
+
+export const PHOTON_FRAG = /* glsl */`
+precision highp float;
+uniform float uPointSize;
+uniform float uTexelW;        // world size of one caustic-map texel
+in vec3 vPow;
+out vec4 outColor;
+void main() {
+  vec2 q = gl_PointCoord * 2.0 - 1.0;
+  float d2 = dot(q, q);
+  if (d2 > 1.0) discard;
+  float rw = 0.5 * uPointSize * uTexelW;              // the dot's radius in world units
+  // Epanechnikov kernel 2/(pi r^2) (1 - d^2): it integrates to 1 over the dot, so the map holds irradiance
+  outColor = vec4(vPow * (2.0 / (3.14159265358979 * rw * rw)) * (1.0 - d2), 1.0);
 }
 `;
