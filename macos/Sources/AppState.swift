@@ -1,0 +1,309 @@
+// Chimera Modeler (macOS): the app's state. The scene, the selection, undo, files and the camera. The renderer and the
+// panels both read this; every change bumps `version`, which is how the renderer knows to draw again.
+import AppKit
+import Foundation
+import QuartzCore
+import UniformTypeIdentifiers
+import simd
+
+enum GizmoMode: String { case move, rotate, size }
+
+struct OrbitCamera: Equatable {
+    var target = SIMD3<Double>(0, 0.45, 0)
+    var yaw = 0.65, pitch = 0.38, distance = 4.0
+    let fov = 40.0                                     // vertical, degrees (same as the web version)
+
+    var position: SIMD3<Double> {
+        target + distance * SIMD3(cos(pitch) * sin(yaw), sin(pitch), cos(pitch) * cos(yaw))
+    }
+    mutating func set(pos: [Double], target t: [Double]) {
+        target = SIMD3(t[0], t[1], t[2])
+        let d = SIMD3(pos[0], pos[1], pos[2]) - target
+        distance = max(simd_length(d), 0.05)
+        pitch = asin(max(-0.999, min(0.999, d.y / distance)))
+        yaw = atan2(d.x, d.z)
+    }
+    var state: CameraState {
+        let p = position
+        let r = { (v: Double) in (v * 10000).rounded() / 10000 }
+        return CameraState(pos: [r(p.x), r(p.y), r(p.z)], target: [r(target.x), r(target.y), r(target.z)])
+    }
+    // right-handed, Y up; the camera looks down its own -Z (as three.js does)
+    var basis: (right: SIMD3<Double>, up: SIMD3<Double>, back: SIMD3<Double>) {
+        let back = simd_normalize(position - target)
+        var right = simd_cross(SIMD3(0, 1, 0), back)
+        if simd_length(right) < 1e-6 { right = SIMD3(1, 0, 0) }
+        right = simd_normalize(right)
+        return (right, simd_cross(back, right), back)
+    }
+    var worldMatrix: simd_float4x4 {
+        let b = basis, p = position
+        let f = { (v: SIMD3<Double>, w: Float) in SIMD4<Float>(Float(v.x), Float(v.y), Float(v.z), w) }
+        return simd_float4x4(columns: (f(b.right, 0), f(b.up, 0), f(b.back, 0), f(p, 1)))
+    }
+    var viewMatrix: simd_float4x4 { worldMatrix.inverse }
+    // perspective with Metal's depth range (0 at near, 1 at far)
+    func projection(aspect: Double) -> simd_float4x4 {
+        let near: Float = 0.05, far: Float = 500
+        let ys = Float(1 / tan(fov * .pi / 360)), xs = ys / Float(aspect), zs = far / (near - far)
+        return simd_float4x4(columns: (SIMD4(xs, 0, 0, 0), SIMD4(0, ys, 0, 0), SIMD4(0, 0, zs, -1), SIMD4(0, 0, zs * near, 0)))
+    }
+}
+
+private struct Snap: Codable { var parts: [Part]; var settings: Settings }
+
+final class AppState: ObservableObject {
+    @Published var doc = demoScene() { didSet { touch() } }
+    @Published var selId: String? { didSet { touch() } }
+    @Published var gizmoMode: GizmoMode = .move { didSet { touch() } }
+    @Published var localAxes = false { didSet { touch() } }
+    @Published var snap = false
+    @Published var newOp = "add"
+    @Published var fileURL: URL?
+    @Published var dirty = false
+    @Published var showCutters = true { didSet { touch() } }
+    @Published var status = ""
+    @Published var canUndo = false
+    @Published var canRedo = false
+    var camera = OrbitCamera() { didSet { touch() } }
+
+    private(set) var version = 0
+    var lastTouch: CFTimeInterval = 0
+    var interacting = false                            // a drag is in progress (draw the quick picture)
+    private var undoStack: [Data] = [], redoStack: [Data] = []
+    private var committed = Data()
+    var exportImage: (() -> CGImage?)?                 // set by the viewport
+    weak var renderer: Renderer?
+
+    init(fresh: Bool = false) {
+        if fresh { load(demoScene(), url: nil); return }        // the headless checks never touch the autosave
+        if let d = try? Data(contentsOf: Self.autosaveURL), let s = try? JSONDecoder().decode(SceneDoc.self, from: d) {
+            load(s, url: nil, dirtyAfter: true)
+        } else {
+            load(demoScene(), url: nil)
+        }
+    }
+
+    func touch() { version &+= 1; lastTouch = CACurrentMediaTime() }
+
+    // ------------------------------------------------------------ undo
+    private func snapshot() -> Data { (try? JSONEncoder().encode(Snap(parts: doc.parts, settings: doc.settings))) ?? Data() }
+    func commit() {
+        let s = snapshot()
+        guard s != committed else { return }
+        undoStack.append(committed)
+        if undoStack.count > 300 { undoStack.removeFirst() }
+        committed = s
+        redoStack.removeAll()
+        dirty = true
+        updateUndoFlags()
+        scheduleAutosave()
+    }
+    private func restore(_ data: Data) {
+        guard let s = try? JSONDecoder().decode(Snap.self, from: data) else { return }
+        doc.parts = s.parts
+        doc.settings = s.settings
+        if let id = selId, !doc.parts.contains(where: { $0.id == id }) { selId = nil }
+        dirty = true
+        updateUndoFlags()
+        scheduleAutosave()
+    }
+    func undo() {
+        guard !interacting, let prev = undoStack.popLast() else { return }
+        redoStack.append(committed); committed = prev; restore(prev)
+    }
+    func redo() {
+        guard !interacting, let next = redoStack.popLast() else { return }
+        undoStack.append(committed); committed = next; restore(next)
+    }
+    private func updateUndoFlags() { canUndo = !undoStack.isEmpty; canRedo = !redoStack.isEmpty }
+
+    // ------------------------------------------------------------ the document
+    func load(_ s: SceneDoc, url: URL?, dirtyAfter: Bool = false) {
+        doc = s
+        fileURL = url
+        selId = nil
+        undoStack.removeAll(); redoStack.removeAll()
+        committed = snapshot()
+        updateUndoFlags()
+        dirty = dirtyAfter
+        if let c = s.camera { camera.set(pos: c.pos, target: c.target) }
+    }
+    var selectedIndex: Int? { selId.flatMap { id in doc.parts.firstIndex { $0.id == id } } }
+    var selectedPart: Part? { selectedIndex.map { doc.parts[$0] } }
+
+    func select(_ id: String?) { selId = id.flatMap { i in doc.parts.contains { $0.id == i } ? i : nil } }
+
+    private func uniqueName(_ base: String) -> String {
+        let names = Set(doc.parts.map(\.name))
+        if !names.contains(base) { return base }
+        var i = 2
+        while names.contains("\(base) \(i)") { i += 1 }
+        return "\(base) \(i)"
+    }
+
+    func addPart(_ type: String) {
+        var p = Part(type: type)
+        p.op = newOp
+        let t = camera.target
+        p.pos = [r4(t.x), r4(max(t.y, restHeight(type, p.size) + doc.settings.floorY)), r4(t.z)]
+        p.name = uniqueName(typeInfo[type]!.label)
+        if let i = selectedIndex { doc.parts.insert(p, at: i + 1) } else { doc.parts.append(p) }
+        selId = p.id
+        commit()
+    }
+    func duplicate() {
+        guard let i = selectedIndex else { return }
+        var q = doc.parts[i]
+        q.id = newId()
+        q.name = uniqueName(q.name.replacingOccurrences(of: #" \d+$"#, with: "", options: .regularExpression))
+        q.pos[0] = r4(q.pos[0] + 0.15)
+        doc.parts.insert(q, at: i + 1)
+        selId = q.id
+        commit()
+    }
+    func deleteSelected() {
+        guard let i = selectedIndex else { return }
+        doc.parts.remove(at: i)
+        selId = doc.parts.isEmpty ? nil : doc.parts[min(i, doc.parts.count - 1)].id
+        commit()
+    }
+    func moveSelected(_ dir: Int) {
+        guard let i = selectedIndex, i + dir >= 0, i + dir < doc.parts.count else { return }
+        doc.parts.swapAt(i, i + dir)
+        commit()
+    }
+    func toggleHidden(_ id: String? = nil) {
+        guard let i = (id.flatMap { x in doc.parts.firstIndex { $0.id == x } }) ?? selectedIndex else { return }
+        doc.parts[i].hidden.toggle()
+        commit()
+    }
+    func setType(_ type: String) {
+        guard let i = selectedIndex, doc.parts[i].type != type, let info = typeInfo[type] else { return }
+        let old = typeInfo[doc.parts[i].type]!.label
+        let renamed = doc.parts[i].name.range(of: "^\(old)( \\d+)?$", options: .regularExpression) == nil
+        doc.parts[i].type = type
+        doc.parts[i].size = info.size
+        doc.parts[i].round = info.round ? (doc.parts[i].round > 0 ? doc.parts[i].round : 0.04) : 0
+        if !renamed { doc.parts[i].name = uniqueName(info.label) }
+        commit()
+    }
+    func applyPreset(_ key: String) {
+        guard let i = selectedIndex, let p = preset(key) else { return }
+        doc.parts[i].mat = p.mat
+        if let c = p.color { doc.parts[i].color = c }
+        commit()
+    }
+    func focusSelected() { if let p = selectedPart { camera.target = SIMD3(p.pos[0], p.pos[1], p.pos[2]) } }
+    func frameAll() {
+        let b = sceneBound(doc.parts)
+        guard b.w > 0 else { return }
+        camera.target = SIMD3(Double(b.x), Double(b.y), Double(b.z))
+        camera.distance = Double(b.w) / sin(camera.fov * .pi / 360) * 1.05
+    }
+
+    // ------------------------------------------------------------ files
+    static var folder: URL {
+        let u = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Chimera Modeler")
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+    static var autosaveURL: URL { folder.appendingPathComponent("autosave.json") }
+    static var scenesFolder: URL {
+        let u = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Chimera Modeler")
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+    private var autosaveWork: DispatchWorkItem?
+    func scheduleAutosave() {
+        autosaveWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.autosaveNow() }
+        autosaveWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: w)
+    }
+    func autosaveNow() {
+        var d = doc
+        d.camera = camera.state
+        if let data = try? encoded(d) { try? data.write(to: Self.autosaveURL, options: .atomic) }
+    }
+    func encoded(_ d: SceneDoc) throws -> Data {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try e.encode(d)
+    }
+
+    func newScene() {
+        guard confirmDiscard() else { return }
+        load(emptyScene(), url: nil)
+        camera = OrbitCamera()
+    }
+    func loadBuiltIn(_ s: SceneDoc) {
+        guard confirmDiscard() else { return }
+        load(s, url: nil)
+    }
+    func open() {
+        guard confirmDiscard() else { return }
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.json]
+        p.directoryURL = Self.scenesFolder
+        guard p.runModal() == .OK, let url = p.url else { return }
+        do {
+            let s = try JSONDecoder().decode(SceneDoc.self, from: Data(contentsOf: url))
+            load(s, url: url)
+        } catch {
+            alert("Couldn't open \(url.lastPathComponent)", "\(error.localizedDescription)")
+        }
+    }
+    func save(as saveAs: Bool = false) {
+        var url = fileURL
+        if url == nil || saveAs {
+            let p = NSSavePanel()
+            p.allowedContentTypes = [.json]
+            p.directoryURL = Self.scenesFolder
+            p.nameFieldStringValue = (doc.name.isEmpty ? "my-model" : doc.name) + ".json"
+            guard p.runModal() == .OK, let u = p.url else { return }
+            url = u
+        }
+        guard let u = url else { return }
+        var d = doc
+        d.name = u.deletingPathExtension().lastPathComponent
+        d.camera = camera.state
+        do {
+            try encoded(d).write(to: u, options: .atomic)
+            doc.name = d.name
+            fileURL = u
+            dirty = false
+            status = "Saved \(u.lastPathComponent)"
+        } catch {
+            alert("Couldn't save", error.localizedDescription)
+        }
+    }
+    func exportPNG() {
+        guard let img = exportImage?() else { return }
+        let p = NSSavePanel()
+        p.allowedContentTypes = [.png]
+        p.directoryURL = Self.scenesFolder
+        p.nameFieldStringValue = (doc.name.isEmpty ? "chimera" : doc.name) + ".png"
+        guard p.runModal() == .OK, let u = p.url else { return }
+        let rep = NSBitmapImageRep(cgImage: img)
+        if let data = rep.representation(using: .png, properties: [:]) { try? data.write(to: u) }
+        status = "Saved \(u.lastPathComponent)"
+    }
+    private func confirmDiscard() -> Bool {
+        guard dirty, fileURL != nil else { return true }
+        let a = NSAlert()
+        a.messageText = "\(doc.name.isEmpty ? "This model" : doc.name) has unsaved changes"
+        a.informativeText = "Throw them away?"
+        a.addButton(withTitle: "Throw away")
+        a.addButton(withTitle: "Cancel")
+        return a.runModal() == .alertFirstButtonReturn
+    }
+    private func alert(_ title: String, _ text: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.runModal()
+    }
+}
+
+func r4(_ v: Double) -> Double { (v * 10000).rounded() / 10000 }

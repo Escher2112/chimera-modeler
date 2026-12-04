@@ -1,0 +1,309 @@
+// Chimera Modeler (macOS): the scene document. Same format as the web version (SCENE-FORMAT.md): a file saved by one
+// opens in the other. Decoding is forgiving the way web/js/scene.js sanitizeScene is: anything missing gets a default,
+// anything out of range is clamped, unknown parts are dropped with a warning.
+import Foundation
+import simd
+
+let partTypes = ["sphere", "box", "cylinder", "capsule", "torus", "cone", "ellipsoid"]
+let partOps = ["add", "subtract", "intersect", "paint"]
+let blendStyles = ["smooth", "smoother", "round", "chamfer", "goop"]
+let worlds = ["studio", "sky", "dark"]
+
+struct TypeInfo {
+    let label: String
+    let size: [Double]
+    let round: Bool
+    let fields: [(String, Int, Double)]   // label shown, index into size, factor shown
+}
+let typeInfo: [String: TypeInfo] = [
+    "sphere": TypeInfo(label: "Sphere", size: [0.4, 0.4, 0.4], round: false, fields: [("Radius", 0, 1)]),
+    "box": TypeInfo(label: "Box", size: [0.4, 0.3, 0.3], round: true, fields: [("Width", 0, 2), ("Height", 1, 2), ("Depth", 2, 2)]),
+    "cylinder": TypeInfo(label: "Cylinder", size: [0.3, 0.35, 0.3], round: true, fields: [("Radius", 0, 1), ("Height", 1, 2)]),
+    "capsule": TypeInfo(label: "Capsule", size: [0.18, 0.3, 0.18], round: false, fields: [("Radius", 0, 1), ("Length", 1, 2)]),
+    "torus": TypeInfo(label: "Torus", size: [0.4, 0.12, 0], round: false, fields: [("Ring radius", 0, 1), ("Tube radius", 1, 1)]),
+    "cone": TypeInfo(label: "Cone", size: [0.4, 0.4, 0.05], round: false, fields: [("Bottom radius", 0, 1), ("Top radius", 2, 1), ("Height", 1, 2)]),
+    "ellipsoid": TypeInfo(label: "Ellipsoid", size: [0.5, 0.3, 0.35], round: false, fields: [("Radius X", 0, 1), ("Radius Y", 1, 1), ("Radius Z", 2, 1)]),
+]
+let opInfo: [String: (label: String, sym: String, tip: String)] = [
+    "add": ("Add", "+", "adds to everything above it"),
+    "subtract": ("Subtract", "−", "carves out of everything above it"),
+    "intersect": ("Intersect", "∩", "keeps only where it overlaps everything above it"),
+    "paint": ("Paint", "✎", "colours what is above it without changing the shape"),
+]
+// how far apart two distances can be and still blend, in units of the blend size (see web/js/scene.js STYLE_INFO)
+let styleZone: [String: Double] = ["smooth": 4, "smoother": 6, "round": 1 / (1 - 0.5.squareRoot()), "chamfer": 1, "goop": 12]
+let styleLabel: [String: String] = ["smooth": "Smooth", "smoother": "Smoother", "round": "Round", "chamfer": "Chamfer", "goop": "Goop"]
+
+let palette = ["#e0823f", "#4f8fe0", "#e3c25a", "#9b72d8", "#3fbfae", "#d9628f", "#9db85a", "#c9ccd4"]
+private var paletteIndex = 0
+func nextColor() -> String { defer { paletteIndex += 1 }; return palette[paletteIndex % palette.count] }
+func newId() -> String { "p" + String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(7)) }
+
+private extension KeyedDecodingContainer {
+    func num(_ k: Key) -> Double? { (try? decodeIfPresent(Double.self, forKey: k)) ?? nil }
+    func str(_ k: Key) -> String? { (try? decodeIfPresent(String.self, forKey: k)) ?? nil }
+    func bool(_ k: Key) -> Bool? { (try? decodeIfPresent(Bool.self, forKey: k)) ?? nil }
+    func vec3(_ k: Key) -> [Double]? {
+        guard let v = (try? decodeIfPresent([Double].self, forKey: k)) ?? nil, v.count == 3, v.allSatisfy({ $0.isFinite }) else { return nil }
+        return v
+    }
+}
+private func clampD(_ v: Double, _ a: Double, _ b: Double) -> Double { min(b, max(a, v)) }
+
+struct Mat: Codable, Equatable {
+    var rough = 0.4, metal = 0.0, glass = 0.0, ior = 1.5, coat = 0.0, glow = 0.0, waves = 0.0, waveSize = 1.0
+    init() {}
+    init(rough: Double = 0.4, metal: Double = 0, glass: Double = 0, ior: Double = 1.5, coat: Double = 0, glow: Double = 0, waves: Double = 0, waveSize: Double = 1) {
+        self.rough = rough; self.metal = metal; self.glass = glass; self.ior = ior; self.coat = coat; self.glow = glow; self.waves = waves; self.waveSize = waveSize
+    }
+    enum CodingKeys: String, CodingKey { case rough, metal, glass, ior, coat, glow, waves, waveSize }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        rough = clampD(c.num(.rough) ?? 0.4, 0, 1); metal = clampD(c.num(.metal) ?? 0, 0, 1); glass = clampD(c.num(.glass) ?? 0, 0, 1)
+        ior = clampD(c.num(.ior) ?? 1.5, 1, 3); coat = clampD(c.num(.coat) ?? 0, 0, 1); glow = clampD(c.num(.glow) ?? 0, 0, 100)
+        waves = clampD(c.num(.waves) ?? 0, 0, 3); waveSize = clampD(c.num(.waveSize) ?? 1, 0.05, 20)
+    }
+}
+
+struct MatPreset { let key: String; let label: String; let mat: Mat; let color: String? }
+let matPresets: [MatPreset] = [
+    MatPreset(key: "plastic", label: "Plastic", mat: Mat(rough: 0.35), color: nil),
+    MatPreset(key: "clay", label: "Clay", mat: Mat(rough: 0.95), color: nil),
+    MatPreset(key: "paint", label: "Car paint", mat: Mat(rough: 0.45, coat: 1), color: nil),
+    MatPreset(key: "metal", label: "Metal", mat: Mat(rough: 0.3, metal: 1), color: nil),
+    MatPreset(key: "chrome", label: "Chrome", mat: Mat(rough: 0.03, metal: 1), color: "#e6e8ec"),
+    MatPreset(key: "gold", label: "Gold", mat: Mat(rough: 0.18, metal: 1), color: "#ffe39e"),
+    MatPreset(key: "glass", label: "Glass", mat: Mat(rough: 0, glass: 1, ior: 1.5), color: "#ffffff"),
+    MatPreset(key: "frosted", label: "Frosted glass", mat: Mat(rough: 0.35, glass: 1, ior: 1.5), color: "#ffffff"),
+    MatPreset(key: "water", label: "Water", mat: Mat(rough: 0, glass: 1, ior: 1.33, waves: 0.6), color: "#dff3f6"),
+    MatPreset(key: "diamond", label: "Diamond", mat: Mat(rough: 0, glass: 1, ior: 2.42), color: "#ffffff"),
+    MatPreset(key: "glow", label: "Glow", mat: Mat(rough: 0.5, glow: 3), color: nil),
+]
+func preset(_ key: String) -> MatPreset? { matPresets.first { $0.key == key } }
+
+func restHeight(_ type: String, _ s: [Double]) -> Double {
+    if type == "capsule" { return s[1] + s[0] }
+    if type == "sphere" { return s[0] }
+    return s[1]
+}
+
+struct Part: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var type: String
+    var op = "add"
+    var pos: [Double]
+    var rot: [Double] = [0, 0, 0]
+    var size: [Double]
+    var round = 0.0
+    var blend = 0.08
+    var style = "smooth"
+    var color: String
+    var mirror: [Bool] = [false, false, false]
+    var hidden = false
+    var mat = Mat()
+
+    init(type: String) {
+        let info = typeInfo[type]!
+        id = newId(); name = info.label; self.type = type
+        size = info.size; pos = [0, restHeight(type, info.size), 0]
+        round = info.round ? 0.04 : 0
+        color = nextColor()
+    }
+
+    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat }
+    struct Bad: Error { let why: String }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        guard let t = c.str(.type), typeInfo[t] != nil else { throw Bad(why: "unknown type \(c.str(.type) ?? "none")") }
+        self.init(type: t)
+        if let v = c.str(.id), !v.isEmpty { id = String(v.prefix(32)) }
+        if let v = c.str(.name) { name = String(v.prefix(48)) }
+        if let v = c.str(.op), partOps.contains(v) { op = v }
+        if let v = c.str(.style), blendStyles.contains(v) { style = v }
+        if let v = c.vec3(.pos) { pos = v }
+        if let v = c.vec3(.rot) { rot = v }
+        if let v = c.vec3(.size) { size = v.map { clampD($0, 0, 1000) } }
+        if let v = c.num(.round) { round = clampD(v, 0, 1000) }
+        if let v = c.num(.blend) { blend = clampD(v, 0, 1000) }
+        if let v = c.str(.color), v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { color = v.lowercased() }
+        if let v = (try? c.decodeIfPresent([Bool].self, forKey: .mirror)) ?? nil, v.count == 3 { mirror = v }
+        if let v = c.bool(.hidden) { hidden = v }
+        if let v = (try? c.decodeIfPresent(Mat.self, forKey: .mat)) ?? nil { mat = v }
+    }
+
+    // a sphere around the centre that holds the part at any rotation
+    var boundRadius: Double {
+        let s = size
+        switch type {
+        case "sphere": return s[0]
+        case "box": return (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).squareRoot()
+        case "cylinder": return (s[0] * s[0] + s[1] * s[1]).squareRoot()
+        case "capsule": return s[1] + s[0]
+        case "torus": return s[0] + s[1]
+        case "cone": let r = max(s[0], s[2]); return (r * r + s[1] * s[1]).squareRoot()
+        default: return max(s[0], s[1], s[2])
+        }
+    }
+    var mirrorCentres: [[Double]] {
+        var cs = [pos]
+        for a in 0..<3 where mirror[a] { cs += cs.map { var m = $0; m[a] = -m[a]; return m } }
+        return cs
+    }
+}
+
+struct Settings: Codable, Equatable {
+    var floor = true, floorY = 0.0, floorColor = "#54565a", grid = true, shadows = true, ao = true
+    var lightAz = 35.0, lightEl = 55.0, bg = 1.0, res = 1.0
+    var env = "studio", sunSize = 2.5, sunPower = 1.0, skyPower = 1.0, exposure = 1.0, bounces = 6.0, aperture = 0.0, maxSamples = 512.0
+    init() {}
+    enum CodingKeys: String, CodingKey {
+        case floor, floorY, floorColor, grid, shadows, ao, lightAz, lightEl, bg, res, env, sunSize, sunPower, skyPower, exposure, bounces, aperture, maxSamples
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        let z = Settings()
+        floor = c.bool(.floor) ?? z.floor; floorY = c.num(.floorY) ?? z.floorY; grid = c.bool(.grid) ?? z.grid
+        if let v = c.str(.floorColor), v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { floorColor = v }
+        shadows = c.bool(.shadows) ?? z.shadows; ao = c.bool(.ao) ?? z.ao
+        lightAz = c.num(.lightAz) ?? z.lightAz; lightEl = c.num(.lightEl) ?? z.lightEl; bg = c.num(.bg) ?? z.bg; res = c.num(.res) ?? z.res
+        if let v = c.str(.env), worlds.contains(v) { env = v }
+        sunSize = c.num(.sunSize) ?? z.sunSize; sunPower = c.num(.sunPower) ?? z.sunPower; skyPower = c.num(.skyPower) ?? z.skyPower
+        exposure = c.num(.exposure) ?? z.exposure; bounces = clampD((c.num(.bounces) ?? z.bounces).rounded(), 1, 16)
+        aperture = c.num(.aperture) ?? z.aperture; maxSamples = clampD((c.num(.maxSamples) ?? z.maxSamples).rounded(), 1, 100000)
+    }
+}
+
+struct CameraState: Codable, Equatable { var pos: [Double]; var target: [Double] }
+
+struct SceneDoc: Codable, Equatable {
+    var format = "chimera-sdf"
+    var version = 1
+    var name = ""
+    var settings = Settings()
+    var camera: CameraState?
+    var parts: [Part] = []
+    init() {}
+    enum CodingKeys: String, CodingKey { case format, version, name, settings, camera, parts }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        name = String((c.str(.name) ?? "").prefix(64))
+        settings = ((try? c.decodeIfPresent(Settings.self, forKey: .settings)) ?? nil) ?? Settings()
+        camera = (try? c.decodeIfPresent(CameraState.self, forKey: .camera)) ?? nil
+        // each part on its own, so one bad part doesn't lose the scene
+        var out: [Part] = []
+        var ids = Set<String>()
+        if var list = try? c.nestedUnkeyedContainer(forKey: .parts) {
+            while !list.isAtEnd {
+                if var p = try? list.decode(Part.self) {
+                    if ids.contains(p.id) { p.id = newId() }
+                    ids.insert(p.id)
+                    out.append(p)
+                } else if (try? list.decode(Skip.self)) == nil {
+                    break                                   // not even an object: stop rather than loop
+                }
+            }
+        }
+        parts = out
+    }
+    private struct Skip: Decodable {}
+}
+
+func emptyScene() -> SceneDoc { SceneDoc() }
+
+func demoScene() -> SceneDoc {
+    var s = SceneDoc()
+    s.name = "demo"
+    s.camera = CameraState(pos: [2.2, 1.7, 2.9], target: [0, 0.45, 0])
+    var base = Part(type: "box"); base.name = "Base"; base.pos = [0, 0.25, 0]; base.size = [0.6, 0.25, 0.4]; base.round = 0.08; base.color = "#4f6fae"; base.blend = 0; base.mat = preset("paint")!.mat
+    var head = Part(type: "sphere"); head.name = "Head"; head.pos = [0.22, 0.68, 0]; head.size = [0.36, 0.36, 0.36]; head.color = "#e0823f"; head.blend = 0.12; head.mat = preset("plastic")!.mat
+    var ring = Part(type: "torus"); ring.name = "Ring"; ring.pos = [-0.36, 0.62, 0]; ring.rot = [90, 0, 0]; ring.size = [0.24, 0.07, 0]; ring.color = "#ffe39e"; ring.blend = 0.06; ring.mat = preset("gold")!.mat
+    var hole = Part(type: "cylinder"); hole.name = "Hole"; hole.op = "subtract"; hole.pos = [0.22, 0.68, 0]; hole.rot = [90, 0, 0]; hole.size = [0.13, 0.6, 0.13]; hole.round = 0; hole.color = "#c9ccd4"; hole.blend = 0.03
+    var stripe = Part(type: "box"); stripe.name = "Stripe"; stripe.op = "paint"; stripe.pos = [0, 0.22, 0]; stripe.size = [0.7, 0.04, 0.5]; stripe.round = 0; stripe.color = "#e8e8ec"; stripe.blend = 0.01
+    s.parts = [base, head, ring, hole, stripe]
+    return s
+}
+
+func poolScene() -> SceneDoc {
+    var s = SceneDoc()
+    s.name = "pool"
+    s.settings.env = "sky"; s.settings.lightAz = 30; s.settings.lightEl = 62; s.settings.sunSize = 0.6; s.settings.bounces = 10
+    s.settings.floorColor = "#bfe2ec"; s.settings.exposure = 0.8
+    s.camera = CameraState(pos: [2.3, 2.1, 2.7], target: [0.35, 0.15, 0.05])
+    var walls = Part(type: "box"); walls.name = "Pool walls"; walls.pos = [0, 0.25, 0]; walls.size = [1.2, 0.25, 0.8]; walls.round = 0.03; walls.color = "#e9eef0"; walls.blend = 0; walls.mat = Mat(rough: 0.6)
+    var inside = Part(type: "box"); inside.name = "Pool inside"; inside.op = "subtract"; inside.pos = [0, 0.3, 0]; inside.size = [1.1, 0.4, 0.7]; inside.round = 0; inside.color = "#e9eef0"; inside.blend = 0.02
+    var water = Part(type: "box"); water.name = "Water"; water.pos = [0, 0.17, 0]; water.size = [1.095, 0.22, 0.695]; water.round = 0; water.color = "#dff3f6"; water.blend = 0; water.mat = preset("water")!.mat
+    var ball = Part(type: "sphere"); ball.name = "Glass ball"; ball.pos = [1.75, 0.3, 0.45]; ball.size = [0.3, 0.3, 0.3]; ball.color = "#ffffff"; ball.blend = 0; ball.mat = preset("glass")!.mat
+    s.parts = [walls, inside, water, ball]
+    return s
+}
+
+// one sphere around everything that adds material: rays only march inside it
+func sceneBound(_ parts: [Part]) -> SIMD4<Float> {
+    var spheres: [(SIMD3<Double>, Double)] = []
+    for p in parts where !p.hidden && p.op == "add" {
+        let grow = (p.style == "goop" ? 3 : 1.5) * max(p.blend, 0)
+        let r = p.boundRadius + grow + 0.01
+        for c in p.mirrorCentres { spheres.append((SIMD3(c[0], c[1], c[2]), r)) }
+    }
+    guard !spheres.isEmpty else { return .zero }
+    var lo = SIMD3<Double>(repeating: .infinity), hi = SIMD3<Double>(repeating: -.infinity)
+    for (c, r) in spheres { lo = simd_min(lo, c - r); hi = simd_max(hi, c + r) }
+    let ctr = (lo + hi) / 2
+    var r = 0.0
+    for (c, rr) in spheres { r = max(r, simd_length(c - ctr) + rr) }
+    return SIMD4(Float(ctr.x), Float(ctr.y), Float(ctr.z), Float(r))
+}
+
+func hexToLinear(_ hex: String) -> SIMD3<Float> {
+    let n = Int(hex.dropFirst(), radix: 16) ?? 0x808080
+    func lin(_ v: Int) -> Float { let c = Float(v) / 255; return c <= 0.04045 ? c / 12.92 : powf((c + 0.055) / 1.055, 2.4) }
+    return SIMD3(lin((n >> 16) & 255), lin((n >> 8) & 255), lin(n & 255))
+}
+
+// three.js Matrix4.makeRotationFromEuler, order 'XYZ' (copied from three.core.js so both versions turn things the same);
+// returned as rows of R (row-major 3x3)
+func rotationXYZ(_ degrees: [Double]) -> [[Double]] {
+    let x = degrees[0] * .pi / 180, y = degrees[1] * .pi / 180, z = degrees[2] * .pi / 180
+    let a = cos(x), b = sin(x), c = cos(y), d = sin(y), e = cos(z), f = sin(z)
+    let ae = a * e, af = a * f, be = b * e, bf = b * f
+    return [[c * e, -c * f, d],
+            [af + be * d, ae - bf * d, -b * c],
+            [bf - ae * d, be + af * d, a * c]]
+}
+// three.js Euler.setFromRotationMatrix, order 'XYZ'; m = rows of R; result in degrees
+func eulerXYZ(_ m: [[Double]]) -> [Double] {
+    let m13 = m[0][2]
+    let y = asin(max(-1, min(1, m13)))
+    var x: Double, z: Double
+    if abs(m13) < 0.9999999 { x = atan2(-m[1][2], m[2][2]); z = atan2(-m[0][1], m[0][0]) } else { x = atan2(m[2][1], m[1][1]); z = 0 }
+    return [x, y, z].map { ($0 * 180 / .pi * 100).rounded() / 100 }
+}
+
+// The parts as 8 float4 each (the same layout as web/js/renderer.js packParts). rows[r] = index into parts.
+func packParts(_ parts: [Part], into out: inout [SIMD4<Float>]) -> [Int] {
+    var rows: [Int] = []
+    out.removeAll(keepingCapacity: true)
+    for (i, p) in parts.enumerated() where !p.hidden && rows.count < 1024 {
+        let type = partTypes.firstIndex(of: p.type) ?? 0, op = partOps.firstIndex(of: p.op) ?? 0, st = blendStyles.firstIndex(of: p.style) ?? 0
+        let k = max(p.blend, 0)
+        let zone = p.op == "paint" ? k : k * (styleZone[p.style] ?? 4)
+        let mirror = (p.mirror[0] ? 1 : 0) | (p.mirror[1] ? 2 : 0) | (p.mirror[2] ? 4 : 0)
+        let R = rotationXYZ(p.rot)
+        // the shader needs world -> local, q = R^T (p - pos): its rows are the columns of R
+        let col = { (j: Int) -> SIMD3<Float> in SIMD3(Float(R[0][j]), Float(R[1][j]), Float(R[2][j])) }
+        let c = hexToLinear(p.color)
+        let f = { (v: Double) -> Float in Float(v) }
+        out.append(SIMD4(f(p.pos[0]), f(p.pos[1]), f(p.pos[2]), Float(mirror)))
+        out.append(SIMD4(Float(type | (op << 3) | (st << 6)), f(zone), f(p.boundRadius), f(k)))
+        out.append(SIMD4(col(0), f(p.round)))
+        out.append(SIMD4(col(1), f(p.mat.waves)))
+        out.append(SIMD4(col(2), f(p.mat.waveSize)))
+        out.append(SIMD4(f(p.size[0]), f(p.size[1]), f(p.size[2]), f(p.mat.coat)))
+        out.append(SIMD4(c, f(p.mat.rough)))
+        out.append(SIMD4(f(p.mat.metal), f(p.mat.glass), f(p.mat.ior), f(p.mat.glow)))
+        rows.append(i)
+    }
+    if out.isEmpty { out.append(.zero) }   // Metal wants a non-empty buffer
+    return rows
+}

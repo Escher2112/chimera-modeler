@@ -48,6 +48,13 @@ a network you trust.
 
 Handle colours: X orange, Y white, Z blue. They are colour-blind safe, with no red/green pair.
 
+## The macOS app
+
+`macos/` is a native version (Swift, SwiftUI, Metal) with the same scene files and the same maths, so it isn't sharing
+the GPU with a browser. Build it with Xcode: `cd macos && xcodegen && xcodebuild -project ChimeraModeler.xcodeproj
+-scheme ChimeraModeler -configuration Release -derivedDataPath build build`. It has the studio view, the handles and
+the panels now; the path tracer, caustics and agent commands are being ported next.
+
 ## Driving it from scripts and AI agents
 
 The page takes the same commands as its buttons over HTTP, including renders that come back as PNGs:

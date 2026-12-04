@@ -1,0 +1,323 @@
+// Chimera Modeler (macOS): the panels. Tools on the left, the inspector and the parts list on the right, the status line.
+import AppKit
+import SwiftUI
+
+extension Color {
+    init(hex: String) {
+        let n = Int(hex.dropFirst(), radix: 16) ?? 0x808080
+        self.init(.sRGB, red: Double((n >> 16) & 255) / 255, green: Double((n >> 8) & 255) / 255, blue: Double(n & 255) / 255)
+    }
+    var hex: String {
+        let c = NSColor(self).usingColorSpace(.sRGB) ?? .gray
+        let v = { (x: CGFloat) in Int((max(0, min(1, x)) * 255).rounded()) }
+        return String(format: "#%02x%02x%02x", v(c.redComponent), v(c.greenComponent), v(c.blueComponent))
+    }
+}
+private let axisTint: [Color] = [Color(hex: "#ff8c1a"), Color(hex: "#eeeeee"), Color(hex: "#3d8bff")]
+
+struct ContentView: View {
+    @ObservedObject var state: AppState
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Toolbox(state: state).frame(width: 82)
+                Divider()
+                ZStack(alignment: .bottomLeading) {
+                    ViewportView(state: state)
+                    Text("drag a shape to move it · drag empty space or two fingers to orbit · shift: pan · pinch or wheel: zoom · double-click: orbit there")
+                        .font(.caption2).foregroundStyle(.secondary).padding(8).allowsHitTesting(false)
+                }
+                Divider()
+                Inspector(state: state).frame(width: 320)
+            }
+            Divider()
+            StatusLine(state: state)
+        }
+        .toolbar {
+            ToolbarItemGroup {
+                Picker("Handles", selection: $state.gizmoMode) {
+                    Text("Move").tag(GizmoMode.move); Text("Rotate").tag(GizmoMode.rotate); Text("Size").tag(GizmoMode.size)
+                }.pickerStyle(.segmented).help("W · E · R")
+                Toggle("Local", isOn: $state.localAxes).help("handles along the part's own axes (Q)")
+                Toggle("Snap", isOn: $state.snap).help("0.05 steps, 15° turns (S)")
+                Button { state.undo() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(!state.canUndo).help("Undo ⌘Z")
+                Button { state.redo() } label: { Image(systemName: "arrow.uturn.forward") }.disabled(!state.canRedo).help("Redo ⇧⌘Z")
+                Button { state.exportPNG() } label: { Image(systemName: "camera") }.help("Export the picture as a PNG")
+            }
+        }
+        .navigationTitle((state.fileURL?.deletingPathExtension().lastPathComponent ?? (state.doc.name.isEmpty ? "untitled" : state.doc.name)) + (state.dirty ? " •" : ""))
+    }
+}
+
+struct Toolbox: View {
+    @ObservedObject var state: AppState
+    private let icons: [String: String] = ["sphere": "circle", "box": "square", "cylinder": "cylinder", "capsule": "capsule.portrait",
+                                           "torus": "circle.circle", "cone": "triangle", "ellipsoid": "oval"]
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 6) {
+                Text("ADD").font(.caption2).foregroundStyle(.secondary).padding(.top, 8)
+                ForEach(Array(partTypes.enumerated()), id: \.offset) { i, t in
+                    Button { state.addPart(t) } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: icons[t] ?? "questionmark").font(.system(size: 18))
+                            Text(typeInfo[t]!.label).font(.caption2)
+                        }.frame(width: 64, height: 44)
+                    }.buttonStyle(.bordered).help("\(typeInfo[t]!.label) (\(i + 1))")
+                }
+                Text("NEW PARTS").font(.caption2).foregroundStyle(.secondary).padding(.top, 8)
+                ForEach(partOps, id: \.self) { op in
+                    Button { state.newOp = op } label: {
+                        VStack(spacing: 0) { Text(opInfo[op]!.sym).font(.system(size: 15, weight: .bold)); Text(opInfo[op]!.label).font(.caption2) }
+                            .frame(width: 64, height: 36)
+                    }
+                    .buttonStyle(.bordered).tint(state.newOp == op ? .accentColor : nil)
+                    .help("new parts \(opInfo[op]!.tip)")
+                }
+            }.frame(maxWidth: .infinity)
+        }
+    }
+}
+
+// a label, a slider and a number box. Live while you drag; one undo step when you let go or press return.
+struct NumberRow: View {
+    let label: String
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var hard: ClosedRange<Double> = -1e6...1e6
+    var digits = 3
+    var tip = ""
+    var commit: () -> Void
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label).font(.callout).foregroundStyle(.secondary).frame(width: 96, alignment: .leading).help(tip)
+            Slider(value: Binding(get: { min(max(value, range.lowerBound), range.upperBound) }, set: { value = $0 }), in: range,
+                   onEditingChanged: { if !$0 { commit() } })
+            TextField("", value: Binding(get: { value }, set: { value = min(max($0, hard.lowerBound), hard.upperBound) }),
+                      format: .number.precision(.fractionLength(0...digits)))
+                .frame(width: 60).multilineTextAlignment(.trailing).onSubmit(commit)
+        }
+    }
+}
+
+struct Inspector: View {
+    @ObservedObject var state: AppState
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let p = state.selectedPart { PartInspector(state: state, id: p.id) } else { SceneInspector(state: state) }
+                }.padding(10)
+            }.frame(maxHeight: .infinity)
+            Divider()
+            Outliner(state: state).frame(height: 240)
+        }
+    }
+}
+
+struct PartInspector: View {
+    @ObservedObject var state: AppState
+    let id: String
+    @State private var colorWork: DispatchWorkItem?
+
+    private func pb<T>(_ kp: WritableKeyPath<Part, T>, _ fallback: T) -> Binding<T> {
+        Binding(get: { state.doc.parts.first { $0.id == id }?[keyPath: kp] ?? fallback },
+                set: { v in if let i = state.doc.parts.firstIndex(where: { $0.id == id }) { state.doc.parts[i][keyPath: kp] = v } })
+    }
+    private func comp(_ kp: WritableKeyPath<Part, [Double]>, _ j: Int, factor: Double = 1) -> Binding<Double> {
+        Binding(get: { (state.doc.parts.first { $0.id == id }?[keyPath: kp][j] ?? 0) * factor },
+                set: { v in
+                    guard let i = state.doc.parts.firstIndex(where: { $0.id == id }) else { return }
+                    state.doc.parts[i][keyPath: kp][j] = max(kp == \Part.size ? 0 : -1e6, v / factor)
+                    if kp == \Part.size, state.doc.parts[i].type == "sphere" {
+                        let r = state.doc.parts[i].size[0]; state.doc.parts[i].size = [r, r, r]
+                    }
+                })
+    }
+    private func matB(_ kp: WritableKeyPath<Mat, Double>) -> Binding<Double> {
+        Binding(get: { state.doc.parts.first { $0.id == id }?.mat[keyPath: kp] ?? 0 },
+                set: { v in if let i = state.doc.parts.firstIndex(where: { $0.id == id }) { state.doc.parts[i].mat[keyPath: kp] = v } })
+    }
+
+    var body: some View {
+        if let p = state.doc.parts.first(where: { $0.id == id }) {
+            HStack {
+                Text(opInfo[p.op]!.sym).font(.title3.bold())
+                TextField("name", text: pb(\.name, "")).font(.headline).onSubmit { state.commit() }
+            }
+            Picker("", selection: Binding(get: { p.op }, set: { v in pb(\.op, "add").wrappedValue = v; state.commit() })) {
+                ForEach(partOps, id: \.self) { Text(opInfo[$0]!.label).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            Picker("Shape", selection: Binding(get: { p.type }, set: { state.setType($0) })) {
+                ForEach(partTypes, id: \.self) { Text(typeInfo[$0]!.label).tag($0) }
+            }
+            NumberRow(label: p.op == "paint" ? "Softness" : "Blend", value: pb(\.blend, 0), range: 0...0.5, hard: 0...100,
+                      tip: "how far the surface flows into what is above it", commit: state.commit)
+            if p.op != "paint" {
+                Picker("Blend style", selection: Binding(get: { p.style }, set: { v in pb(\.style, "smooth").wrappedValue = v; state.commit() })) {
+                    ForEach(blendStyles, id: \.self) { Text(styleLabel[$0]!).tag($0) }
+                }
+            }
+            ColorPicker("Colour", selection: Binding(get: { Color(hex: p.color) }, set: { c in
+                pb(\.color, "#808080").wrappedValue = c.hex
+                colorWork?.cancel()
+                let w = DispatchWorkItem { state.commit() }
+                colorWork = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: w)
+            }), supportsOpacity: false)
+
+            section("Material")
+            Picker("Preset", selection: Binding(get: { matPresets.first { $0.mat == p.mat && ($0.color == nil || $0.color == p.color) }?.key ?? "" },
+                                                set: { if !$0.isEmpty { state.applyPreset($0) } })) {
+                Text("Custom").tag("")
+                ForEach(matPresets, id: \.key) { Text($0.label).tag($0.key) }
+            }
+            NumberRow(label: "Roughness", value: matB(\.rough), range: 0...1, hard: 0...1, digits: 2, tip: "0 = mirror-smooth, 1 = chalky", commit: state.commit)
+            NumberRow(label: "Metal", value: matB(\.metal), range: 0...1, hard: 0...1, digits: 2, commit: state.commit)
+            NumberRow(label: "Glass", value: matB(\.glass), range: 0...1, hard: 0...1, digits: 2, tip: "how much light goes through it", commit: state.commit)
+            NumberRow(label: "Bend (IOR)", value: matB(\.ior), range: 1...2.5, hard: 1...3, digits: 2, tip: "water 1.33, glass 1.5, diamond 2.42", commit: state.commit)
+            NumberRow(label: "Clear coat", value: matB(\.coat), range: 0...1, hard: 0...1, digits: 2, commit: state.commit)
+            NumberRow(label: "Glow", value: matB(\.glow), range: 0...10, hard: 0...100, digits: 2, commit: state.commit)
+            NumberRow(label: "Ripples", value: matB(\.waves), range: 0...2, hard: 0...3, digits: 2, commit: state.commit)
+            NumberRow(label: "Ripple size", value: matB(\.waveSize), range: 0.1...4, hard: 0.05...20, digits: 2, commit: state.commit)
+
+            section("Size")
+            ForEach(Array(typeInfo[p.type]!.fields.enumerated()), id: \.offset) { _, f in
+                NumberRow(label: f.0, value: comp(\.size, f.1, factor: f.2), range: 0.01...(2 * f.2), hard: 0...1000, commit: state.commit)
+            }
+            if typeInfo[p.type]!.round {
+                NumberRow(label: "Rounding", value: pb(\.round, 0), range: 0...0.4, hard: 0...100, commit: state.commit)
+            }
+
+            section("Place")
+            vec("Position", \.pos, digits: 3)
+            vec("Rotation°", \.rot, digits: 2)
+            HStack {
+                Text("Mirror").font(.callout).foregroundStyle(.secondary).frame(width: 96, alignment: .leading)
+                ForEach(0..<3, id: \.self) { a in
+                    Toggle(["X", "Y", "Z"][a], isOn: Binding(get: { p.mirror[a] }, set: { v in
+                        if let i = state.doc.parts.firstIndex(where: { $0.id == id }) { state.doc.parts[i].mirror[a] = v; state.commit() }
+                    })).toggleStyle(.button).tint(axisTint[a])
+                }
+            }
+            HStack {
+                Button("Duplicate") { state.duplicate() }.help("⌘D")
+                Button(p.hidden ? "Show" : "Hide") { state.toggleHidden(id) }
+                Button("↑") { state.moveSelected(-1) }.help("earlier in the list ([)")
+                Button("↓") { state.moveSelected(1) }.help("later in the list (])")
+                Button("Delete", role: .destructive) { state.deleteSelected() }
+            }.padding(.top, 8)
+            let n = (state.doc.parts.firstIndex { $0.id == id } ?? 0) + 1
+            Text("Part \(n) of \(state.doc.parts.count). \(opInfo[p.op]!.label) \(opInfo[p.op]!.tip).").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func section(_ t: String) -> some View {
+        Text(t.uppercased()).font(.caption2).foregroundStyle(.secondary).padding(.top, 10)
+    }
+    private func vec(_ label: String, _ kp: WritableKeyPath<Part, [Double]>, digits: Int) -> some View {
+        HStack(spacing: 4) {
+            Text(label).font(.callout).foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
+            ForEach(0..<3, id: \.self) { j in
+                TextField("", value: comp(kp, j), format: .number.precision(.fractionLength(0...digits)))
+                    .multilineTextAlignment(.trailing).onSubmit { state.commit() }
+                    .overlay(alignment: .bottom) { Rectangle().fill(axisTint[j]).frame(height: 2) }
+            }
+        }
+    }
+}
+
+struct SceneInspector: View {
+    @ObservedObject var state: AppState
+    private func sb<T>(_ kp: WritableKeyPath<Settings, T>) -> Binding<T> {
+        Binding(get: { state.doc.settings[keyPath: kp] }, set: { state.doc.settings[keyPath: kp] = $0 })
+    }
+    private func toggle(_ t: String, _ kp: WritableKeyPath<Settings, Bool>) -> some View {
+        Toggle(t, isOn: Binding(get: { state.doc.settings[keyPath: kp] }, set: { state.doc.settings[keyPath: kp] = $0; state.commit() }))
+    }
+    var body: some View {
+        Text("Scene").font(.headline)
+        Text("Click a shape to select it, then drag it. Add shapes from the left (or keys 1-7).").font(.caption).foregroundStyle(.secondary)
+        toggle("Floor", \.floor)
+        ColorPicker("Floor colour", selection: Binding(get: { Color(hex: state.doc.settings.floorColor) },
+                                                       set: { state.doc.settings.floorColor = $0.hex }), supportsOpacity: false)
+        toggle("Grid lines", \.grid)
+        NumberRow(label: "Floor height", value: sb(\.floorY), range: -2...2, commit: state.commit)
+        toggle("Shadows", \.shadows)
+        toggle("Contact shading", \.ao)
+        NumberRow(label: "Light angle", value: sb(\.lightAz), range: 0...360, digits: 0, commit: state.commit)
+        NumberRow(label: "Light height", value: sb(\.lightEl), range: 5...89, hard: 1...89, digits: 0, commit: state.commit)
+        Picker("World", selection: Binding(get: { state.doc.settings.env }, set: { state.doc.settings.env = $0; state.commit() })) {
+            Text("Studio lights").tag("studio"); Text("Open sky").tag("sky"); Text("Dark").tag("dark")
+        }
+        NumberRow(label: "Exposure", value: sb(\.exposure), range: 0.1...4, hard: 0.01...100, digits: 2, commit: state.commit)
+        NumberRow(label: "Sun strength", value: sb(\.sunPower), range: 0...5, hard: 0...100, digits: 2, commit: state.commit)
+        NumberRow(label: "World light", value: sb(\.skyPower), range: 0...4, hard: 0...100, digits: 2, commit: state.commit)
+        NumberRow(label: "Background", value: sb(\.bg), range: 0.2...3, hard: 0...10, digits: 2, commit: state.commit)
+        Picker("Sharpness", selection: Binding(get: { state.doc.settings.res }, set: { state.doc.settings.res = $0; state.commit() })) {
+            Text("Fast (0.75×)").tag(0.75); Text("Normal (1×)").tag(1.0); Text("Sharp (1.5×)").tag(1.5); Text("Retina (2×)").tag(2.0)
+        }
+        Toggle("Show cutter outlines", isOn: $state.showCutters)
+        HStack {
+            Button("Frame all") { state.frameAll() }.help("A")
+            Button("Export image") { state.exportPNG() }
+        }.padding(.top, 6)
+    }
+}
+
+struct Outliner: View {
+    @ObservedObject var state: AppState
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("PARTS \(state.doc.parts.count)").font(.caption2).foregroundStyle(.secondary)
+                Spacer()
+                Text("each works on everything above it").font(.caption2).foregroundStyle(.tertiary)
+            }.padding(.horizontal, 10).padding(.vertical, 6)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 1) {
+                        ForEach(state.doc.parts) { p in
+                            HStack(spacing: 6) {
+                                RoundedRectangle(cornerRadius: 3).fill(Color(hex: p.color)).frame(width: 12, height: 12)
+                                Text(opInfo[p.op]!.sym).font(.callout.bold()).frame(width: 14)
+                                Text(p.name).lineLimit(1).opacity(p.hidden ? 0.4 : 1)
+                                Spacer()
+                                Text(typeInfo[p.type]!.label.lowercased()).font(.caption).foregroundStyle(.secondary)
+                                Button { state.toggleHidden(p.id) } label: { Image(systemName: p.hidden ? "eye.slash" : "eye") }.buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(p.id == state.selId ? Color.accentColor.opacity(0.25) : Color.clear)
+                            .contentShape(Rectangle())
+                            .onTapGesture { state.select(p.id) }
+                            .id(p.id)
+                        }
+                    }
+                }
+                .onChange(of: state.selId) { _, id in if let id { withAnimation { proxy.scrollTo(id) } } }
+            }
+        }
+    }
+}
+
+struct StatusLine: View {
+    @ObservedObject var state: AppState
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+            HStack {
+                Text(statusText).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text(state.status).font(.caption).foregroundStyle(.secondary)
+            }.padding(.horizontal, 10).padding(.vertical, 4)
+        }
+    }
+    private var statusText: String {
+        let n = state.doc.parts.count, hidden = state.doc.parts.filter(\.hidden).count
+        var s = "\(n) part\(n == 1 ? "" : "s")" + (hidden > 0 ? " (\(hidden) hidden)" : "")
+        if let r = state.renderer {
+            if r.movingFPS > 0 { s += String(format: " · moving %.0f fps", r.movingFPS) }
+            s += String(format: " · last frame %.0f ms", r.lastFrameMs)
+        }
+        return s
+    }
+}

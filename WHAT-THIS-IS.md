@@ -5,6 +5,20 @@ repo is the modeler only.
 
 This file is for whoever works on the code next (people or AI agents). Users start at README.md.
 
+## The macOS app: `macos/` (started 2026-12-04)
+A native version (Swift, SwiftUI, Metal) so the modeler is not limited by a browser: the browser shares one GPU queue with
+every other tab and app, and a long GPU job there gets the whole browser's graphics reset. The app reads and writes the
+same scene files (SCENE-FORMAT.md) and will answer the same agent commands (API.md) itself. The web version stays as the
+version for any computer.
+- **Same math:** the shader is ported line by line from `web/js/shader.js` to Metal (`macos/Sources/Shaders.metal`), with
+  the same 8-float4-per-part layout. Rotations use three.js's exact Euler XYZ formulas (copied from three.core.js
+  `makeRotationFromEuler` / `setFromRotationMatrix`) so a scene turns the same in both.
+- **Build** (needs Xcode, so on a Mac with it): `cd macos && xcodegen && xcodebuild -project ChimeraModeler.xcodeproj
+  -scheme ChimeraModeler -configuration Release -derivedDataPath build build`, then copy
+  `build/Build/Products/Release/Chimera Modeler.app` to /Applications.
+- **Order:** 1 viewport, parts, studio view, click and drag · 2 panels, handles, undo, files · 3 path tracer and caustics
+  with a GPU time budget (a small slice per frame, paused in the background) · 4 agent commands · 5 self-tests.
+
 ## How to run it
 - `python3 serve.py` (Python 3 standard library only), then http://127.0.0.1:8830. `--host 0.0.0.0` for other machines on a
   trusted network, `--port`, `--scenes DIR`. `run.sh` does the same with HOST / PORT / SCENES from the environment.
@@ -46,7 +60,15 @@ This file is for whoever works on the code next (people or AI agents). Users sta
 ## CURRENT STATE
 - 2026-12-04: v1 published as this public repo. Self-test 33/33 and interaction test 22/22 in Chrome on an M1 Max (2026-12-03).
   Speed there (1124×834): 20 parts 7 ms moving / 15 ms still; 100 parts 27 / 66 ms; 300 parts 83 / 195 ms.
-- IN FLIGHT: the renderer: a path-traced render mode, per-part materials, image-based lighting, finishing; caustics researched next.
+- 2026-12-04: path tracer, materials, studio/sky worlds, photon caustics, ripples, floor colour, the agent API (API.md),
+  and the GPU-watchdog fix (banded passes) are all in the web version. Self-test 39/39 in Chrome on an M1 Max.
+- 2026-12-04 ~15:00: **the macOS app, steps 1-2 done** (`macos/`): Metal port of the studio view and picking, SwiftUI
+  tools / inspector / parts list, move-rotate-size handles drawn as thick lines, drag on the surface, orbit / pan / zoom
+  (trackpad: two fingers orbit, shift pans, pinch zooms), undo, open / save / export PNG, autosave in
+  ~/Library/Application Support/Chimera Modeler. Headless checks: `"Chimera Modeler" --selftest out.txt` = 34/34 (the same
+  ray checks as the web version, same hit points to 4 decimals, plus a scene-file decode check);
+  `--capture out.png --scene demo|pool|file.json --size WxH` renders without a window. Installed in /Applications.
+- IN FLIGHT: macOS steps 3-5: path tracer + caustics with a GPU time budget, the agent commands built into the app, more checks.
 
 ## DON'T DO THIS AGAIN
 - An ACES curve over strong lights washed every colour toward pastel (orange read as yellow). Keep lights moderate and the

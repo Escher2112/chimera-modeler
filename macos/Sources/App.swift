@@ -1,0 +1,59 @@
+// Chimera Modeler (macOS): the app and its menus.
+import AppKit
+import SwiftUI
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var state: AppState?
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) { state?.autosaveNow() }
+}
+
+@main
+struct ChimeraModelerApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var state = AppState()
+
+    init() {
+        if Headless.run(CommandLine.arguments) { exit(0) }    // --selftest / --capture: no window
+    }
+
+    var body: some Scene {
+        WindowGroup("Chimera Modeler") {
+            ContentView(state: state)
+                .frame(minWidth: 1000, minHeight: 620)
+                .onAppear { delegate.state = state }
+        }
+        .defaultSize(width: 1500, height: 920)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New") { state.newScene() }.keyboardShortcut("n")
+                Button("Open…") { state.open() }.keyboardShortcut("o")
+                Divider()
+                Button("Open the Demo") { state.loadBuiltIn(demoScene()) }
+                Button("Open the Pool") { state.loadBuiltIn(poolScene()) }
+            }
+            CommandGroup(replacing: .saveItem) {
+                Button("Save") { state.save() }.keyboardShortcut("s")
+                Button("Save As…") { state.save(as: true) }.keyboardShortcut("s", modifiers: [.command, .shift])
+                Divider()
+                Button("Export Image…") { state.exportPNG() }.keyboardShortcut("e", modifiers: [.command, .shift])
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Undo") { state.undo() }.keyboardShortcut("z").disabled(!state.canUndo)
+                Button("Redo") { state.redo() }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!state.canRedo)
+            }
+            CommandMenu("Part") {
+                Button("Duplicate") { state.duplicate() }.keyboardShortcut("d")
+                Button("Delete") { state.deleteSelected() }.keyboardShortcut(.delete, modifiers: [])
+                Button("Hide / Show") { state.toggleHidden() }
+                Divider()
+                Button("Earlier in the List") { state.moveSelected(-1) }.keyboardShortcut("[", modifiers: [])
+                Button("Later in the List") { state.moveSelected(1) }.keyboardShortcut("]", modifiers: [])
+                Divider()
+                Button("Focus on It") { state.focusSelected() }
+                Button("Frame Everything") { state.frameAll() }
+                Button("Deselect") { state.select(nil) }.keyboardShortcut(.escape, modifiers: [])
+            }
+        }
+    }
+}
