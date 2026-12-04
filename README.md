@@ -1,0 +1,86 @@
+# Chimera Modeler
+
+Sculpt with smooth signed-distance shapes in your browser. Drag a part and the fillets flow with it, live.
+
+![Chimera Modeler](docs/screenshot.png)
+
+Free and open source (MIT). No build step and nothing to install: one HTML page, plain JavaScript modules, and a small
+Python server (standard library only) that keeps your scenes.
+
+## Run it
+
+```
+git clone https://github.com/Escher2112/chimera-modeler
+cd chimera-modeler
+python3 serve.py
+```
+
+Then open http://127.0.0.1:8830 in Chrome, or any browser with WebGL2.
+
+To open it from other machines on your network, run `python3 serve.py --host 0.0.0.0`. There is no login, so do this only on
+a network you trust.
+
+## What you can do
+
+- **Seven shapes:** sphere, box, cylinder, capsule, torus, cone, ellipsoid.
+- **Four operations.** Each part works on everything above it in the list: **add** (blends in), **subtract** (carves out),
+  **intersect** (keeps only the overlap), **paint** (recolours without changing the shape).
+- **Blends per part:** a blend size and five styles: smooth, smoother, round, chamfer, goop.
+- Rounded edges, colours, mirror across X, Y or Z, hide, reorder.
+- Click a shape and drag it, or use the move / rotate / size handles. Undo and redo.
+- Save and open scenes on the server, autosave, export and import JSON.
+- It only draws when something changes: half resolution while you move, full resolution when you stop.
+
+## Controls
+
+| | |
+|---|---|
+| Click / drag a shape | select / move it (hold Shift to slide it flat) |
+| Drag empty space · Shift-drag or right-drag · scroll | orbit · pan · zoom toward the pointer |
+| Double-click | orbit around that point |
+| W · E · R | move · rotate · size handles |
+| Q · S | world or local axes · snap |
+| 1 – 7 | add a sphere, box, cylinder, capsule, torus, cone, ellipsoid |
+| ⌘D · Delete · H | duplicate · delete · hide |
+| [ · ] | move the part earlier · later in the list |
+| F · A | focus the selected part · frame everything |
+| ⌘Z · ⇧⌘Z · ⌘S | undo · redo · save |
+
+Handle colours: X orange, Y white, Z blue. They are colour-blind safe, with no red/green pair.
+
+## Scene format
+
+Scenes are plain JSON, so scripts and AI models can write them: [SCENE-FORMAT.md](SCENE-FORMAT.md).
+
+## How it works
+
+One fragment shader sphere-traces the distance field. The field is rebuilt from the part list at every step along every
+ray, which is why moving a part moves its fillets. The parts live in a float texture, so editing never recompiles the shader.
+Parts far from a ray are skipped only when skipping provably changes nothing. The shader writes depth, so ordinary three.js
+objects (the handles today, meshes later) share the same 3D space. three.js provides the camera and handles.
+
+## Tests
+
+- `node tests/pack-test.mjs`: the texture packing checked against three.js's own transforms (no browser needed).
+- `node tests/browser-check.cjs`: 33 test rays through the real shader on your GPU (sizes, rotations, every blend style,
+  subtract, intersect, paint, mirror, picking). Needs `npm i -D playwright` and Google Chrome.
+- `node tests/interact-check.cjs`: a scripted mouse-and-keyboard session (select, drag, orbit, handles, undo, save, reload).
+- `?selftest` and `?bench=20,100,300` in the page's address run the self-test and the speed test in your own browser.
+
+## Status
+
+Version 1, December 2026. Tested in Chrome on Apple-silicon Macs. On an M1 Max: 20 parts about 7 ms per frame while moving,
+100 parts 27 ms, 300 parts 83 ms. Next: a path-traced render mode, materials, image-based lighting and caustics.
+
+## Credits
+
+- Inspired by [MagicaCSG](https://ephtracy.github.io/magicacsg.html) by ephtracy (not affiliated; MagicaCSG is free but closed source).
+- Smooth-minimum blends and distance functions: Inigo Quilez, [smin](https://iquilezles.org/articles/smin/) and
+  [distance functions](https://iquilezles.org/articles/distfunctions/).
+- Chamfer blend: [hg_sdf](https://mercury.sexy/hg_sdf/) by Mercury.
+- [three.js](https://threejs.org) (MIT), included in `web/vendor/three`.
+- Built by Escher2112 with Claude.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,952 @@
+// Chimera modeler: the app. State, panels, mouse and keys, undo, save/load. The drawing is in renderer.js/shader.js.
+import * as THREE from '../vendor/three/three.module.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { SDFView } from './renderer.js';
+import {
+  TYPES, OPS, STYLES, TYPE_INFO, OP_INFO, STYLE_INFO, makePart, sanitizeScene, demoScene, emptyScene, uid,
+  restHeight, sceneBound,
+} from './scene.js';
+import { ghostGeometry, ghostMaterial } from './ghosts.js';
+import { runSelfTest, runBench } from './selftest.js';
+
+const $ = (id) => document.getElementById(id);
+const R2D = 180 / Math.PI, D2R = Math.PI / 180;
+const r4 = (v) => Math.round(v * 10000) / 10000;
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$/;
+const SNAP_MOVE = 0.05, SNAP_TURN = 15, SNAP_SIZE = 0.05;
+
+// ---------------------------------------------------------------- state
+const state = {
+  doc: emptyScene(),
+  selId: null,
+  name: '',             // the saved name ('' = never saved)
+  dirty: false,
+  newOp: 'add',
+  undo: [], redo: [], committed: null,
+  snap: false,
+  showCutters: true,
+};
+
+// ---------------------------------------------------------------- view
+const canvas = $('view');
+const view = new SDFView(canvas);
+const camera = view.camera;
+camera.position.set(2.2, 1.7, 2.9);
+
+const tc = new TransformControls(camera, canvas);
+tc.setColors(0xff8c1a, 0xeeeeee, 0x3d8bff, 0xffe14d);   // X orange, Y white, Z blue: colour-blind safe, never a red/green pair
+tc.setSize(0.85);
+view.scene.add(tc.getHelper());
+const proxy = new THREE.Object3D();
+view.scene.add(proxy);
+const ghostRoot = new THREE.Group();
+view.scene.add(ghostRoot);
+const mirrorGroup = new THREE.Group();
+const cutGroup = new THREE.Group();
+ghostRoot.add(mirrorGroup, cutGroup);
+
+canvas.addEventListener('pointerdown', onPointerDown);   // registered after the handles, before the orbit: order matters
+const orbit = new OrbitControls(camera, canvas);
+orbit.zoomToCursor = true;
+orbit.target.set(0, 0.45, 0);
+orbit.update();
+orbit.addEventListener('change', () => { touch(); scheduleAutosave(); });
+
+// ---------------------------------------------------------------- drawing loop (only draws when something changed)
+let needDraw = true, lastTouch = 0, lastQ = 'final', dragging = false;
+let draftTimes = [], finalMs = null;
+function requestDraw() { needDraw = true; }
+function touch() { lastTouch = performance.now(); needDraw = true; }
+
+function resolutionFor(q) {
+  const base = state.doc.settings.res;
+  return q === 'draft' ? Math.max(0.35, base * 0.5) : base;
+}
+function sizeCanvas(q) {
+  const r = $('viewport').getBoundingClientRect();
+  view.setSize(r.width, r.height, resolutionFor(q));
+}
+function syncMirrorGhosts() {
+  proxy.updateMatrix();
+  for (const w of mirrorGroup.children) w.children[0].matrix.copy(proxy.matrix);
+}
+function draw(q) {
+  sizeCanvas(q);
+  syncMirrorGhosts();
+  view.render(q);
+  lastQ = q;
+  const now = performance.now();
+  if (q === 'draft') {
+    draftTimes.push(now);
+    if (draftTimes.length > 20) draftTimes.shift();
+  } else {
+    const t0 = performance.now();
+    view.sync();
+    finalMs = performance.now() - t0;
+    draftTimes = [];
+  }
+  renderStatus();
+}
+function frame(now) {
+  requestAnimationFrame(frame);
+  const moving = dragging || tc.dragging || now - lastTouch < 160;
+  if (needDraw) { needDraw = false; draw(moving ? 'draft' : 'final'); }
+  else if (!moving && lastQ === 'draft') draw('final');
+}
+
+// ---------------------------------------------------------------- document helpers
+const partById = (id) => state.doc.parts.find((p) => p.id === id) || null;
+const selected = () => (state.selId ? partById(state.selId) : null);
+
+function applyDoc() {
+  view.setParts(state.doc.parts);
+  view.setSettings(state.doc.settings);
+  requestDraw();
+}
+
+function liveEdit(opts = {}) {
+  applyDoc();
+  if (!opts.fromGizmo) syncProxy();
+  if (!(tc.dragging && tc.mode === 'scale')) rebuildGhosts();
+  refreshPanelValues();
+  state.dirty = true;
+  touch();
+}
+
+function snapshot() { return JSON.stringify({ parts: state.doc.parts, settings: state.doc.settings }); }
+
+function commit() {
+  const s = snapshot();
+  if (s === state.committed) return;
+  if (state.committed !== null) {
+    state.undo.push(state.committed);
+    if (state.undo.length > 300) state.undo.shift();
+  }
+  state.committed = s;
+  state.redo = [];
+  state.dirty = true;
+  renderTitle();
+  renderOutliner();
+  updateUndoButtons();
+  scheduleAutosave();
+}
+
+function restore(s) {
+  const d = JSON.parse(s);
+  state.doc.parts = d.parts;
+  state.doc.settings = d.settings;
+  if (!partById(state.selId)) state.selId = null;
+  applyDoc();
+  syncProxy();
+  rebuildGhosts(true);
+  renderPanel();
+  renderOutliner();
+  state.dirty = true;
+  renderTitle();
+  updateUndoButtons();
+  scheduleAutosave();
+}
+function undo() {
+  if (dragging || tc.dragging || !state.undo.length) return;
+  state.redo.push(state.committed);
+  state.committed = state.undo.pop();
+  restore(state.committed);
+}
+function redo() {
+  if (dragging || tc.dragging || !state.redo.length) return;
+  state.undo.push(state.committed);
+  state.committed = state.redo.pop();
+  restore(state.committed);
+}
+function updateUndoButtons() {
+  $('btn-undo').disabled = !state.undo.length;
+  $('btn-redo').disabled = !state.redo.length;
+}
+
+function loadDoc(raw, name) {
+  const { scene, warnings } = sanitizeScene(raw);
+  state.doc = scene;
+  state.name = name || '';
+  state.selId = null;
+  state.undo = []; state.redo = [];
+  state.committed = snapshot();
+  state.dirty = false;
+  if (scene.camera) {
+    camera.position.fromArray(scene.camera.pos);
+    orbit.target.fromArray(scene.camera.target);
+    orbit.update();
+  }
+  applyDoc();
+  syncProxy();
+  rebuildGhosts(true);
+  renderPanel();
+  renderOutliner();
+  renderTitle();
+  updateUndoButtons();
+  if (warnings.length) toast(`Loaded, with ${warnings.length} fix${warnings.length > 1 ? 'es' : ''}: ${warnings.slice(0, 3).join('; ')}`);
+}
+
+function uniqueName(base) {
+  const names = new Set(state.doc.parts.map((p) => p.name));
+  if (!names.has(base)) return base;
+  for (let i = 2; ; i++) if (!names.has(`${base} ${i}`)) return `${base} ${i}`;
+}
+
+// ---------------------------------------------------------------- part actions
+function select(id) {
+  state.selId = id && partById(id) ? id : null;
+  syncProxy();
+  rebuildGhosts(true);
+  renderPanel();
+  renderOutliner();
+  const li = document.querySelector('#parts li.sel');
+  if (li) li.scrollIntoView({ block: 'nearest' });
+  requestDraw();
+}
+
+function addPart(type) {
+  const p = makePart(type, { op: state.newOp });
+  const t = orbit.target;
+  const y = Math.max(t.y, restHeight(type, p.size) + state.doc.settings.floorY);
+  p.pos = [r4(t.x), r4(y), r4(t.z)];
+  p.name = uniqueName(TYPE_INFO[type].label);
+  const i = state.doc.parts.findIndex((q) => q.id === state.selId);
+  if (i >= 0) state.doc.parts.splice(i + 1, 0, p); else state.doc.parts.push(p);
+  applyDoc();
+  select(p.id);
+  commit();
+}
+
+function duplicate() {
+  const p = selected();
+  if (!p) return;
+  const q = JSON.parse(JSON.stringify(p));
+  q.id = uid();
+  q.name = uniqueName(p.name.replace(/ \d+$/, ''));
+  q.pos = [r4(p.pos[0] + 0.15), p.pos[1], p.pos[2]];
+  state.doc.parts.splice(state.doc.parts.indexOf(p) + 1, 0, q);
+  applyDoc();
+  select(q.id);
+  commit();
+}
+
+function deleteSelected() {
+  const p = selected();
+  if (!p) return;
+  const i = state.doc.parts.indexOf(p);
+  state.doc.parts.splice(i, 1);
+  const next = state.doc.parts[Math.min(i, state.doc.parts.length - 1)];
+  applyDoc();
+  select(next ? next.id : null);
+  commit();
+}
+
+function moveSelected(dir) {
+  const p = selected();
+  if (!p) return;
+  const a = state.doc.parts, i = a.indexOf(p), j = i + dir;
+  if (j < 0 || j >= a.length) return;
+  [a[i], a[j]] = [a[j], a[i]];
+  applyDoc();
+  commit();
+  renderPanel();
+}
+
+function toggleHidden(p = selected()) {
+  if (!p) return;
+  p.hidden = !p.hidden;
+  liveEdit();
+  commit();
+  renderPanel();
+}
+
+function setOp(p, op) {
+  p.op = op;
+  liveEdit();
+  commit();
+  renderPanel();
+}
+
+function setType(p, type) {
+  if (p.type === type) return;
+  const info = TYPE_INFO[type];
+  const oldLabel = TYPE_INFO[p.type].label;
+  const keptName = !new RegExp(`^${oldLabel}( \\d+)?$`).test(p.name);   // renamed by hand: keep the name
+  p.type = type;
+  p.size = info.size.slice();
+  p.round = info.round ? (p.round || 0.04) : 0;
+  if (!keptName) p.name = uniqueName(info.label);
+  liveEdit();
+  commit();
+  renderPanel();
+}
+
+function focusSelected() {
+  const p = selected();
+  if (!p) return;
+  orbit.target.fromArray(p.pos);
+  orbit.update();
+}
+
+function frameAll() {
+  const b = sceneBound(state.doc.parts);
+  if (b[3] <= 0) return;
+  const target = new THREE.Vector3(b[0], b[1], b[2]);
+  const dir = camera.position.clone().sub(orbit.target).normalize();
+  const dist = (b[3] / Math.sin((camera.fov * D2R) / 2)) * 1.05;
+  orbit.target.copy(target);
+  camera.position.copy(target).addScaledVector(dir, dist);
+  orbit.update();
+}
+
+// ---------------------------------------------------------------- handles (move / rotate / size)
+function syncProxy() {
+  const p = selected();
+  if (!p) { tc.detach(); return; }
+  if (tc.dragging) return;
+  proxy.position.fromArray(p.pos);
+  proxy.rotation.set(p.rot[0] * D2R, p.rot[1] * D2R, p.rot[2] * D2R, 'XYZ');
+  proxy.scale.set(1, 1, 1);
+  proxy.updateMatrixWorld();
+  if (tc.object !== proxy) tc.attach(proxy);
+}
+
+function setMode(mode) {
+  tc.setMode(mode);
+  document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+  requestDraw();
+}
+function toggleSpace() {
+  tc.setSpace(tc.space === 'local' ? 'world' : 'local');
+  $('btn-space').textContent = tc.space === 'local' ? 'Local' : 'World';
+  requestDraw();
+}
+function setSnap(on) {
+  state.snap = on;
+  tc.setTranslationSnap(on ? SNAP_MOVE : null);
+  tc.setRotationSnap(on ? SNAP_TURN * D2R : null);
+  tc.setScaleSnap(on ? SNAP_SIZE : null);
+  $('btn-snap').classList.toggle('on', on);
+}
+
+// the size handle stretches the part's own dimensions, not a scale on top of them
+function scaledSize(type, s0, sc) {
+  const f = (v) => Math.max(0.005, r4(v));
+  const far = (arr) => arr.reduce((a, b) => (Math.abs(Math.log(b)) > Math.abs(Math.log(a)) ? b : a));
+  switch (type) {
+    case 'sphere': { const k = far([sc.x, sc.y, sc.z]); return [f(s0[0] * k), f(s0[0] * k), f(s0[0] * k)]; }
+    case 'box': case 'ellipsoid': return [f(s0[0] * sc.x), f(s0[1] * sc.y), f(s0[2] * sc.z)];
+    case 'cylinder': case 'capsule': { const k = far([sc.x, sc.z]); return [f(s0[0] * k), f(s0[1] * sc.y), s0[2]]; }
+    case 'cone': { const k = far([sc.x, sc.z]); return [f(s0[0] * k), f(s0[1] * sc.y), Math.max(0, r4(s0[2] * k))]; }
+    case 'torus': { const k = far([sc.x, sc.z]); return [f(s0[0] * k), f(s0[1] * sc.y), 0]; }
+  }
+  return s0.slice();
+}
+
+let sizeAtStart = null;
+tc.addEventListener('dragging-changed', (e) => {
+  orbit.enabled = !e.value;
+  const p = selected();
+  if (e.value) {
+    sizeAtStart = p ? p.size.slice() : null;
+  } else {
+    proxy.scale.set(1, 1, 1);
+    if (p) commit();
+    syncProxy();
+    rebuildGhosts(true);
+    refreshPanelValues();
+    touch();
+  }
+});
+tc.addEventListener('objectChange', () => {
+  const p = selected();
+  if (!p) return;
+  if (tc.mode === 'translate') p.pos = proxy.position.toArray().map(r4);
+  else if (tc.mode === 'rotate') p.rot = [proxy.rotation.x, proxy.rotation.y, proxy.rotation.z].map((v) => Math.round(v * R2D * 100) / 100);
+  else if (tc.mode === 'scale' && sizeAtStart) p.size = scaledSize(p.type, sizeAtStart, proxy.scale);
+  liveEdit({ fromGizmo: true });
+});
+tc.addEventListener('change', requestDraw);
+
+// ---------------------------------------------------------------- ghosts (wire outline of the selected part, and the cutters)
+const SEL_COLOR = 0x8fc4ff, CUT_COLOR = 0xffb04a;
+let selGhost = null, selKey = '', mirKey = '', cutKey = '';
+function disposeTree(o, keepGeometry = false) {
+  o.traverse((c) => { if (c.geometry && !keepGeometry) c.geometry.dispose(); if (c.material) c.material.dispose(); });
+}
+function rebuildGhosts(force = false) {
+  const p = selected();
+  const k = p ? JSON.stringify([p.id, p.type, p.size]) : '';
+  if (force || k !== selKey) {
+    selKey = k;
+    if (selGhost) { proxy.remove(selGhost); disposeTree(selGhost); selGhost = null; }
+    if (p) {
+      selGhost = new THREE.LineSegments(ghostGeometry(p), ghostMaterial(SEL_COLOR, 0.9));
+      selGhost.renderOrder = 10;
+      proxy.add(selGhost);
+    }
+    mirKey = null;
+  }
+  const mk = p && selGhost ? JSON.stringify([selKey, p.mirror]) : '';
+  if (mk !== mirKey) {
+    mirKey = mk;
+    for (const w of mirrorGroup.children.slice()) { mirrorGroup.remove(w); disposeTree(w, true); }
+    if (p && selGhost) {
+      let flips = [[1, 1, 1]];
+      for (let a = 0; a < 3; a++) if (p.mirror[a]) flips = flips.concat(flips.map((f) => { const g = f.slice(); g[a] = -1; return g; }));
+      for (const f of flips.slice(1)) {
+        const wrap = new THREE.Group();
+        wrap.scale.set(f[0], f[1], f[2]);
+        const ls = new THREE.LineSegments(selGhost.geometry, ghostMaterial(SEL_COLOR, 0.35));
+        ls.matrixAutoUpdate = false;
+        ls.renderOrder = 9;
+        wrap.add(ls);
+        mirrorGroup.add(wrap);
+      }
+    }
+  }
+  const cutters = state.showCutters ? state.doc.parts.filter((q) => (q.op === 'subtract' || q.op === 'intersect') && q.id !== state.selId && !q.hidden) : [];
+  const ck = JSON.stringify(cutters.map((q) => [q.id, q.type, q.size, q.pos, q.rot]));
+  if (force || ck !== cutKey) {
+    cutKey = ck;
+    for (const c of cutGroup.children.slice()) { cutGroup.remove(c); disposeTree(c); }
+    for (const q of cutters) {
+      const ls = new THREE.LineSegments(ghostGeometry(q), ghostMaterial(CUT_COLOR, 0.28));
+      ls.position.fromArray(q.pos);
+      ls.rotation.set(q.rot[0] * D2R, q.rot[1] * D2R, q.rot[2] * D2R, 'XYZ');
+      ls.renderOrder = 8;
+      cutGroup.add(ls);
+    }
+  }
+  requestDraw();
+}
+
+// ---------------------------------------------------------------- mouse
+const raycaster = new THREE.Raycaster();
+let drag = null, down = null;
+function ndcOf(e) {
+  const r = canvas.getBoundingClientRect();
+  return [((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1];
+}
+function onPointerDown(e) {
+  if (e.button !== 0) return;
+  down = { x: e.clientX, y: e.clientY, gizmo: tc.dragging };
+  if (tc.dragging) return;                       // the handles took this one
+  const [x, y] = ndcOf(e);
+  const hit = view.pickNdc(x, y);
+  if (hit.kind !== 'part') { drag = null; return; }
+  const p = state.doc.parts[hit.index];
+  if (p.id !== state.selId) select(p.id);
+  orbit.enabled = false;
+  const n = new THREE.Vector3();
+  if (e.shiftKey) n.set(0, 1, 0); else camera.getWorldDirection(n);
+  drag = {
+    id: p.id, pointerId: e.pointerId, started: false,
+    plane: new THREE.Plane().setFromNormalAndCoplanarPoint(n, hit.point),
+    offset: new THREE.Vector3().fromArray(p.pos).sub(hit.point),
+  };
+  canvas.setPointerCapture(e.pointerId);
+}
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  if (!drag.started) {
+    if (Math.hypot(e.clientX - down.x, e.clientY - down.y) < 4) return;
+    drag.started = true;
+    dragging = true;
+  }
+  const [x, y] = ndcOf(e);
+  raycaster.setFromCamera(new THREE.Vector2(x, y), camera);
+  const pt = new THREE.Vector3();
+  if (!raycaster.ray.intersectPlane(drag.plane, pt)) return;
+  pt.add(drag.offset);
+  if (state.snap) pt.set(...pt.toArray().map((v) => Math.round(v / SNAP_MOVE) * SNAP_MOVE));
+  const p = partById(drag.id);
+  if (!p) return;
+  p.pos = pt.toArray().map(r4);
+  liveEdit();
+});
+function endPointer(e) {
+  if (drag) {
+    if (drag.started) commit();
+    try { canvas.releasePointerCapture(drag.pointerId); } catch { /* already released */ }
+    drag = null;
+    dragging = false;
+    orbit.enabled = true;
+    touch();
+  } else if (down && e.button === 0 && !down.gizmo && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 4) {
+    const [x, y] = ndcOf(e);
+    if (view.pickNdc(x, y).kind !== 'part') select(null);   // a click on empty space or the floor
+  }
+  down = null;
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('dblclick', (e) => {
+  const [x, y] = ndcOf(e);
+  const hit = view.pickNdc(x, y);
+  if (hit.point) { orbit.target.copy(hit.point); orbit.update(); }
+});
+
+// ---------------------------------------------------------------- keys
+document.addEventListener('keydown', (e) => {
+  if (!$('modal').hidden) return;
+  const tag = (e.target.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'select' || tag === 'textarea') {
+    if (e.key === 'Escape') e.target.blur();
+    return;
+  }
+  const mod = e.metaKey || e.ctrlKey;
+  const k = e.key.toLowerCase();
+  if (mod && k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+  if (mod && k === 'y') { e.preventDefault(); redo(); return; }
+  if (mod && k === 's') { e.preventDefault(); save(e.shiftKey); return; }
+  if (mod && k === 'd') { e.preventDefault(); duplicate(); return; }
+  if (mod) return;
+  if (k >= '1' && k <= '7') { addPart(TYPES[+k - 1]); return; }
+  switch (k) {
+    case 'w': setMode('translate'); break;
+    case 'e': setMode('rotate'); break;
+    case 'r': setMode('scale'); break;
+    case 'q': toggleSpace(); break;
+    case 's': setSnap(!state.snap); break;
+    case 'f': focusSelected(); break;
+    case 'a': case 'home': frameAll(); break;
+    case 'h': toggleHidden(); break;
+    case 'escape': select(null); break;
+    case 'delete': case 'backspace': e.preventDefault(); deleteSelected(); break;
+    case '[': moveSelected(-1); break;
+    case ']': moveSelected(1); break;
+    case '?': case '/': toggleHelp(); break;
+    default: return;
+  }
+});
+
+// ---------------------------------------------------------------- panel (selected part, or the scene)
+let panelUpdaters = [];
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') el.className = v;
+    else if (k === 'text') el.textContent = v;
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, '');
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) el.append(c);
+  return el;
+}
+const fmt = (v, d = 3) => String(Math.round(v * 10 ** d) / 10 ** d);
+
+function numRow(label, get, set, o) {
+  const num = h('input', { type: 'number', step: o.step, class: 'num' });
+  const rng = o.slider === false ? null : h('input', { type: 'range', min: o.min, max: o.max, step: o.step });
+  const lo = o.hardMin ?? -1e6, hi = o.hardMax ?? 1e6;
+  const upd = () => {
+    const v = get();
+    if (document.activeElement !== num) num.value = fmt(v, o.digits);
+    if (rng && document.activeElement !== rng) rng.value = v;
+  };
+  const live = (v) => { if (!Number.isFinite(v)) return; set(Math.min(hi, Math.max(lo, v))); liveEdit(); };
+  num.addEventListener('input', () => live(parseFloat(num.value)));
+  num.addEventListener('change', () => { live(parseFloat(num.value)); commit(); upd(); });
+  if (rng) {
+    rng.addEventListener('input', () => { live(parseFloat(rng.value)); num.value = fmt(get(), o.digits); });
+    rng.addEventListener('change', () => commit());
+  }
+  panelUpdaters.push(upd);
+  upd();
+  return h('div', { class: 'row' + (rng ? '' : ' norange') }, h('label', { text: label, title: o.tip || '' }), rng, num);
+}
+
+function vecRow(label, get, set, step, digits) {
+  const axes = ['x', 'y', 'z'];
+  const inputs = axes.map((a, i) => {
+    const el = h('input', { type: 'number', step, class: 'num axis-' + a, title: a.toUpperCase() });
+    el.addEventListener('input', () => { const v = parseFloat(el.value); if (Number.isFinite(v)) { set(i, v); liveEdit(); } });
+    el.addEventListener('change', () => { commit(); upd(); });
+    return el;
+  });
+  const upd = () => inputs.forEach((el, i) => { if (document.activeElement !== el) el.value = fmt(get(i), digits); });
+  panelUpdaters.push(upd);
+  upd();
+  return h('div', { class: 'row vec' }, h('label', { text: label }), h('div', { class: 'xyz' }, inputs));
+}
+
+function toggleRow(label, get, set, tip) {
+  const cb = h('input', { type: 'checkbox' });
+  cb.checked = !!get();
+  cb.addEventListener('change', () => { set(cb.checked); liveEdit(); commit(); });
+  panelUpdaters.push(() => { cb.checked = !!get(); });
+  return h('label', { class: 'row toggle', title: tip || '' }, cb, h('span', { text: label }));
+}
+
+function selectRow(label, options, get, set) {
+  const sel = h('select', {}, options.map(([v, t]) => h('option', { value: v, text: t })));
+  sel.value = String(get());
+  sel.addEventListener('change', () => set(sel.value));
+  panelUpdaters.push(() => { if (document.activeElement !== sel) sel.value = String(get()); });
+  return h('div', { class: 'row' }, h('label', { text: label }), sel);
+}
+
+function renderPanel() {
+  const panel = $('props');
+  panel.replaceChildren();
+  panelUpdaters = [];
+  const p = selected();
+  if (p) partPanel(panel, p); else scenePanel(panel);
+}
+function refreshPanelValues() { for (const u of panelUpdaters) u(); }
+
+function partPanel(panel, p) {
+  const info = TYPE_INFO[p.type];
+  const name = h('input', { type: 'text', class: 'pname', value: p.name, maxlength: 48 });
+  name.addEventListener('input', () => { p.name = name.value; renderOutliner(); });
+  name.addEventListener('change', () => commit());
+  panel.append(h('div', { class: 'ptitle' }, h('span', { class: 'opsym op-' + p.op, text: OP_INFO[p.op].sym }), name));
+
+  panel.append(h('div', { class: 'seg ops' }, OPS.map((op) => h('button', {
+    class: p.op === op ? 'on' : '', title: OP_INFO[op].tip, text: OP_INFO[op].label, onclick: () => setOp(p, op),
+  }))));
+  panel.append(selectRow('Shape', TYPES.map((t) => [t, TYPE_INFO[t].label]), () => p.type, (v) => setType(p, v)));
+
+  const blendLabel = p.op === 'paint' ? 'Softness' : 'Blend';
+  panel.append(numRow(blendLabel, () => p.blend, (v) => { p.blend = v; }, { min: 0, max: 0.5, step: 0.005, hardMin: 0, hardMax: 100, tip: p.op === 'paint' ? 'how soft the paint edge is' : 'how far the surface flows into what is above it' }));
+  if (p.op !== 'paint') {
+    panel.append(selectRow('Blend style', STYLES.map((s) => [s, STYLE_INFO[s].label]), () => p.style, (v) => { p.style = v; liveEdit(); commit(); }));
+  }
+  const color = h('input', { type: 'color', value: p.color });
+  color.addEventListener('input', () => { p.color = color.value; liveEdit(); renderOutliner(); });
+  color.addEventListener('change', () => commit());
+  panelUpdaters.push(() => { if (document.activeElement !== color) color.value = p.color; });
+  panel.append(h('div', { class: 'row' }, h('label', { text: 'Colour' }), color));
+
+  panel.append(h('div', { class: 'sub', text: 'Size' }));
+  for (const [label, idx, factor] of info.fields) {
+    panel.append(numRow(label, () => p.size[idx] * factor, (v) => { p.size[idx] = Math.max(0, v / factor); if (p.type === 'sphere') p.size = [p.size[0], p.size[0], p.size[0]]; },
+      { min: 0.01, max: 2 * factor, step: 0.005, hardMin: 0, hardMax: 1000 }));
+  }
+  if (info.round) panel.append(numRow('Rounding', () => p.round, (v) => { p.round = v; }, { min: 0, max: 0.4, step: 0.005, hardMin: 0, hardMax: 100 }));
+
+  panel.append(h('div', { class: 'sub', text: 'Place' }));
+  panel.append(vecRow('Position', (i) => p.pos[i], (i, v) => { p.pos[i] = v; }, 0.01, 3));
+  panel.append(vecRow('Rotation°', (i) => p.rot[i], (i, v) => { p.rot[i] = v; }, 1, 2));
+  panel.append(h('div', { class: 'row' }, h('label', { text: 'Mirror' }), h('div', { class: 'seg mirror' }, ['X', 'Y', 'Z'].map((a, i) => h('button', {
+    class: (p.mirror[i] ? 'on ' : '') + 'axis-' + a.toLowerCase(), title: `mirror across the ${a} = 0 plane`, text: a,
+    onclick: (ev) => { p.mirror[i] = !p.mirror[i]; ev.currentTarget.classList.toggle('on', p.mirror[i]); liveEdit(); commit(); },
+  })))));
+
+  panel.append(h('div', { class: 'actions' },
+    h('button', { text: 'Duplicate', title: '⌘D', onclick: duplicate }),
+    h('button', { text: p.hidden ? 'Show' : 'Hide', title: 'H', onclick: () => toggleHidden(p) }),
+    h('button', { text: '↑ Up', title: 'earlier in the list  ([)', onclick: () => moveSelected(-1) }),
+    h('button', { text: '↓ Down', title: 'later in the list  (])', onclick: () => moveSelected(1) }),
+    h('button', { class: 'danger', text: 'Delete', title: 'Delete key', onclick: deleteSelected }),
+  ));
+  const i = state.doc.parts.indexOf(p);
+  panel.append(h('p', { class: 'note', text: `Part ${i + 1} of ${state.doc.parts.length}. ${OP_INFO[p.op].label} ${OP_INFO[p.op].tip}.` }));
+}
+
+function scenePanel(panel) {
+  const s = state.doc.settings;
+  panel.append(h('div', { class: 'ptitle' }, h('span', { class: 'scene-ttl', text: 'Scene' })));
+  panel.append(h('p', { class: 'note', text: 'Click a shape to select it, then drag it. Add shapes from the left (or keys 1-7).' }));
+  panel.append(toggleRow('Floor', () => s.floor, (v) => { s.floor = v; }));
+  panel.append(numRow('Floor height', () => s.floorY, (v) => { s.floorY = v; }, { min: -2, max: 2, step: 0.01, digits: 3 }));
+  panel.append(toggleRow('Shadows', () => s.shadows, (v) => { s.shadows = v; }));
+  panel.append(toggleRow('Contact shading', () => s.ao, (v) => { s.ao = v; }, 'ambient occlusion: darkens creases and where things meet'));
+  panel.append(numRow('Light angle', () => s.lightAz, (v) => { s.lightAz = v; }, { min: 0, max: 360, step: 1, digits: 0 }));
+  panel.append(numRow('Light height', () => s.lightEl, (v) => { s.lightEl = v; }, { min: 5, max: 89, step: 1, digits: 0, hardMin: 1, hardMax: 89 }));
+  panel.append(numRow('Background', () => s.bg, (v) => { s.bg = v; }, { min: 0.2, max: 3, step: 0.05, digits: 2, hardMin: 0, hardMax: 10 }));
+  panel.append(selectRow('Sharpness', [['0.75', 'Fast (0.75×)'], ['1', 'Normal (1×)'], ['1.5', 'Sharp (1.5×)'], ['2', 'Retina (2×)']],
+    () => s.res, (v) => { s.res = parseFloat(v); liveEdit(); commit(); }));
+  const cut = h('input', { type: 'checkbox' });
+  cut.checked = state.showCutters;
+  cut.addEventListener('change', () => { state.showCutters = cut.checked; rebuildGhosts(true); });
+  panel.append(h('label', { class: 'row toggle', title: 'faint outlines of the subtract and intersect parts' }, cut, h('span', { text: 'Show cutter outlines' })));
+  panel.append(h('div', { class: 'actions' },
+    h('button', { text: 'Frame all', title: 'A', onclick: frameAll }),
+    h('button', { text: 'Self-test', title: 'fire test rays through the real shader', onclick: doSelfTest }),
+    h('button', { text: 'Speed test', title: 'time 20, 100 and 300 parts', onclick: () => doBench() }),
+  ));
+  panel.append(h('div', { class: 'gpu', text: view.gpuName() }));
+}
+
+// ---------------------------------------------------------------- outliner
+function renderOutliner() {
+  const ol = $('parts');
+  ol.replaceChildren(...state.doc.parts.map((p) => h('li', {
+    class: (p.id === state.selId ? 'sel ' : '') + (p.hidden ? 'hidden' : ''), onclick: () => select(p.id),
+  },
+  h('span', { class: 'sw', style: `background:${p.color}` }),
+  h('span', { class: 'opsym op-' + p.op, text: OP_INFO[p.op].sym, title: OP_INFO[p.op].label }),
+  h('span', { class: 'nm', text: p.name || TYPE_INFO[p.type].label }),
+  h('span', { class: 'ty', text: TYPE_INFO[p.type].label.toLowerCase() }),
+  h('button', {
+    class: 'eye', title: p.hidden ? 'Show' : 'Hide', text: p.hidden ? '○' : '●',
+    onclick: (e) => { e.stopPropagation(); toggleHidden(p); },
+  }))));
+  $('parts-count').textContent = String(state.doc.parts.length);
+}
+
+// ---------------------------------------------------------------- top bar, title, status
+function renderTitle() {
+  const n = state.name || state.doc.name || 'untitled';
+  $('scene-name').textContent = n + (state.name ? (state.dirty ? ' •' : '') : ' (not saved)');
+  document.title = `${n} · Chimera modeler`;
+}
+function renderStatus() {
+  const parts = state.doc.parts.length;
+  const shown = view.rows.length;
+  let fps = '';
+  if (draftTimes.length > 4) {
+    const dt = (draftTimes[draftTimes.length - 1] - draftTimes[0]) / (draftTimes.length - 1);
+    fps = ` · moving ${Math.round(1000 / dt)} fps`;
+  }
+  const fin = finalMs != null ? ` · still frame ${Math.round(finalMs)} ms` : '';
+  const px = view.uniforms.uRes.value;
+  $('status').textContent = `${parts} part${parts === 1 ? '' : 's'}${shown !== parts ? ` (${parts - shown} hidden)` : ''} · ${px.x}×${px.y} px${fps}${fin}`;
+}
+
+let toastTimer = null;
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 3500);
+}
+
+function modal(title, body, buttons) {
+  return new Promise((resolve) => {
+    const m = $('modal');
+    const close = (v) => { m.hidden = true; m.replaceChildren(); document.removeEventListener('keydown', key, true); resolve(v); };
+    const primary = buttons.find((b) => b.primary);
+    const key = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(null); }
+      else if (e.key === 'Enter' && primary && e.target.tagName !== 'BUTTON') { e.preventDefault(); e.stopPropagation(); close(typeof primary.value === 'function' ? primary.value() : primary.value); }
+    };
+    document.addEventListener('keydown', key, true);
+    m.replaceChildren(h('div', { class: 'box' }, h('h3', { text: title }), body,
+      h('div', { class: 'btns' }, buttons.map((b) => h('button', {
+        class: b.primary ? 'primary' : '', text: b.label,
+        onclick: () => close(typeof b.value === 'function' ? b.value() : b.value),
+      })))));
+    m.hidden = false;
+    const inp = m.querySelector('input');
+    if (inp) { inp.focus(); inp.select(); }
+  });
+}
+const confirmBox = (title, text, yes) => modal(title, h('p', { text }), [{ label: 'Cancel', value: false }, { label: yes, value: true, primary: true }]);
+
+async function askName(title, def) {
+  const inp = h('input', { type: 'text', value: def, maxlength: 64, class: 'wide' });
+  const note = h('p', { class: 'note', text: 'Letters, numbers, spaces, dots, dashes and underscores.' });
+  for (;;) {
+    const v = await modal(title, h('div', {}, inp, note), [{ label: 'Cancel', value: null }, { label: 'Save', value: () => inp.value.trim(), primary: true }]);
+    if (v === null) return null;
+    if (NAME_RE.test(v)) return v;
+    note.textContent = `"${v}" won't work as a file name. Letters, numbers, spaces, dots, dashes and underscores, starting with a letter or number.`;
+    note.classList.add('warn');
+  }
+}
+
+// ---------------------------------------------------------------- files (kept by the server in scenes/)
+function docForSave() {
+  const d = JSON.parse(JSON.stringify(state.doc));
+  d.camera = { pos: camera.position.toArray().map(r4), target: orbit.target.toArray().map(r4) };
+  return d;
+}
+async function putScene(name, doc) {
+  const r = await fetch('/api/scenes/' + encodeURIComponent(name), {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(doc, null, 1),
+  });
+  if (!r.ok) throw new Error(await r.text());
+}
+async function save(saveAs = false) {
+  let name = saveAs ? '' : state.name;
+  if (!name) {
+    name = await askName('Save as', state.name || state.doc.name || 'my-model');
+    if (!name) return;
+  }
+  const d = docForSave();
+  d.name = name;
+  try {
+    await putScene(name, d);
+  } catch (err) {
+    toast('Save failed: ' + err.message);
+    return;
+  }
+  state.name = name;
+  state.doc.name = name;
+  state.dirty = false;
+  renderTitle();
+  toast(`Saved "${name}"`);
+  scheduleAutosave();
+}
+let autosaveTimer = null;
+function scheduleAutosave() { clearTimeout(autosaveTimer); autosaveTimer = setTimeout(autosave, 1500); }
+async function autosave() {
+  const d = docForSave();
+  d.name = state.name;
+  d._dirty = state.dirty;
+  try { await putScene('_autosave', d); } catch { /* the server may be down; the page keeps working */ }
+}
+async function guardUnsaved() {
+  if (!state.dirty) return true;
+  const n = state.name || 'this model';
+  return confirmBox('Unsaved changes', `${n} has changes that aren't saved. Throw them away?`, 'Throw away');
+}
+async function openDialog() {
+  picked = null;
+  let list = [];
+  try { list = await (await fetch('/api/scenes')).json(); } catch { toast('Could not reach the server'); return; }
+  const items = [{ name: 'demo', builtin: true }].concat(list.filter((s) => !s.name.startsWith('_')));
+  const choice = await modal('Open', h('ul', { class: 'filelist' }, items.map((s) => h('li', {
+    onclick: (e) => { e.currentTarget.closest('.box').querySelectorAll('li').forEach((li) => li.classList.remove('on')); e.currentTarget.classList.add('on'); picked = s; },
+    ondblclick: () => { picked = s; $('modal').querySelector('.btns .primary').click(); },
+  }, h('span', { class: 'fn', text: s.name + (s.builtin ? ' (built in)' : '') }),
+  h('span', { class: 'meta', text: s.builtin ? '' : `${s.parts} parts · ${new Date(s.mtime * 1000).toLocaleString()}` })))),
+  [{ label: 'Cancel', value: null }, { label: 'Open', value: () => picked, primary: true }]);
+  if (!choice) return;
+  if (!(await guardUnsaved())) return;
+  if (choice.builtin) { loadDoc(demoScene(), ''); commitAutosaveNow(); return; }
+  try {
+    const r = await fetch('/api/scenes/' + encodeURIComponent(choice.name));
+    if (!r.ok) throw new Error(await r.text());
+    loadDoc(await r.json(), choice.name);
+    commitAutosaveNow();
+  } catch (err) { toast('Open failed: ' + err.message); }
+}
+let picked = null;
+function commitAutosaveNow() { clearTimeout(autosaveTimer); autosave(); }
+async function newScene() {
+  if (!(await guardUnsaved())) return;
+  loadDoc(emptyScene(), '');
+  camera.position.set(2.2, 1.7, 2.9);
+  orbit.target.set(0, 0.4, 0);
+  orbit.update();
+  commitAutosaveNow();
+}
+function exportJson() {
+  const d = docForSave();
+  const blob = new Blob([JSON.stringify(d, null, 1)], { type: 'application/json' });
+  const a = h('a', { href: URL.createObjectURL(blob), download: (state.name || state.doc.name || 'model') + '.chimera.json' });
+  document.body.append(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+async function importJson(file) {
+  if (!(await guardUnsaved())) return;
+  try {
+    const raw = JSON.parse(await file.text());
+    loadDoc(raw, '');
+    state.dirty = true;
+    renderTitle();
+    commitAutosaveNow();
+  } catch (err) { toast('Import failed: ' + err.message); }
+}
+
+// ---------------------------------------------------------------- tests
+async function postLog(kind, body) {
+  try { await fetch('/api/log/' + kind, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); } catch { /* optional */ }
+}
+function doSelfTest() {
+  sizeCanvas('final');
+  const res = runSelfTest(view);
+  window.__chimeraSelfTest = res;
+  postLog('selftest', { ua: navigator.userAgent, gpu: view.gpuName(), pass: res.pass, total: res.total, failed: res.failed, results: res.results });
+  requestDraw();
+  const rows = res.results.map((r) => h('tr', { class: r.ok ? 'ok' : 'bad' }, h('td', { text: r.ok ? '✓' : '✗' }), h('td', { text: r.name }),
+    h('td', { text: r.got ? r.got.join(', ') : r.kind }), h('td', { text: r.expect.point ? r.expect.point.map((v) => (v === null ? '·' : (+v).toFixed(4))).join(', ') : (r.expect.kind || '') })));
+  modal(res.pass ? `Self-test: all ${res.total} passed` : `Self-test: ${res.failed} of ${res.total} FAILED`,
+    h('div', { class: 'scroll' }, h('table', { class: 'tests' }, h('tr', {}, h('th'), h('th', { text: 'check' }), h('th', { text: 'hit' }), h('th', { text: 'expected' })), rows)),
+    [{ label: 'Close', value: true, primary: true }]);
+  return res;
+}
+function doBench(arg) {
+  const sizes = (arg && arg !== '1' ? String(arg).split(',').map(Number).filter((n) => n > 0) : [20, 100, 300]);
+  toast('Speed test running…');
+  return new Promise((resolve) => setTimeout(() => {
+    const res = runBench(view, sizes, 12, (q) => sizeCanvas(q));
+    window.__chimeraBench = res;
+    postLog('bench', { ua: navigator.userAgent, gpu: view.gpuName(), css: [...view.cssSize], res: state.doc.settings.res, results: res });
+    sizeCanvas(lastQ);
+    requestDraw();
+    const rows = res.map((r) => h('tr', {}, h('td', { text: String(r.parts) }),
+      h('td', { text: `${r.draftMs} ms (${Math.round(1000 / r.draftMs)} fps) at ${r.draftPx.join('×')}` }),
+      h('td', { text: `${r.finalMs} ms at ${r.finalPx.join('×')}` })));
+    modal('Speed test', h('div', {}, h('table', { class: 'tests' }, h('tr', {}, h('th', { text: 'parts' }), h('th', { text: 'while moving (draft)' }), h('th', { text: 'still frame' })), rows),
+      h('p', { class: 'note', text: 'Random scenes, camera circling. Draft is what you see while dragging; the still frame is drawn once you let go.' })),
+    [{ label: 'Close', value: true, primary: true }]);
+    resolve(res);
+  }, 50));
+}
+
+// ---------------------------------------------------------------- help
+function toggleHelp() { $('help').hidden = !$('help').hidden; }
+
+// ---------------------------------------------------------------- wiring
+function wire() {
+  document.querySelectorAll('[data-type]').forEach((b) => b.addEventListener('click', () => addPart(b.dataset.type)));
+  document.querySelectorAll('[data-newop]').forEach((b) => b.addEventListener('click', () => {
+    state.newOp = b.dataset.newop;
+    document.querySelectorAll('[data-newop]').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  $('btn-space').addEventListener('click', toggleSpace);
+  $('btn-snap').addEventListener('click', () => setSnap(!state.snap));
+  $('btn-undo').addEventListener('click', undo);
+  $('btn-redo').addEventListener('click', redo);
+  $('btn-new').addEventListener('click', newScene);
+  $('btn-open').addEventListener('click', openDialog);
+  $('btn-save').addEventListener('click', () => save(false));
+  $('btn-saveas').addEventListener('click', () => save(true));
+  $('btn-export').addEventListener('click', exportJson);
+  $('btn-import').addEventListener('click', () => $('file-import').click());
+  $('file-import').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importJson(f); });
+  $('btn-help').addEventListener('click', toggleHelp);
+  $('help').addEventListener('click', toggleHelp);
+  new ResizeObserver(() => requestDraw()).observe($('viewport'));
+  // closing the tab: send the last state even if the 1.5 s autosave hasn't fired yet
+  window.addEventListener('pagehide', () => {
+    clearTimeout(autosaveTimer);
+    const d = docForSave();
+    d.name = state.name;
+    d._dirty = state.dirty;
+    navigator.sendBeacon('/api/autosave', new Blob([JSON.stringify(d)], { type: 'application/json' }));
+  });
+}
+
+async function start() {
+  wire();
+  setMode('translate');
+  const params = new URLSearchParams(location.search);
+  let loaded = false;
+  const want = params.get('scene');
+  if (want) {
+    try {
+      const r = await fetch('/api/scenes/' + encodeURIComponent(want));
+      if (r.ok) { loadDoc(await r.json(), want); loaded = true; }
+    } catch { /* fall through */ }
+  }
+  if (!loaded && !params.has('demo') && !params.has('selftest') && !params.has('bench')) {
+    try {
+      const r = await fetch('/api/scenes/_autosave');
+      if (r.ok) {
+        const j = await r.json();
+        loadDoc(j, typeof j.name === 'string' && NAME_RE.test(j.name) ? j.name : '');
+        state.dirty = !!j._dirty;
+        renderTitle();
+        loaded = true;
+      }
+    } catch { /* fall through */ }
+  }
+  if (!loaded) loadDoc(demoScene(), '');
+  requestAnimationFrame(frame);
+  // for the browser test script (tests/interact-check.cjs) and for poking at it from the console
+  window.__chimera = { view, state, tc, orbit, camera, doSelfTest, doBench, loadDoc, select, addPart, THREE };
+  if (params.has('selftest')) setTimeout(doSelfTest, 200);
+  if (params.has('bench')) setTimeout(() => doBench(params.get('bench')), 400);
+}
+start();

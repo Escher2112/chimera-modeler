@@ -1,0 +1,81 @@
+# Chimera modeler scene format (`chimera-sdf`, version 1)
+
+A scene is one JSON file. The server saves them as `scenes/<name>.json`; Export downloads the same thing.
+Later the AI co-pilot will write this format too, so every rule is here. The code that enforces it is
+`web/js/scene.js` (`sanitizeScene`): anything missing gets a default, and anything invalid is dropped with a warning
+instead of crashing the page.
+
+```json
+{
+ "format": "chimera-sdf",
+ "version": 1,
+ "name": "demo",
+ "settings": { "floor": true, "floorY": 0, "shadows": true, "ao": true, "lightAz": 35, "lightEl": 55, "bg": 1, "res": 1 },
+ "camera": { "pos": [2.2, 1.7, 2.9], "target": [0, 0.45, 0] },
+ "parts": [
+  { "id": "p1a2b3c", "name": "Base", "type": "box", "op": "add",
+    "pos": [0, 0.25, 0], "rot": [0, 0, 0], "size": [0.6, 0.25, 0.4], "round": 0.08,
+    "blend": 0, "style": "smooth", "color": "#4f6fae", "mirror": [false, false, false], "hidden": false }
+ ]
+}
+```
+
+## Units and axes
+- Metres if you like. Nothing depends on the unit, but the floor grid is 1 unit (with quarter lines), and the defaults
+  (contact shading reach, light softness) suit things from about 0.1 to 5 units.
+- **Y is up.** The floor is the plane y = `settings.floorY`. On the floor grid the X axis is the orange line and the Z axis the blue
+  one, and the handles use the same colours (Y is white). No red/green pair anywhere.
+
+## Parts: order matters
+`parts` is applied top to bottom. Each part works on **everything above it**:
+
+| op | what it does |
+|---|---|
+| `add` | adds material, blending into what is already there |
+| `subtract` | carves itself out of everything above it; the cut keeps the colour of what it cut into |
+| `intersect` | keeps only where it overlaps everything above it |
+| `paint` | changes the colour of everything above it where it overlaps; the shape doesn't change |
+
+So a hole must come *after* the thing it cuts, and a part added after a hole is not cut by it.
+
+## Part fields
+| field | meaning |
+|---|---|
+| `id` | unique text; made up if missing or repeated |
+| `name` | shown in the parts list |
+| `type` | `sphere`, `box`, `cylinder`, `capsule`, `torus`, `cone`, `ellipsoid` |
+| `pos` | centre, world units |
+| `rot` | degrees about X, then Y, then Z (three.js Euler order `XYZ`) |
+| `size` | always three numbers, meaning per type (below) |
+| `round` | rounded edges for `box` and `cylinder` (capped at the smallest of its `size` numbers); ignored for the others |
+| `blend` | how far this part's surface flows into what is above it, in world units: the most the surface moves where they meet. For `paint` it is the softness of the paint edge. 0 = a hard edge |
+| `style` | blend style: `smooth`, `smoother`, `round`, `chamfer`, `goop` (below) |
+| `color` | `#rrggbb` |
+| `mirror` | `[x, y, z]`: also draw a copy reflected across the x = 0 (y = 0, z = 0) plane. The world is folded at that plane, so a part that crosses it is cut there and mirrored, which is what you want for a symmetric face or body |
+| `hidden` | skipped entirely, as if it were not in the list |
+
+## `size` per type (all half-sizes or radii, so the part spans pos ± size)
+| type | size[0] | size[1] | size[2] | resting on the floor |
+|---|---|---|---|---|
+| sphere | radius | (= radius) | (= radius) | pos.y = radius |
+| box | half width (x) | half height (y) | half depth (z) | pos.y = size[1] |
+| cylinder | radius | half height (along y) | unused | pos.y = size[1] |
+| capsule | radius | half length of the straight part (along y) | unused | pos.y = size[1] + size[0] |
+| torus | ring radius (centre of the tube, lying flat in x-z) | tube radius | unused | pos.y = size[1] |
+| cone | bottom radius (at y = −size[1]) | half height | top radius (at y = +size[1]; 0 = a point) | pos.y = size[1] |
+| ellipsoid | radius x | radius y | radius z | pos.y = size[1] |
+
+The panel shows friendlier numbers: full width, height and length for boxes, cylinders and capsules (twice these).
+
+## Blend styles
+All are scaled so `blend` means the same thing: where two surfaces meet at equal distance, the surface moves out by
+`blend` (chamfer by `blend / 2`). The self-test checks this for every style.
+- `smooth`: Quilez's quadratic smooth-min. The default.
+- `smoother`: cubic. A softer start to the fillet.
+- `round`: circular. The fillet is an arc.
+- `chamfer`: a flat 45° bevel (hg_sdf).
+- `goop`: exponential. Everything nearby swells a little, like clay. Not "rigid": parts change shape slightly even away from the seam.
+
+## Settings
+`floor` (bool), `floorY`, `shadows` (bool), `ao` (contact shading, bool), `lightAz` (degrees around), `lightEl` (degrees up),
+`bg` (background brightness), `res` (canvas pixels per screen pixel: 0.75, 1, 1.5, 2).

@@ -1,0 +1,200 @@
+// Chimera modeler: the viewport. A three.js renderer whose background quad is the SDF ray marcher. It writes depth,
+// so ordinary three.js objects (the move/rotate handles now, meshes later) sit in the same space.
+import * as THREE from '../vendor/three/three.module.js';
+import { VERT, FRAG } from './shader.js';
+import { TYPES, OPS, STYLES, STYLE_INFO, boundRadius, sceneBound, hexToLinear } from './scene.js';
+
+export const MAXP = 1024;     // rows in the part texture
+export const TEXELS = 8;      // texels per row (layout in shader.js)
+const D2R = Math.PI / 180;
+
+// Writes the visible parts into the float array, one row each. Returns rows[r] = index into parts.
+export function packParts(parts, out) {
+  const rows = [];
+  const m = new THREE.Matrix4();
+  const e = new THREE.Euler();
+  for (let i = 0; i < parts.length && rows.length < MAXP; i++) {
+    const p = parts[i];
+    if (p.hidden) continue;
+    const o = rows.length * TEXELS * 4;
+    const type = TYPES.indexOf(p.type), op = OPS.indexOf(p.op), st = STYLES.indexOf(p.style);
+    if (type < 0 || op < 0 || st < 0) throw new Error(`bad part ${p.id}: ${p.type}/${p.op}/${p.style}`);
+    const k = Math.max(p.blend, 0);
+    const zone = p.op === 'paint' ? k : k * STYLE_INFO[p.style].zone;
+    out[o + 0] = p.pos[0]; out[o + 1] = p.pos[1]; out[o + 2] = p.pos[2];
+    out[o + 3] = (p.mirror[0] ? 1 : 0) | (p.mirror[1] ? 2 : 0) | (p.mirror[2] ? 4 : 0);
+    out[o + 4] = type | (op << 3) | (st << 6); out[o + 5] = zone; out[o + 6] = boundRadius(p); out[o + 7] = k;
+    // The shader needs world -> local: q = R^T (p - pos). Rows of R^T are the columns of R.
+    // three.js stores matrices column-major, so column c of R is elements[4c .. 4c+2].
+    e.set(p.rot[0] * D2R, p.rot[1] * D2R, p.rot[2] * D2R, 'XYZ');
+    m.makeRotationFromEuler(e);
+    const me = m.elements;
+    out[o + 8] = me[0]; out[o + 9] = me[1]; out[o + 10] = me[2]; out[o + 11] = p.round || 0;
+    out[o + 12] = me[4]; out[o + 13] = me[5]; out[o + 14] = me[6]; out[o + 15] = 0;
+    out[o + 16] = me[8]; out[o + 17] = me[9]; out[o + 18] = me[10]; out[o + 19] = 0;
+    out[o + 20] = p.size[0]; out[o + 21] = p.size[1]; out[o + 22] = p.size[2]; out[o + 23] = 0;
+    const c = hexToLinear(p.color);
+    out[o + 24] = c[0]; out[o + 25] = c[1]; out[o + 26] = c[2]; out[o + 27] = 0;
+    out[o + 28] = 0; out[o + 29] = 0; out[o + 30] = 0; out[o + 31] = 0;
+    rows.push(i);
+  }
+  return rows;
+}
+
+export const QUALITY = {
+  draft: { steps: 110, shadow: 24, ao: 3, stepScale: 0.9 },
+  final: { steps: 220, shadow: 64, ao: 6, stepScale: 0.9 },
+  pick:  { steps: 400, shadow: 0, ao: 0, stepScale: 0.9 },
+};
+
+export class SDFView {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.gl = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    this.gl.setClearColor(0x000000, 1);
+    this.camera = new THREE.PerspectiveCamera(40, 1, 0.05, 500);
+    this.scene = new THREE.Scene();
+
+    this.data = new Float32Array(MAXP * TEXELS * 4);
+    this.tex = new THREE.DataTexture(this.data, TEXELS, MAXP, THREE.RGBAFormat, THREE.FloatType);
+    this.tex.minFilter = THREE.NearestFilter;
+    this.tex.magFilter = THREE.NearestFilter;
+    this.tex.generateMipmaps = false;
+    this.tex.needsUpdate = true;
+
+    const U = (value) => ({ value });
+    this.uniforms = {
+      uParts: U(this.tex), uCount: U(0),
+      uCamPos: U(new THREE.Vector3()), uInvProj: U(new THREE.Matrix4()), uCamWorld: U(new THREE.Matrix4()),
+      uViewProj: U(new THREE.Matrix4()), uRes: U(new THREE.Vector2(1, 1)), uPixEps: U(0.001),
+      uMaxSteps: U(QUALITY.final.steps), uShadowSteps: U(QUALITY.final.shadow), uAOSamples: U(QUALITY.final.ao),
+      uStepScale: U(0.9), uBound: U(new THREE.Vector4(0, 0, 0, 0)), uFloorY: U(0), uFloorOn: U(1),
+      uLightDir: U(new THREE.Vector3(0.5, 0.8, 0.4)), uBgLevel: U(1),
+      uMode: U(0), uPickNdc: U(new THREE.Vector2()), uPickRo: U(new THREE.Vector3()), uPickRd: U(new THREE.Vector3(0, -1, 0)),
+    };
+    this.material = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: FRAG, uniforms: this.uniforms,
+      depthTest: true, depthWrite: true,
+    });
+    const geo = new THREE.PlaneGeometry(2, 2);
+    this.quad = new THREE.Mesh(geo, this.material);
+    this.quad.frustumCulled = false;
+    this.quad.renderOrder = -1000;
+    this.scene.add(this.quad);
+
+    // Picking: the same shader, one pixel, into a float target: (part row | -1 sky | -2 floor, hit x, y, z).
+    // It shares every uniform object except the mode, so it always sees the same scene.
+    this.pickUniforms = Object.assign({}, this.uniforms, { uMode: U(1), uMaxSteps: U(QUALITY.pick.steps), uShadowSteps: U(0), uAOSamples: U(0) });
+    this.pickMaterial = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: FRAG, uniforms: this.pickUniforms,
+    });
+    this.pickScene = new THREE.Scene();
+    const pq = new THREE.Mesh(geo, this.pickMaterial);
+    pq.frustumCulled = false;
+    this.pickScene.add(pq);
+    this.pickTarget = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.FloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true,
+    });
+    this.pickBuf = new Float32Array(4);
+    this.rows = [];
+    this.parts = [];
+    this.pixelRatio = 1;
+    this.cssSize = [1, 1];
+    this._v2 = new THREE.Vector2();
+  }
+
+  setSize(w, h, pixelRatio) {
+    w = Math.max(1, Math.floor(w)); h = Math.max(1, Math.floor(h));
+    if (w === this.cssSize[0] && h === this.cssSize[1] && pixelRatio === this.pixelRatio) return;
+    this.cssSize = [w, h];
+    this.pixelRatio = pixelRatio;
+    this.gl.setPixelRatio(pixelRatio);
+    this.gl.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.gl.getDrawingBufferSize(this._v2);
+    this.uniforms.uRes.value.copy(this._v2);
+    this.uniforms.uPixEps.value = (2 * Math.tan((this.camera.fov * D2R) / 2)) / this._v2.y;
+  }
+
+  setParts(parts) {
+    this.parts = parts;
+    this.rows = packParts(parts, this.data);
+    this.uniforms.uCount.value = this.rows.length;
+    this.tex.needsUpdate = true;
+    const b = sceneBound(parts);
+    this.uniforms.uBound.value.set(b[0], b[1], b[2], b[3]);
+  }
+
+  setSettings(s) {
+    const u = this.uniforms;
+    u.uFloorOn.value = s.floor ? 1 : 0;
+    u.uFloorY.value = s.floorY;
+    const az = s.lightAz * D2R, el = s.lightEl * D2R;
+    u.uLightDir.value.set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
+    u.uBgLevel.value = s.bg;
+    this.shadows = !!s.shadows;
+    this.ao = !!s.ao;
+  }
+
+  updateCamera() {
+    const c = this.camera, u = this.uniforms;
+    c.updateMatrixWorld();
+    c.getWorldPosition(u.uCamPos.value);
+    u.uInvProj.value.copy(c.projectionMatrixInverse);
+    u.uCamWorld.value.copy(c.matrixWorld);
+    u.uViewProj.value.multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse);
+  }
+
+  render(quality = 'final') {
+    const q = QUALITY[quality], u = this.uniforms;
+    u.uMaxSteps.value = q.steps;
+    u.uShadowSteps.value = this.shadows ? q.shadow : 0;
+    u.uAOSamples.value = this.ao ? q.ao : 0;
+    u.uStepScale.value = q.stepScale;
+    this.updateCamera();
+    this.gl.setRenderTarget(null);
+    this.gl.render(this.scene, this.camera);
+  }
+
+  _pick() {
+    this.updateCamera();
+    this.gl.setRenderTarget(this.pickTarget);
+    this.gl.render(this.pickScene, this.camera);
+    this.gl.setRenderTarget(null);
+    this.gl.readRenderTargetPixels(this.pickTarget, 0, 0, 1, 1, this.pickBuf);
+    const b = this.pickBuf;
+    const code = Math.round(b[0]);
+    const point = new THREE.Vector3(b[1], b[2], b[3]);
+    if (code >= 0) return { kind: 'part', row: code, index: this.rows[code], point };
+    if (code === -2) return { kind: 'floor', point };
+    return { kind: 'none', point: null };
+  }
+
+  // ndc: -1..1 in both axes, y up
+  pickNdc(x, y) {
+    this.pickUniforms.uMode.value = 1;
+    this.pickUniforms.uPickNdc.value.set(x, y);
+    return this._pick();
+  }
+
+  pickRay(ro, rd) {
+    this.pickUniforms.uMode.value = 2;
+    this.pickUniforms.uPickRo.value.set(ro[0], ro[1], ro[2]);
+    this.pickUniforms.uPickRd.value.set(rd[0], rd[1], rd[2]);
+    return this._pick();
+  }
+
+  gpuName() {
+    const gl = this.gl.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  }
+
+  // blocks until the GPU has finished everything queued (used by the speed test)
+  sync() {
+    const gl = this.gl.getContext();
+    const px = new Uint8Array(4);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  }
+}

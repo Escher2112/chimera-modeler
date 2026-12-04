@@ -1,0 +1,16 @@
+{
+  "name": "chimera-modeler",
+  "version": "1.0.0",
+  "description": "Sculpt with smooth signed-distance shapes in the browser",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "python3 serve.py",
+    "test": "node tests/pack-test.mjs",
+    "test:browser": "node tests/browser-check.cjs && node tests/interact-check.cjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.60.0"
+  }
+}
