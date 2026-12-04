@@ -1,0 +1,519 @@
+{
+ "format": "chimera-sdf",
+ "version": 1,
+ "name": "cornell",
+ "settings": {
+  "floor": true,
+  "floorY": 0,
+  "floorColor": "#e8e5df",
+  "grid": false,
+  "shadows": true,
+  "ao": true,
+  "lightAz": 195,
+  "lightEl": 79,
+  "bg": 1,
+  "res": 1,
+  "env": "sky",
+  "sunSize": 0.6,
+  "sunPower": 1.6,
+  "skyPower": 1.0,
+  "exposure": 1.35,
+  "bounces": 8,
+  "aperture": 0,
+  "maxSamples": 2048
+ },
+ "camera": {
+  "pos": [
+   0,
+   1.08,
+   3.3
+  ],
+  "target": [
+   0,
+   1.02,
+   0
+  ]
+ },
+ "parts": [
+  {
+   "name": "Back wall",
+   "type": "box",
+   "op": "add",
+   "pos": [
+    0,
+    1.05,
+    -1.05
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    1.1,
+    1.1,
+    0.05
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#e8e5df",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Left wall",
+   "type": "box",
+   "op": "add",
+   "pos": [
+    -1.05,
+    1.05,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.05,
+    1.1,
+    1.1
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#d9772b",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Right wall",
+   "type": "box",
+   "op": "add",
+   "pos": [
+    1.05,
+    1.05,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.05,
+    1.1,
+    1.1
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#2f63c8",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Ceiling",
+   "type": "box",
+   "op": "add",
+   "pos": [
+    0,
+    2.1,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    1.1,
+    0.05,
+    1.1
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#e8e5df",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Skylight",
+   "type": "box",
+   "op": "subtract",
+   "pos": [
+    0.05,
+    2.1,
+    -0.2
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.32,
+    0.2,
+    0.32
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#e8e5df",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Tall block",
+   "type": "box",
+   "op": "add",
+   "pos": [
+    -0.42,
+    0.62,
+    -0.38
+   ],
+   "rot": [
+    0,
+    18,
+    0
+   ],
+   "size": [
+    0.27,
+    0.62,
+    0.27
+   ],
+   "round": 0.01,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#e8e5df",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Sculpt foot",
+   "type": "cylinder",
+   "op": "add",
+   "pos": [
+    -0.42,
+    1.265,
+    -0.38
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.09,
+    0.025,
+    0.09
+   ],
+   "round": 0.01,
+   "blend": 0.012,
+   "style": "smooth",
+   "color": "#e8e5df",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.55,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Sculpt ring",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    -0.42,
+    1.47,
+    -0.38
+   ],
+   "rot": [
+    90,
+    0,
+    0
+   ],
+   "size": [
+    0.17,
+    0.035,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.012,
+   "style": "smooth",
+   "color": "#e8e5df",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.55,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Sculpt sphere",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    -0.42,
+    1.47,
+    -0.38
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.075,
+    0.075,
+    0.075
+   ],
+   "round": 0.0,
+   "blend": 0.006,
+   "style": "smooth",
+   "color": "#e8e5df",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.55,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Sculpt spoke",
+   "type": "capsule",
+   "op": "add",
+   "pos": [
+    -0.42,
+    1.47,
+    -0.38
+   ],
+   "rot": [
+    0,
+    0,
+    35
+   ],
+   "size": [
+    0.016,
+    0.17,
+    0.016
+   ],
+   "round": 0.0,
+   "blend": 0.01,
+   "style": "smooth",
+   "color": "#e8e5df",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.55,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Glass ball",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    0.22,
+    0.3,
+    0.22
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.3,
+    0.3,
+    0.3
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#ffffff",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0,
+    "metal": 0,
+    "glass": 1,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chrome ball",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    0.66,
+    0.16,
+    -0.32
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.16,
+    0.16,
+    0.16
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#e6e8ec",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.03,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  }
+ ]
+}

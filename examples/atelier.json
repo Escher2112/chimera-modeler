@@ -1,0 +1,999 @@
+{
+ "format": "chimera-sdf",
+ "version": 1,
+ "name": "atelier",
+ "settings": {
+  "floor": true,
+  "floorY": 0,
+  "floorColor": "#c9b79c",
+  "grid": false,
+  "shadows": true,
+  "ao": true,
+  "lightAz": 100,
+  "lightEl": 26,
+  "bg": 1,
+  "res": 1,
+  "env": "sky",
+  "sunSize": 0.6,
+  "sunPower": 2.2,
+  "skyPower": 0.8,
+  "exposure": 1.6,
+  "bounces": 8,
+  "aperture": 0.008,
+  "maxSamples": 2048
+ },
+ "camera": {
+  "pos": [
+   -2.05,
+   1.55,
+   1.85
+  ],
+  "target": [
+   0.45,
+   0.75,
+   -0.75
+  ]
+ },
+ "parts": [
+  {
+   "name": "Back wall",
+   "type": "box",
+   "op": "add",
+   "pos": [
+    0,
+    1.5,
+    -2.05
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    2.6,
+    1.5,
+    0.06
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#ece6dc",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Left wall",
+   "type": "box",
+   "op": "add",
+   "pos": [
+    -2.55,
+    1.5,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.06,
+    1.5,
+    2.1
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#c8643c",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Right wall",
+   "type": "box",
+   "op": "add",
+   "pos": [
+    2.55,
+    1.5,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.06,
+    1.5,
+    2.1
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#2f7fa6",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Ceiling",
+   "type": "box",
+   "op": "add",
+   "pos": [
+    0,
+    3.05,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    2.6,
+    0.06,
+    2.1
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#f1ede6",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Window",
+   "type": "box",
+   "op": "subtract",
+   "pos": [
+    2.55,
+    1.55,
+    -0.6
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.2,
+    0.55,
+    0.45
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#2f7fa6",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Window 2",
+   "type": "box",
+   "op": "subtract",
+   "pos": [
+    2.55,
+    1.55,
+    0.7
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.2,
+    0.55,
+    0.45
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#2f7fa6",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Mullion",
+   "type": "box",
+   "op": "add",
+   "pos": [
+    2.55,
+    1.55,
+    0.05
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.06,
+    0.55,
+    0.035
+   ],
+   "round": 0.0,
+   "blend": 0.005,
+   "style": "smooth",
+   "color": "#f1ede6",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Rug",
+   "type": "box",
+   "op": "add",
+   "pos": [
+    0.2,
+    0.012,
+    -0.2
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    1.25,
+    0.012,
+    0.85
+   ],
+   "round": 0.01,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#6b3d8c",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 1,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Plinth",
+   "type": "box",
+   "op": "add",
+   "pos": [
+    -0.6,
+    0.35,
+    -0.9
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.28,
+    0.35,
+    0.28
+   ],
+   "round": 0.02,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#f2efe9",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Form body",
+   "type": "ellipsoid",
+   "op": "add",
+   "pos": [
+    -0.6,
+    0.86,
+    -0.9
+   ],
+   "rot": [
+    0,
+    20,
+    8
+   ],
+   "size": [
+    0.34,
+    0.15,
+    0.16
+   ],
+   "round": 0.0,
+   "blend": 0.04,
+   "style": "smooth",
+   "color": "#f2efe9",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.45,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Form head",
+   "type": "ellipsoid",
+   "op": "add",
+   "pos": [
+    -0.86,
+    1.04,
+    -0.98
+   ],
+   "rot": [
+    0,
+    20,
+    -25
+   ],
+   "size": [
+    0.11,
+    0.15,
+    0.11
+   ],
+   "round": 0.0,
+   "blend": 0.07,
+   "style": "smooth",
+   "color": "#f2efe9",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.45,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Form knee",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    -0.36,
+    0.98,
+    -0.82
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.11,
+    0.11,
+    0.11
+   ],
+   "round": 0.0,
+   "blend": 0.08,
+   "style": "smooth",
+   "color": "#f2efe9",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.45,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Form hollow",
+   "type": "torus",
+   "op": "subtract",
+   "pos": [
+    -0.58,
+    0.9,
+    -0.9
+   ],
+   "rot": [
+    90,
+    20,
+    0
+   ],
+   "size": [
+    0.09,
+    0.05,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.04,
+   "style": "smooth",
+   "color": "#f2efe9",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Form hole",
+   "type": "cylinder",
+   "op": "subtract",
+   "pos": [
+    -0.58,
+    0.9,
+    -0.9
+   ],
+   "rot": [
+    90,
+    20,
+    0
+   ],
+   "size": [
+    0.075,
+    0.3,
+    0.075
+   ],
+   "round": 0.0,
+   "blend": 0.03,
+   "style": "smooth",
+   "color": "#f2efe9",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Table top",
+   "type": "cylinder",
+   "op": "add",
+   "pos": [
+    0.75,
+    0.62,
+    0.15
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.38,
+    0.025,
+    0.38
+   ],
+   "round": 0.012,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#5a3a26",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0.8,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Table leg",
+   "type": "cylinder",
+   "op": "add",
+   "pos": [
+    0.75,
+    0.31,
+    0.15
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.04,
+    0.31,
+    0.04
+   ],
+   "round": 0.0,
+   "blend": 0.04,
+   "style": "smooth",
+   "color": "#5a3a26",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0.8,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Table foot",
+   "type": "cylinder",
+   "op": "add",
+   "pos": [
+    0.75,
+    0.02,
+    0.15
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.2,
+    0.02,
+    0.2
+   ],
+   "round": 0.015,
+   "blend": 0.04,
+   "style": "smooth",
+   "color": "#5a3a26",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0.8,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Vase",
+   "type": "capsule",
+   "op": "add",
+   "pos": [
+    0.62,
+    0.86,
+    0.05
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.1,
+    0.12,
+    0.1
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#e9f5f4",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0,
+    "metal": 0,
+    "glass": 1,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Vase hollow",
+   "type": "capsule",
+   "op": "subtract",
+   "pos": [
+    0.62,
+    0.9,
+    0.05
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.088,
+    0.12,
+    0.088
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#e9f5f4",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Vase lip",
+   "type": "box",
+   "op": "subtract",
+   "pos": [
+    0.62,
+    1.12,
+    0.05
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.2,
+    0.1,
+    0.2
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#e9f5f4",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Bowl",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    0.95,
+    0.74,
+    0.32
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.12,
+    0.12,
+    0.12
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#e3b45f",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.2,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Bowl hollow",
+   "type": "sphere",
+   "op": "subtract",
+   "pos": [
+    0.95,
+    0.76,
+    0.32
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.11,
+    0.11,
+    0.11
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#e3b45f",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Bowl cut",
+   "type": "box",
+   "op": "subtract",
+   "pos": [
+    0.95,
+    0.9,
+    0.32
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.2,
+    0.12,
+    0.2
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#e3b45f",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.9,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chrome sphere",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    -1.6,
+    0.18,
+    0.6
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.18,
+    0.18,
+    0.18
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#e6e8ec",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.03,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  }
+ ]
+}

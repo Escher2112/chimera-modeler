@@ -2,7 +2,13 @@
 
 Sculpt with smooth signed-distance shapes in your browser. Drag a part and the fillets flow with it, live.
 
-![Chimera Modeler](docs/screenshot.png)
+![An orrery under a glass bell jar, path traced in Chimera Modeler](docs/orrery.png)
+
+*A brass orrery under a glass bell jar: 65 parts, path traced in the macOS app (1600×1000, 1024 samples, about 8 minutes on
+an M1 Max). Glass, gold, chrome, lacquer, a glowing core, photon caustics, depth of field. The scene is in
+[examples/](examples/).*
+
+![The modeler](docs/screenshot.png)
 
 Free and open source (MIT). No build step and nothing to install: one HTML page, plain JavaScript modules, and a small
 Python server (standard library only) that keeps your scenes.

@@ -1,0 +1,2639 @@
+{
+ "format": "chimera-sdf",
+ "version": 1,
+ "name": "orrery",
+ "settings": {
+  "floor": true,
+  "floorY": 0,
+  "floorColor": "#30333a",
+  "grid": false,
+  "shadows": true,
+  "ao": true,
+  "lightAz": 205,
+  "lightEl": 33,
+  "bg": 1,
+  "res": 1,
+  "env": "studio",
+  "sunSize": 0.8,
+  "sunPower": 2.3,
+  "skyPower": 0.75,
+  "exposure": 1.1,
+  "bounces": 10,
+  "aperture": 0.012,
+  "maxSamples": 512
+ },
+ "camera": {
+  "pos": [
+   1.85,
+   1.95,
+   2.8
+  ],
+  "target": [
+   0.1,
+   0.5,
+   0.32
+  ]
+ },
+ "parts": [
+  {
+   "name": "Bell jar",
+   "type": "capsule",
+   "op": "add",
+   "pos": [
+    0,
+    0.8,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.5,
+    0.26,
+    0.5
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#ffffff",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0,
+    "metal": 0,
+    "glass": 1,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Jar hollow",
+   "type": "capsule",
+   "op": "subtract",
+   "pos": [
+    0,
+    0.8,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.488,
+    0.26,
+    0.488
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#ffffff",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.4,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Jar opening",
+   "type": "box",
+   "op": "subtract",
+   "pos": [
+    0,
+    0.0,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.7,
+    0.3,
+    0.7
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#ffffff",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.4,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Plinth",
+   "type": "cylinder",
+   "op": "add",
+   "pos": [
+    0,
+    0.15,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.6,
+    0.1,
+    0.6
+   ],
+   "round": 0.035,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#1e120e",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.24,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 1,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Plinth step",
+   "type": "cylinder",
+   "op": "add",
+   "pos": [
+    0,
+    0.27,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.52,
+    0.03,
+    0.52
+   ],
+   "round": 0.02,
+   "blend": 0.025,
+   "style": "smooth",
+   "color": "#1e120e",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.24,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 1,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Trim",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0,
+    0.245,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.6,
+    0.016,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.006,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Feet",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    0.42,
+    0.055,
+    0.42
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.055,
+    0.055,
+    0.055
+   ],
+   "round": 0.0,
+   "blend": 0.02,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    true,
+    false,
+    true
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Groove",
+   "type": "torus",
+   "op": "subtract",
+   "pos": [
+    0,
+    0.13,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.6,
+    0.012,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.004,
+   "style": "smooth",
+   "color": "#3b2216",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.4,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Beads 1",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    0.4342233802803047,
+    0.305,
+    0.17986121321159218
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.016,
+    0.016,
+    0.016
+   ],
+   "round": 0.0,
+   "blend": 0.008,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    true,
+    false,
+    true
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Beads 2",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    0.1798612132115922,
+    0.305,
+    0.4342233802803047
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.016,
+    0.016,
+    0.016
+   ],
+   "round": 0.0,
+   "blend": 0.008,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    true,
+    false,
+    true
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Stem",
+   "type": "cylinder",
+   "op": "add",
+   "pos": [
+    0,
+    0.5,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.03,
+    0.22,
+    0.03
+   ],
+   "round": 0.0,
+   "blend": 0.03,
+   "style": "smooth",
+   "color": "#e0b064",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.28,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Collar",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0,
+    0.31,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.05,
+    0.015,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.02,
+   "style": "smooth",
+   "color": "#e0b064",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.28,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Collar 2",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0,
+    0.48,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.038,
+    0.01,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.012,
+   "style": "smooth",
+   "color": "#e0b064",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.28,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Collar 3",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0,
+    0.62,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.036,
+    0.008,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.01,
+   "style": "smooth",
+   "color": "#e0b064",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.28,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Sun",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    0,
+    0.8,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.085,
+    0.085,
+    0.085
+   ],
+   "round": 0.0,
+   "blend": 0.03,
+   "style": "smooth",
+   "color": "#ff8a1a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.5,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 1.7,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Equator ring",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0,
+    0.8,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.4,
+    0.013,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.012,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Meridian ring",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0,
+    0.8,
+    0
+   ],
+   "rot": [
+    90,
+    0,
+    0
+   ],
+   "size": [
+    0.4,
+    0.013,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.012,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Ecliptic ring",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0,
+    0.8,
+    0
+   ],
+   "rot": [
+    23.4,
+    0,
+    0
+   ],
+   "size": [
+    0.36800000000000005,
+    0.009,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.012,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Colure ring",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0,
+    0.8,
+    0
+   ],
+   "rot": [
+    90,
+    0,
+    50
+   ],
+   "size": [
+    0.4,
+    0.009,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.012,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Spokes x",
+   "type": "capsule",
+   "op": "add",
+   "pos": [
+    0,
+    0.8,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    90
+   ],
+   "size": [
+    0.006,
+    0.4,
+    0.006
+   ],
+   "round": 0.0,
+   "blend": 0.01,
+   "style": "smooth",
+   "color": "#e0b064",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.28,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Spokes z",
+   "type": "capsule",
+   "op": "add",
+   "pos": [
+    0,
+    0.8,
+    0
+   ],
+   "rot": [
+    90,
+    0,
+    0
+   ],
+   "size": [
+    0.006,
+    0.4,
+    0.006
+   ],
+   "round": 0.0,
+   "blend": 0.01,
+   "style": "smooth",
+   "color": "#e0b064",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.28,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Mercury",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    0.32766081771559674,
+    0.8,
+    0.22943057454041843
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.028,
+    0.028,
+    0.028
+   ],
+   "round": 0.0,
+   "blend": 0.01,
+   "style": "smooth",
+   "color": "#e6e8ec",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.03,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Venus",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    -0.3464101615137755,
+    0.8,
+    0.19999999999999998
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.04,
+    0.04,
+    0.04
+   ],
+   "round": 0.0,
+   "blend": 0.01,
+   "style": "smooth",
+   "color": "#ffc36b",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.25,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0.6,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Earth",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    0.18778862511435634,
+    1.1531790371435708,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.054,
+    0.054,
+    0.054
+   ],
+   "round": 0.0,
+   "blend": 0.01,
+   "style": "smooth",
+   "color": "#2d6ad8",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.4,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 1,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Moon orbit",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0.18778862511435634,
+    1.1531790371435708,
+    0
+   ],
+   "rot": [
+    70,
+    0,
+    20
+   ],
+   "size": [
+    0.08,
+    0.003,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.003,
+   "style": "smooth",
+   "color": "#e6e8ec",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.03,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Moon",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    0.262964034777229,
+    1.1805406486096244,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.016,
+    0.016,
+    0.016
+   ],
+   "round": 0.0,
+   "blend": 0.004,
+   "style": "smooth",
+   "color": "#d8d8dc",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.8,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Mars",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    -0.13680805733026744,
+    0.8,
+    -0.3758770483143634
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.036,
+    0.036,
+    0.036
+   ],
+   "round": 0.0,
+   "blend": 0.01,
+   "style": "smooth",
+   "color": "#c4552b",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.7,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Saturn",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    -0.24626459013026333,
+    1.115204301442689,
+    0
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.058,
+    0.058,
+    0.058
+   ],
+   "round": 0.0,
+   "blend": 0.01,
+   "style": "smooth",
+   "color": "#ecd7a4",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.35,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0.4,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Saturn ring",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    -0.24626459013026333,
+    1.115204301442689,
+    0
+   ],
+   "rot": [
+    25,
+    0,
+    15
+   ],
+   "size": [
+    0.095,
+    0.004,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.004,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Jupiter",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    0.19696155060244164,
+    1.0571150438746157,
+    0.23472963553338605
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.068,
+    0.068,
+    0.068
+   ],
+   "round": 0.0,
+   "blend": 0.01,
+   "style": "smooth",
+   "color": "#d9a066",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.45,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0.3,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Jupiter band",
+   "type": "torus",
+   "op": "paint",
+   "pos": [
+    0.19696155060244164,
+    1.0571150438746157,
+    0.23472963553338605
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.064,
+    0.016,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.012,
+   "style": "smooth",
+   "color": "#9c4f2a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.5,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Jupiter band 2",
+   "type": "torus",
+   "op": "paint",
+   "pos": [
+    0.19696155060244164,
+    1.0871150438746158,
+    0.23472963553338605
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.058,
+    0.008,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.008,
+   "style": "smooth",
+   "color": "#c98a55",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.5,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Crystal ball",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    -0.95,
+    0.22,
+    0.72
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.22,
+    0.22,
+    0.22
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#ffffff",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0,
+    "metal": 0,
+    "glass": 1,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Watch case",
+   "type": "cylinder",
+   "op": "add",
+   "pos": [
+    0.66,
+    0.024,
+    0.58
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.17,
+    0.024,
+    0.17
+   ],
+   "round": 0.016,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Watch bezel",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0.66,
+    0.047,
+    0.58
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.166,
+    0.011,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.005,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Dial",
+   "type": "cylinder",
+   "op": "paint",
+   "pos": [
+    0.66,
+    0.049,
+    0.58
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.15000000000000002,
+    0.006,
+    0.15000000000000002
+   ],
+   "round": 0.0,
+   "blend": 0.002,
+   "style": "smooth",
+   "color": "#f1ead9",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.35,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Marker 12",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.7708837292527372,
+    0.05,
+    0.6203583769124289
+   ],
+   "rot": [
+    0,
+    -110,
+    0
+   ],
+   "size": [
+    0.006,
+    0.006,
+    0.014
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Marker 1",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.7358489379430116,
+    0.05,
+    0.6703932442880394
+   ],
+   "rot": [
+    0,
+    -140,
+    0
+   ],
+   "size": [
+    0.004,
+    0.006,
+    0.009
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Marker 2",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.6804904849646979,
+    0.05,
+    0.6962073148554405
+   ],
+   "rot": [
+    0,
+    -170,
+    0
+   ],
+   "size": [
+    0.004,
+    0.006,
+    0.009
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Marker 3",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.6196416230875711,
+    0.05,
+    0.6908837292527371
+   ],
+   "rot": [
+    0,
+    -200,
+    0
+   ],
+   "size": [
+    0.006,
+    0.006,
+    0.014
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Marker 4",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.5696067557119606,
+    0.05,
+    0.6558489379430116
+   ],
+   "rot": [
+    0,
+    -230,
+    0
+   ],
+   "size": [
+    0.004,
+    0.006,
+    0.009
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Marker 5",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.5437926851445595,
+    0.05,
+    0.6004904849646977
+   ],
+   "rot": [
+    0,
+    -260,
+    0
+   ],
+   "size": [
+    0.004,
+    0.006,
+    0.009
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Marker 6",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.5491162707472629,
+    0.05,
+    0.539641623087571
+   ],
+   "rot": [
+    0,
+    -290,
+    0
+   ],
+   "size": [
+    0.006,
+    0.006,
+    0.014
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Marker 7",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.5841510620569884,
+    0.05,
+    0.48960675571196055
+   ],
+   "rot": [
+    0,
+    -320,
+    0
+   ],
+   "size": [
+    0.004,
+    0.006,
+    0.009
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Marker 8",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.6395095150353022,
+    0.05,
+    0.4637926851445594
+   ],
+   "rot": [
+    0,
+    -350,
+    0
+   ],
+   "size": [
+    0.004,
+    0.006,
+    0.009
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Marker 9",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.7003583769124289,
+    0.05,
+    0.46911627074726275
+   ],
+   "rot": [
+    0,
+    -380,
+    0
+   ],
+   "size": [
+    0.006,
+    0.006,
+    0.014
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Marker 10",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.7503932442880394,
+    0.05,
+    0.5041510620569883
+   ],
+   "rot": [
+    0,
+    -410,
+    0
+   ],
+   "size": [
+    0.004,
+    0.006,
+    0.009
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Marker 11",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.7762073148554406,
+    0.05,
+    0.5595095150353021
+   ],
+   "rot": [
+    0,
+    -440,
+    0
+   ],
+   "size": [
+    0.004,
+    0.006,
+    0.009
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Hour hand",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.6829813332935694,
+    0.05,
+    0.5607163717094038
+   ],
+   "rot": [
+    0,
+    -410,
+    0
+   ],
+   "size": [
+    0.005,
+    0.006,
+    0.035
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Minute hand",
+   "type": "box",
+   "op": "paint",
+   "pos": [
+    0.6787303296707956,
+    0.05,
+    0.6263591927283393
+   ],
+   "rot": [
+    0,
+    -158,
+    0
+   ],
+   "size": [
+    0.0035,
+    0.006,
+    0.055
+   ],
+   "round": 0.0,
+   "blend": 0.0008,
+   "style": "smooth",
+   "color": "#16161a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.3,
+    "metal": 0,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Centre pin",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    0.66,
+    0.05,
+    0.58
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.009,
+    0.009,
+    0.009
+   ],
+   "round": 0.0,
+   "blend": 0.003,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Crown",
+   "type": "cylinder",
+   "op": "add",
+   "pos": [
+    0.8310240569830354,
+    0.024,
+    0.6422476660852716
+   ],
+   "rot": [
+    21.173,
+    -18.747,
+    -82.904
+   ],
+   "size": [
+    0.017,
+    0.014,
+    0.017
+   ],
+   "round": 0.004,
+   "blend": 0.006,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Bow",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0.8686117618144718,
+    0.024,
+    0.6559284718182984
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.03,
+    0.006,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.004,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chain link 1",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0.9024406961627645,
+    0.006,
+    0.6682411969780225
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.019,
+    0.005,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.002,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chain link 2",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0.9273311524633892,
+    0.021,
+    0.7051121887380053
+   ],
+   "rot": [
+    -51.744,
+    29.911,
+    -57.691
+   ],
+   "size": [
+    0.019,
+    0.005,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.002,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chain link 3",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0.9548580214082947,
+    0.006,
+    0.7347396962894617
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.019,
+    0.005,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.002,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chain link 4",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    0.9868801032122347,
+    0.021,
+    0.7520167080150788
+   ],
+   "rot": [
+    -89.502,
+    5.315,
+    -5.362
+   ],
+   "size": [
+    0.019,
+    0.005,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.002,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chain link 5",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    1.023930330760302,
+    0.006,
+    0.7554790028469794
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.019,
+    0.005,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.002,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chain link 6",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    1.0650585805440502,
+    0.021,
+    0.7477370236703131
+   ],
+   "rot": [
+    -84.989,
+    -16.097,
+    17.549
+   ],
+   "size": [
+    0.019,
+    0.005,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.002,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chain link 7",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    1.1081119124985146,
+    0.006,
+    0.7347059246990089
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.019,
+    0.005,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.002,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chain link 8",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    1.150369581732329,
+    0.021,
+    0.7238608910861931
+   ],
+   "rot": [
+    -89.874,
+    -2.683,
+    2.689
+   ],
+   "size": [
+    0.019,
+    0.005,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.002,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chain link 9",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    1.189345524834141,
+    0.006,
+    0.7220323259178878
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.019,
+    0.005,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.002,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chain link 10",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    1.2235216266521722,
+    0.021,
+    0.7333912162937358
+   ],
+   "rot": [
+    -61.252,
+    29.557,
+    -48.037
+   ],
+   "size": [
+    0.019,
+    0.005,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.002,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chain link 11",
+   "type": "torus",
+   "op": "add",
+   "pos": [
+    1.2527954898093725,
+    0.006,
+    0.758218896694994
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.019,
+    0.005,
+    0
+   ],
+   "round": 0.0,
+   "blend": 0.002,
+   "style": "smooth",
+   "color": "#ffd27a",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.16,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  },
+  {
+   "name": "Chrome sphere",
+   "type": "sphere",
+   "op": "add",
+   "pos": [
+    1.0,
+    0.13,
+    -0.5
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ],
+   "size": [
+    0.13,
+    0.13,
+    0.13
+   ],
+   "round": 0.0,
+   "blend": 0.0,
+   "style": "smooth",
+   "color": "#e6e8ec",
+   "mirror": [
+    false,
+    false,
+    false
+   ],
+   "hidden": false,
+   "mat": {
+    "rough": 0.03,
+    "metal": 1,
+    "glass": 0,
+    "ior": 1.5,
+    "coat": 0,
+    "glow": 0,
+    "waves": 0,
+    "waveSize": 1
+   }
+  }
+ ]
+}
