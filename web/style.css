@@ -109,3 +109,8 @@ table.tests { border-collapse: collapse; font-size: 12px; }
 table.tests td, table.tests th { padding: 3px 8px; text-align: left; border-bottom: 1px solid var(--line); }
 table.tests tr.bad td { color: #ffb3b8; }
 table.tests tr.ok td:first-child { color: #7fd3c7; }
+
+#remote-badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+#remote-badge.idle { color: #7fd3c7; border-color: #2f5c57; }
+#remote-badge.busy { color: #fff; background: #5a3a8a; border-color: #9b72d8; }
+#remote-badge.off { opacity: 0.6; }

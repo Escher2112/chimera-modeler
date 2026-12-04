@@ -5,6 +5,8 @@ import { VERT, FRAG, PT_FRAG, DISPLAY_FRAG, PHOTON_VERT, PHOTON_FRAG } from './s
 import { TYPES, OPS, STYLES, STYLE_INFO, ENVS, boundRadius, sceneBound, hexToLinear } from './scene.js';
 
 export const MAXP = 1024;     // rows in the part texture
+const BAND_PIXELS = 120000;   // path-trace pixels per GPU job
+const PHOTON_CHUNK = 36864;   // photons per GPU job
 export const TEXELS = 8;      // texels per row (layout in shader.js)
 const D2R = Math.PI / 180;
 
@@ -156,6 +158,8 @@ export class SDFView {
     this.parts = [];
     this.pixelRatio = 1;
     this.cssSize = [1, 1];
+    this.lost = false;                // the browser reset the graphics: nothing draws until the page reloads
+    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lost = true; if (this.onLost) this.onLost(); });
     this._v2 = new THREE.Vector2();
   }
 
@@ -217,7 +221,13 @@ export class SDFView {
     const auto = this.gl.autoClear;
     this.gl.autoClear = false;
     this.gl.setRenderTarget(this.causticRT);
-    this.gl.render(this.photonScene, this.camera);
+    const geo = this.photonScene.children[0].geometry, total = this.photonGrid * this.photonGrid;
+    for (let start = 0; start < total; start += PHOTON_CHUNK) {   // in chunks, for the same watchdog reason as ptStep
+      geo.setDrawRange(start, Math.min(PHOTON_CHUNK, total - start));
+      this.gl.render(this.photonScene, this.camera);
+      this.gl.getContext().flush();
+    }
+    geo.setDrawRange(0, Infinity);
     this.gl.setRenderTarget(null);
     this.gl.autoClear = auto;
     this.causticPasses++;
@@ -276,8 +286,21 @@ export class SDFView {
     this.ptUniforms.uMode.value = 0;
     this.ptUniforms.uAccum.value = src.texture;
     this.ptUniforms.uFrame.value = this.ptFrame;
-    this.gl.setRenderTarget(dst);
-    this.gl.render(this.ptScene, this.camera);
+    // In bands, each sent to the GPU on its own (flush): one long GPU job trips the browser's watchdog, which resets
+    // the graphics, and after a few resets Chrome turns WebGL off for every site until it is restarted (2026-12-04).
+    const gl = this.gl.getContext(), w = r.x, h = r.y;
+    const rows = Math.max(16, Math.floor(BAND_PIXELS / w));
+    const auto = this.gl.autoClear;
+    this.gl.autoClear = false;
+    dst.scissorTest = true;
+    for (let y = 0; y < h; y += rows) {
+      dst.scissor.set(0, y, w, Math.min(rows, h - y));
+      this.gl.setRenderTarget(dst);
+      this.gl.render(this.ptScene, this.camera);
+      gl.flush();
+    }
+    dst.scissorTest = false;
+    this.gl.autoClear = auto;
     this.gl.setRenderTarget(null);
     this.ptFrame++;
     this.ptLatest = dst;
@@ -328,12 +351,44 @@ export class SDFView {
     u.uViewProj.value.multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse);
   }
 
-  render(quality = 'final', overlays = true) {
+  _quality(quality) {
     const q = QUALITY[quality], u = this.uniforms;
     u.uMaxSteps.value = q.steps;
     u.uShadowSteps.value = this.shadows ? q.shadow : 0;
     u.uAOSamples.value = this.ao ? q.ao : 0;
     u.uStepScale.value = q.stepScale;
+  }
+
+  // The finished picture (path-traced average, or the studio view), drawn into an off-screen 8-bit target and read
+  // back as pixels. It never touches the on-screen canvas, whose contents a hidden tab can hand back empty.
+  capture(path) {
+    const r = this.uniforms.uRes.value, w = r.x, h = r.y;
+    const rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.UnsignedByteType, format: THREE.RGBAFormat, depthBuffer: true });
+    const hidden = [];
+    this.scene.children.forEach((c) => { if (c !== this.quad && c !== this.dispQuad && c.visible) { c.visible = false; hidden.push(c); } });
+    if (path && this.ptLatest && this.ptFrame > 0) {
+      this.dispUniforms.uAccum.value = this.ptLatest.texture;
+      this.dispUniforms.uInvSamples.value = 1 / this.ptFrame;
+      this.quad.visible = false;
+      this.dispQuad.visible = true;
+    } else {
+      this._quality('final');
+    }
+    this.updateCamera();
+    this.gl.setRenderTarget(rt);
+    this.gl.render(this.scene, this.camera);
+    this.gl.setRenderTarget(null);
+    const px = new Uint8Array(w * h * 4);
+    this.gl.readRenderTargetPixels(rt, 0, 0, w, h, px);
+    rt.dispose();
+    this.quad.visible = true;
+    this.dispQuad.visible = false;
+    hidden.forEach((c) => { c.visible = true; });
+    return { w, h, px };
+  }
+
+  render(quality = 'final', overlays = true) {
+    this._quality(quality);
     this.updateCamera();
     this.gl.setRenderTarget(null);
     const hidden = [];

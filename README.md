@@ -48,6 +48,11 @@ a network you trust.
 
 Handle colours: X orange, Y white, Z blue. They are colour-blind safe, with no red/green pair.
 
+## Driving it from scripts and AI agents
+
+The page takes the same commands as its buttons over HTTP, including renders that come back as PNGs:
+`python3 tools/chimera.py add_part '{"type": "sphere", "preset": "glass"}'`. See [API.md](API.md).
+
 ## Scene format
 
 Scenes are plain JSON, so scripts and AI models can write them: [SCENE-FORMAT.md](SCENE-FORMAT.md).

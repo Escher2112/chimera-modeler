@@ -64,7 +64,9 @@ function resolutionFor(q) {
   const base = state.doc.settings.res;
   return q === 'draft' ? Math.max(0.35, base * 0.5) : base;
 }
+let sizeOverride = null;   // a remote render at an exact size (the canvas is stretched on screen while it runs)
 function sizeCanvas(q) {
+  if (sizeOverride) { view.setSize(sizeOverride[0], sizeOverride[1], 1); return; }
   const r = $('viewport').getBoundingClientRect();
   view.setSize(r.width, r.height, resolutionFor(q));
 }
@@ -120,6 +122,7 @@ function drawPath(now) {
 }
 function frame(now) {
   requestAnimationFrame(frame);
+  if (remoteRendering || view.lost) return;          // a remote render drives the frames itself; a lost context draws nothing
   const moving = dragging || tc.dragging || now - lastTouch < 160;
   if (state.renderMode === 'path') {
     if (needDraw) view.ptReset();
@@ -150,18 +153,24 @@ function setRenderMode(mode) {
   if (!selected()) renderPanel();
   requestDraw();
 }
-function saveImage() {
+// pixels (bottom row first, as WebGL reads them) -> a PNG
+async function pngFromPixels({ w, h, px }) {
+  const rows = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) rows.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+  const oc = new OffscreenCanvas(w, h);
+  oc.getContext('2d').putImageData(new ImageData(rows, w, h), 0, 0);
+  return oc.convertToBlob({ type: 'image/png' });
+}
+async function saveImage() {
   // the picture as it is now, without handles or outlines, at the canvas's resolution
-  if (state.renderMode === 'path' && view.ptFrame > 0) view.ptDisplay(false);
-  else { sizeCanvas('final'); view.render('final', false); }
-  const name = (state.name || state.doc.name || 'chimera') + (state.renderMode === 'path' ? `-${view.ptFrame}spp` : '') + '.png';
-  canvas.toBlob((blob) => {
-    const a = h('a', { href: URL.createObjectURL(blob), download: name });
-    document.body.append(a);
-    a.click();
-    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-  }, 'image/png');
-  requestOverlay();
+  const path = state.renderMode === 'path' && view.ptFrame > 0;
+  if (!path) sizeCanvas('final');
+  const blob = await pngFromPixels(view.capture(path));
+  const name = (state.name || state.doc.name || 'chimera') + (path ? `-${view.ptFrame}spp` : '') + '.png';
+  const a = h('a', { href: URL.createObjectURL(blob), download: name });
+  document.body.append(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   toast('Saved ' + name);
 }
 
@@ -187,6 +196,7 @@ function liveEdit(opts = {}) {
 function snapshot() { return JSON.stringify({ parts: state.doc.parts, settings: state.doc.settings }); }
 
 function commit() {
+  if (batching > 0) { batchDirty = true; return; }   // a remote batch commits once, at its end (one undo step)
   const s = snapshot();
   if (s === state.committed) return;
   if (state.committed !== null) {
@@ -758,6 +768,10 @@ function scenePanel(panel) {
   panel.append(numRow('Background', () => s.bg, (v) => { s.bg = v; }, { min: 0.2, max: 3, step: 0.05, digits: 2, hardMin: 0, hardMax: 10 }));
   panel.append(selectRow('Sharpness', [['0.75', 'Fast (0.75×)'], ['1', 'Normal (1×)'], ['1.5', 'Sharp (1.5×)'], ['2', 'Retina (2×)']],
     () => s.res, (v) => { s.res = parseFloat(v); liveEdit(); commit(); }));
+  const rc = h('input', { type: 'checkbox' });
+  rc.checked = remoteAllowed;
+  rc.addEventListener('change', () => { remoteAllowed = rc.checked; });
+  panel.append(h('label', { class: 'row toggle', title: 'scripts and AI agents can build and render here (API.md); their edits can be undone' }, rc, h('span', { text: 'Let agents drive this page' })));
   const cut = h('input', { type: 'checkbox' });
   cut.checked = state.showCutters;
   cut.addEventListener('change', () => { state.showCutters = cut.checked; rebuildGhosts(true); });
@@ -999,6 +1013,210 @@ function doBench(arg) {
   }, 50));
 }
 
+// ---------------------------------------------------------------- remote control (API.md)
+// Agents and scripts send commands to the server (POST /api/cmd, or tools/chimera.py); this page runs them. They are the
+// same actions as the buttons, they go on the undo list like hand edits, and each one shows in the top bar as it runs.
+let batching = 0, batchDirty = false, remoteRendering = false, remoteAllowed = true;
+const viewerId = Math.random().toString(36).slice(2, 12);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const yieldNow = () => new Promise((res) => { const ch = new MessageChannel(); ch.port1.onmessage = () => res(); ch.port2.postMessage(0); });
+const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
+
+function partFromRaw(raw, keepId) {
+  const { scene, warnings } = sanitizeScene({ parts: [raw] });
+  if (!scene.parts.length) throw new Error(warnings.join('; ') || 'not a valid part');
+  const p = scene.parts[0];
+  if (keepId) p.id = keepId;
+  return { part: p, warnings };
+}
+function withPreset(raw) {
+  if (!raw.preset) return raw;
+  if (!MAT_PRESETS[raw.preset]) throw new Error(`unknown preset "${raw.preset}" (${Object.keys(MAT_PRESETS).join(', ')})`);
+  const out = Object.assign({}, raw);
+  out.mat = Object.assign(presetMat(raw.preset), raw.mat || {});
+  if (MAT_PRESETS[raw.preset].color && !raw.color) out.color = MAT_PRESETS[raw.preset].color;
+  delete out.preset;
+  return out;
+}
+function setCamera({ pos, target }) {
+  if (Array.isArray(pos) && pos.length === 3) camera.position.fromArray(pos.map(Number));
+  if (Array.isArray(target) && target.length === 3) orbit.target.fromArray(target.map(Number));
+  orbit.update();
+  touch();
+  return { pos: camera.position.toArray().map(r4), target: orbit.target.toArray().map(r4) };
+}
+function afterRemoteEdit() { applyDoc(); syncProxy(); rebuildGhosts(); renderPanel(); commit(); }
+
+const COMMANDS = {
+  help: () => ({
+    commands: Object.keys(COMMANDS), types: TYPES, ops: OPS, styles: STYLES, presets: Object.keys(MAT_PRESETS),
+    docs: 'API.md (commands) and SCENE-FORMAT.md (the scene and part fields) in the repo',
+  }),
+  get_scene: () => ({ scene: docForSave(), name: state.name, selected: state.selId }),
+  set_scene: ({ scene }) => {
+    const { scene: sc, warnings } = sanitizeScene(scene || {});
+    state.doc.parts = sc.parts;
+    state.doc.settings = sc.settings;
+    if (sc.camera) setCamera(sc.camera);
+    state.selId = null;
+    afterRemoteEdit();
+    return { parts: sc.parts.map((p) => ({ id: p.id, name: p.name })), warnings };
+  },
+  load_demo: ({ name = 'demo' }) => COMMANDS.set_scene({ scene: name === 'pool' ? poolScene() : demoScene() }),
+  add_part: (a) => {
+    const raw = withPreset(Object.assign({}, a));
+    delete raw.index;
+    if (!raw.name && TYPE_INFO[raw.type]) raw.name = uniqueName(TYPE_INFO[raw.type].label);
+    const { part, warnings } = partFromRaw(raw);
+    const idx = Number.isInteger(a.index) ? clampN(a.index, 0, state.doc.parts.length) : state.doc.parts.length;
+    state.doc.parts.splice(idx, 0, part);
+    afterRemoteEdit();
+    return { id: part.id, name: part.name, index: idx, warnings };
+  },
+  update_part: (a) => {
+    const p = partById(a.id);
+    if (!p) throw new Error(`no part with id "${a.id}" (get_scene lists them)`);
+    const merged = JSON.parse(JSON.stringify(p));
+    const upd = withPreset(Object.assign({}, a));
+    for (const [k, v] of Object.entries(upd)) {
+      if (k === 'id') continue;
+      if (k === 'mat' && v && typeof v === 'object') Object.assign(merged.mat, v);
+      else merged[k] = v;
+    }
+    const { part, warnings } = partFromRaw(merged, p.id);
+    state.doc.parts[state.doc.parts.indexOf(p)] = part;
+    afterRemoteEdit();
+    return { id: p.id, warnings };
+  },
+  delete_part: ({ id }) => {
+    const i = state.doc.parts.findIndex((p) => p.id === id);
+    if (i < 0) throw new Error(`no part with id "${id}"`);
+    state.doc.parts.splice(i, 1);
+    if (state.selId === id) state.selId = null;
+    afterRemoteEdit();
+    return { deleted: id };
+  },
+  move_part: ({ id, index }) => {
+    const a = state.doc.parts, i = a.findIndex((p) => p.id === id);
+    if (i < 0) throw new Error(`no part with id "${id}"`);
+    const [p] = a.splice(i, 1);
+    const j = clampN(Math.round(index), 0, a.length);
+    a.splice(j, 0, p);
+    afterRemoteEdit();
+    return { id, index: j };
+  },
+  select: ({ id = null }) => { select(id); return { selected: state.selId }; },
+  set_settings: (a) => {
+    const { scene, warnings } = sanitizeScene({ settings: Object.assign({}, state.doc.settings, a), parts: [] });
+    state.doc.settings = scene.settings;
+    afterRemoteEdit();
+    return { settings: state.doc.settings, warnings };
+  },
+  set_camera: (a) => ({ camera: setCamera(a) }),
+  frame_all: () => { frameAll(); return { camera: setCamera({}) }; },
+  set_render_mode: ({ mode }) => { setRenderMode(mode === 'path' ? 'path' : 'studio'); return { mode: state.renderMode }; },
+  undo: () => { undo(); return { undo: state.undo.length, redo: state.redo.length }; },
+  redo: () => { redo(); return { undo: state.undo.length, redo: state.redo.length }; },
+  save: async ({ name }) => {
+    if (!name || !NAME_RE.test(name)) throw new Error('save needs a name: letters, numbers, spaces, dots, dashes, underscores');
+    const d = docForSave();
+    d.name = name;
+    await putScene(name, d);
+    state.name = name; state.doc.name = name; state.dirty = false;
+    renderTitle();
+    return { saved: name };
+  },
+  // A picture of the scene: path traced to `samples`, or the studio view. Comes back as a PNG stored by the server.
+  render: async ({ mode = 'path', samples = 256, width, height }) => {
+    const t0 = performance.now();
+    const keepMode = state.renderMode;
+    const n = clampN(Math.round(samples), 1, 20000);
+    if (width && height) sizeOverride = [clampN(Math.round(width), 64, 4096), clampN(Math.round(height), 64, 4096)];
+    remoteRendering = true;
+    try {
+      if (view.lost) throw new Error('the graphics were reset; reload the modeler page first');
+      if (mode === 'path') {
+        if (state.renderMode !== 'path') setRenderMode('path');
+        sizeCanvas('final');
+        syncMirrorGhosts();
+        view.ptUniforms.uFocus.value = focusDistance();
+        view.ptReset();
+        while (view.ptFrame < n) {                    // one sample at a time, waiting for the GPU after each
+          if (view.causticOn && view.causticPasses < 600) view.causticStep(3);
+          view.ptStep();
+          view.sync();
+          if (view.lost) throw new Error(`the graphics were reset after ${view.ptFrame} samples; reload the modeler page`);
+          await yieldNow();
+        }
+      } else {
+        sizeCanvas('final');
+        if (view.causticOn) while (view.causticPasses < 24) view.causticStep(3);
+      }
+      const shot = view.capture(mode === 'path');
+      view.ptDisplay(true);                            // and show it on screen too
+      let lit = 0;                                     // a picture with no lit pixels means the GPU didn't draw
+      for (let i = 0; i < shot.px.length; i += 4 * 997) if (shot.px[i + 3] > 0) lit++;
+      if (!lit) throw new Error(`the page drew nothing (tab ${document.visibilityState}; ${view.ptFrame} samples). Bring the modeler's tab to the front and try again.`);
+      const blob = await pngFromPixels(shot);
+      const up = await fetch('/api/renders', { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: blob }).then((r) => r.json());
+      return { image: up.path, file: up.file, mode, samples: mode === 'path' ? view.ptFrame : 0, width: shot.w, height: shot.h,
+        seconds: +((performance.now() - t0) / 1000).toFixed(1) };
+    } finally {
+      remoteRendering = false;
+      sizeOverride = null;
+      if (keepMode !== state.renderMode) setRenderMode(keepMode);
+      touch();
+    }
+  },
+  // several commands in one go; edits become a single undo step
+  batch: async ({ commands = [] }) => {
+    const results = [];
+    batching++;
+    try {
+      for (const c of commands) {
+        try {
+          if (!COMMANDS[c.cmd] || c.cmd === 'batch') throw new Error(`unknown command "${c.cmd}"`);
+          results.push({ ok: true, result: await COMMANDS[c.cmd](c.args || {}) });
+        } catch (e) { results.push({ ok: false, error: String((e && e.message) || e) }); }
+      }
+    } finally {
+      batching--;
+      if (batchDirty && batching === 0) { batchDirty = false; commit(); }
+    }
+    return { results };
+  },
+};
+
+function remoteBadge(text, cls) {
+  const b = $('remote-badge');
+  b.textContent = text;
+  b.className = cls || '';
+}
+async function remoteLoop() {
+  try { await fetch('/api/viewer/hello', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ viewer: viewerId }) }); } catch { /* server down */ }
+  remoteBadge('agents: ready', 'idle');
+  for (;;) {
+    if (!remoteAllowed) { remoteBadge('agents: off', 'off'); await sleep(1500); continue; }
+    let job = null;
+    try {
+      const r = await fetch(`/api/viewer/next?wait=25&viewer=${viewerId}`, { cache: 'no-store' });
+      if (r.headers.get('X-Not-Active')) { remoteBadge('agents: another tab', 'off'); continue; }
+      if (r.status === 200) job = await r.json();
+    } catch { remoteBadge('agents: no server', 'off'); await sleep(3000); continue; }
+    if (!job) { remoteBadge('agents: ready', 'idle'); continue; }
+    remoteBadge(`agent: ${job.cmd}`, 'busy');
+    let out;
+    try {
+      const fn = COMMANDS[job.cmd];
+      if (!fn) throw new Error(`unknown command "${job.cmd}" (try "help")`);
+      out = { ok: true, result: await fn(job.args || {}) };
+    } catch (e) { out = { ok: false, error: String((e && e.message) || e) }; }
+    try {
+      await fetch('/api/viewer/result', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ id: job.id }, out)) });
+    } catch { /* the caller will time out */ }
+  }
+}
+
 // ---------------------------------------------------------------- help
 function toggleHelp() { $('help').hidden = !$('help').hidden; }
 
@@ -1064,7 +1282,13 @@ async function start() {
   if (!loaded) loadDoc(demoScene(), '');
   requestAnimationFrame(frame);
   // for the browser test script (tests/interact-check.cjs) and for poking at it from the console
-  window.__chimera = { view, state, tc, orbit, camera, doSelfTest, doBench, loadDoc, select, addPart, THREE, setRenderMode, saveImage };
+  view.onLost = () => {
+    remoteBadge('graphics reset', 'off');
+    modal('The graphics were reset', h('p', { text: 'The browser reset the 3D graphics (usually because one job ran too long). Your scene is autosaved. Reload the page to carry on. If 3D stays off in every site, quit the browser completely and reopen it.' }),
+      [{ label: 'Reload', value: true, primary: true }]).then(() => location.reload());
+  };
+  window.__chimera = { view, state, tc, orbit, camera, doSelfTest, doBench, loadDoc, select, addPart, THREE, setRenderMode, saveImage, COMMANDS };
+  if (!params.has('selftest') && !params.has('bench')) remoteLoop();   // test pages never take commands
   if (params.has('render')) setRenderMode('path');
   if (params.has('selftest')) setTimeout(doSelfTest, 200);
   if (params.has('bench')) setTimeout(() => doBench(params.get('bench')), 400);
