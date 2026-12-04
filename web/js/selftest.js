@@ -3,7 +3,7 @@
 // numbers worked out independently here: the primitive sizes, the blend formulas at the point where two equal
 // spheres meet, and a box at an odd rotation checked with three.js's own matrices and a slab test.
 import * as THREE from '../vendor/three/three.module.js';
-import { makePart } from './scene.js';
+import { makePart, defaultMat } from './scene.js';
 
 const TOL = 2e-3;
 
@@ -105,6 +105,27 @@ export function runSelfTest(view) {
   check('hidden part is skipped', [P('sphere', { size: [0.3, 0.3, 0.3], pos: [0, 0, 0], hidden: true }), P('sphere', { size: [0.2, 0.2, 0.2], pos: [0, 0, 0] })], along(Y), { point: [0, 0.2, 0], index: 1 });
   check('empty scene misses', [], along(Y), { kind: 'none' });
 
+  // The path tracer, white-furnace style: the world glows a uniform 1 everywhere, no floor, no sun. A white diffuse
+  // ball, a mirror ball and a clear glass ball must each come out close to 1 (they neither make nor lose much light);
+  // a glowing ball in a dark world must give back its glow.
+  const u = view.uniforms, pu = view.ptUniforms;
+  const keep = { env: u.uEnv.value, sun: u.uSunPower.value, sky: u.uSkyPower.value, bounces: pu.uBounces.value, clampL: pu.uClampLum.value, ap: pu.uAperture.value };
+  u.uSunPower.value = 0; u.uSkyPower.value = 1; pu.uBounces.value = 24; pu.uClampLum.value = 1e9; pu.uAperture.value = 0;
+  const probe = (name, env, mat, color, lo, hi) => {
+    u.uEnv.value = env;
+    view.setParts([P('sphere', { size: [0.5, 0.5, 0.5], color, mat: Object.assign(defaultMat(), mat) })]);
+    const v = view.ptProbe([0, 0, 3], [0, 0, -1], 1024);
+    const lum = (v[0] + v[1] + v[2]) / 3;
+    results.push({ name, ok: lum >= lo && lum <= hi, kind: 'path', index: undefined, got: v.map((x) => +x.toFixed(4)), expect: { range: [lo, hi] } });
+  };
+  probe('furnace: white diffuse ball ~1', 3, { rough: 1 }, '#ffffff', 0.9, 1.03);
+  probe('furnace: mirror ball ~1', 3, { rough: 0.02, metal: 1 }, '#ffffff', 0.96, 1.03);
+  probe('furnace: clear glass ball ~1', 3, { rough: 0, glass: 1, ior: 1.5 }, '#ffffff', 0.95, 1.03);
+  probe('furnace: rough metal ball <= 1', 3, { rough: 0.6, metal: 1 }, '#ffffff', 0.8, 1.03);
+  probe('glowing ball gives its glow (dark world)', 2, { rough: 1, glow: 2 }, '#ffffff', 1.95, 2.1);
+  u.uEnv.value = keep.env; u.uSunPower.value = keep.sun; u.uSkyPower.value = keep.sky;
+  pu.uBounces.value = keep.bounces; pu.uClampLum.value = keep.clampL; pu.uAperture.value = keep.ap;
+
   view.uniforms.uPixEps.value = saved.eps;
   view.uniforms.uFloorOn.value = saved.floor;
   view.uniforms.uFloorY.value = saved.floorY;
@@ -163,6 +184,12 @@ export function runBench(view, sizes = [20, 100, 300], frames = 12, setRes = () 
       }
       row[q + 'Ms'] = +((performance.now() - t0) / frames).toFixed(1);
     }
+    setRes('final');                             // one path-traced sample for every pixel, full resolution
+    view.ptReset(); view.ptStep(); view.sync();
+    const t1 = performance.now();
+    for (let f = 0; f < frames; f++) view.ptStep();
+    view.sync();
+    row.ptMs = +((performance.now() - t1) / frames).toFixed(1);
     out.push(row);
   }
   cam.position.copy(camSaved.pos);

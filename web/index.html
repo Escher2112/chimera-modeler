@@ -33,6 +33,10 @@
     <button id="btn-space" title="Handles along the world axes or the part's own (Q)">World</button>
     <button id="btn-snap" title="Snap: 0.05 steps, 15° turns (S)">Snap</button>
   </div>
+  <div class="group">
+    <button id="btn-render" title="Path-traced render: light bounces, soft shadows, reflections, glass. Refines while nothing moves (P)">Render</button>
+    <button id="btn-shot" title="Save the picture as a PNG, without handles">Save image</button>
+  </div>
   <div class="spacer"></div>
   <div id="scene-name">untitled</div>
   <button id="btn-help" title="Controls (?)">?</button>
@@ -91,6 +95,7 @@
       <tr><td>F · A</td><td>focus the selected part · frame everything</td></tr>
       <tr><td>⌘Z · ⇧⌘Z</td><td>undo · redo</td></tr>
       <tr><td>⌘S · ⇧⌘S</td><td>save · save as (scenes are kept by the server)</td></tr>
+      <tr><td>P</td><td>path-traced render on/off (it refines while nothing moves)</td></tr>
       <tr><td>Esc</td><td>deselect</td></tr>
     </table>
     <p>Handle colours: X orange, Y white, Z blue. Each part adds to, subtracts from, intersects or paints everything above it in the list. Blend is how far its surface flows into the rest.</p>

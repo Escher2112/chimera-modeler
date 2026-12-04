@@ -43,8 +43,32 @@ export function nextColor() { return PALETTE[paletteIndex++ % PALETTE.length]; }
 export function uid() { return 'p' + Math.random().toString(36).slice(2, 9); }
 
 export function defaultSettings() {
-  return { floor: true, floorY: 0, shadows: true, ao: true, lightAz: 35, lightEl: 55, bg: 1, res: 1 };
+  return {
+    floor: true, floorY: 0, shadows: true, ao: true, lightAz: 35, lightEl: 55, bg: 1, res: 1,
+    // the path-traced render (and the exposure, which the studio view uses too)
+    env: 'studio', sunSize: 2.5, sunPower: 1, skyPower: 1, exposure: 1, bounces: 6, aperture: 0, maxSamples: 512,
+  };
 }
+export const ENVS = ['studio', 'sky', 'dark'];
+
+// Materials. rough 0 = mirror-smooth, 1 = chalky. metal 0/1. glass = how much light goes through (0 opaque, 1 clear);
+// ior = how hard glass bends light (water 1.33, glass 1.5, diamond 2.42). coat = a clear lacquer layer on top (car paint).
+// glow = light it gives off, times its colour.
+export function defaultMat() { return { rough: 0.4, metal: 0, glass: 0, ior: 1.5, coat: 0, glow: 0 }; }
+export const MAT_PRESETS = {
+  plastic:  { label: 'Plastic',       mat: { rough: 0.35 } },
+  clay:     { label: 'Clay',          mat: { rough: 0.95 } },
+  paint:    { label: 'Car paint',     mat: { rough: 0.45, coat: 1 } },
+  metal:    { label: 'Metal',         mat: { rough: 0.3, metal: 1 } },
+  chrome:   { label: 'Chrome',        mat: { rough: 0.03, metal: 1 }, color: '#e6e8ec' },
+  gold:     { label: 'Gold',          mat: { rough: 0.18, metal: 1 }, color: '#ffe39e' },
+  glass:    { label: 'Glass',         mat: { rough: 0, glass: 1, ior: 1.5 }, color: '#ffffff' },
+  frosted:  { label: 'Frosted glass', mat: { rough: 0.35, glass: 1, ior: 1.5 }, color: '#ffffff' },
+  water:    { label: 'Water',         mat: { rough: 0, glass: 1, ior: 1.33 }, color: '#dff3f6' },
+  diamond:  { label: 'Diamond',       mat: { rough: 0, glass: 1, ior: 2.42 }, color: '#ffffff' },
+  glow:     { label: 'Glow',          mat: { rough: 0.5, glow: 3 } },
+};
+export function presetMat(key) { return Object.assign(defaultMat(), MAT_PRESETS[key].mat); }
 
 // how high the centre must be for the part to rest on the floor (unrotated)
 export function restHeight(type, s) {
@@ -61,7 +85,7 @@ export function makePart(type, over = {}) {
     id: uid(), name: info.label, type, op: 'add',
     pos: [0, restHeight(type, size), 0], rot: [0, 0, 0], size,
     round: info.round ? 0.04 : 0, blend: 0.08, style: 'smooth',
-    color: nextColor(), mirror: [false, false, false], hidden: false,
+    color: nextColor(), mirror: [false, false, false], hidden: false, mat: defaultMat(),
   }, over);
 }
 
@@ -74,9 +98,9 @@ export function demoScene() {
   s.name = 'demo';
   s.camera = { pos: [2.2, 1.7, 2.9], target: [0, 0.45, 0] };
   s.parts = [
-    makePart('box', { name: 'Base', pos: [0, 0.25, 0], size: [0.6, 0.25, 0.4], round: 0.08, color: '#4f6fae', blend: 0 }),
-    makePart('sphere', { name: 'Head', pos: [0.22, 0.68, 0], size: [0.36, 0.36, 0.36], color: '#e0823f', blend: 0.12 }),
-    makePart('torus', { name: 'Ring', pos: [-0.36, 0.62, 0], rot: [90, 0, 0], size: [0.24, 0.07, 0], color: '#e3c25a', blend: 0.06 }),
+    makePart('box', { name: 'Base', pos: [0, 0.25, 0], size: [0.6, 0.25, 0.4], round: 0.08, color: '#4f6fae', blend: 0, mat: presetMat('paint') }),
+    makePart('sphere', { name: 'Head', pos: [0.22, 0.68, 0], size: [0.36, 0.36, 0.36], color: '#e0823f', blend: 0.12, mat: presetMat('plastic') }),
+    makePart('torus', { name: 'Ring', pos: [-0.36, 0.62, 0], rot: [90, 0, 0], size: [0.24, 0.07, 0], color: '#ffe39e', blend: 0.06, mat: presetMat('gold') }),
     makePart('cylinder', { name: 'Hole', op: 'subtract', pos: [0.22, 0.68, 0], rot: [90, 0, 0], size: [0.13, 0.6, 0.13], round: 0, color: '#c9ccd4', blend: 0.03 }),
     makePart('box', { name: 'Stripe', op: 'paint', pos: [0, 0.22, 0], size: [0.7, 0.04, 0.5], round: 0, color: '#e8e8ec', blend: 0.01 }),
   ];
@@ -98,6 +122,9 @@ export function sanitizeScene(raw) {
     for (const k of Object.keys(out.settings)) {
       if (typeof src.settings[k] === typeof out.settings[k]) out.settings[k] = src.settings[k];
     }
+    if (!ENVS.includes(out.settings.env)) { warnings.push(`unknown env ${out.settings.env}`); out.settings.env = 'studio'; }
+    out.settings.bounces = clamp(Math.round(out.settings.bounces), 1, 16);
+    out.settings.maxSamples = clamp(Math.round(out.settings.maxSamples), 1, 100000);
   }
   if (src.camera && vec3ok(src.camera.pos) && vec3ok(src.camera.target)) {
     out.camera = { pos: src.camera.pos.slice(), target: src.camera.target.slice() };
@@ -123,6 +150,10 @@ export function sanitizeScene(raw) {
     if (typeof p.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.color)) q.color = p.color.toLowerCase();
     if (Array.isArray(p.mirror) && p.mirror.length === 3) q.mirror = p.mirror.map(Boolean);
     if (typeof p.hidden === 'boolean') q.hidden = p.hidden;
+    if (p.mat && typeof p.mat === 'object') {
+      const lim = { rough: [0, 1], metal: [0, 1], glass: [0, 1], ior: [1, 3], coat: [0, 1], glow: [0, 100] };
+      for (const [k, [a, b]] of Object.entries(lim)) if (isNum(p.mat[k])) q.mat[k] = clamp(p.mat[k], a, b);
+    }
     out.parts.push(q);
   });
   return { scene: out, warnings };

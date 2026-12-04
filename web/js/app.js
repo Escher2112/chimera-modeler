@@ -5,7 +5,7 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { SDFView } from './renderer.js';
 import {
   TYPES, OPS, STYLES, TYPE_INFO, OP_INFO, STYLE_INFO, makePart, sanitizeScene, demoScene, emptyScene, uid,
-  restHeight, sceneBound,
+  restHeight, sceneBound, MAT_PRESETS, presetMat,
 } from './scene.js';
 import { ghostGeometry, ghostMaterial } from './ghosts.js';
 import { runSelfTest, runBench } from './selftest.js';
@@ -26,6 +26,7 @@ const state = {
   undo: [], redo: [], committed: null,
   snap: false,
   showCutters: true,
+  renderMode: 'studio',  // 'studio' = the fast view; 'path' = path-traced, refining while nothing moves
 };
 
 // ---------------------------------------------------------------- view
@@ -88,11 +89,71 @@ function draw(q) {
   }
   renderStatus();
 }
+let needOverlay = false, ptSpp = 1, ptTimes = [];
+function requestOverlay() { needOverlay = true; }   // handles/outlines changed, the picture didn't
+function focusDistance() {
+  const fwd = new THREE.Vector3();
+  camera.getWorldDirection(fwd);
+  return Math.max(0.05, orbit.target.clone().sub(camera.position).dot(fwd));
+}
+function drawPath(now) {
+  sizeCanvas('final');
+  syncMirrorGhosts();
+  view.ptUniforms.uFocus.value = focusDistance();
+  const n = Math.min(ptSpp, state.doc.settings.maxSamples - view.ptFrame);
+  for (let i = 0; i < n; i++) view.ptStep();
+  view.ptDisplay();
+  lastQ = 'path';
+  // keep the page responsive: more samples per frame while frames are quick, fewer when slow
+  ptTimes.push(now);
+  if (ptTimes.length === 8) {
+    const dt = (ptTimes[7] - ptTimes[0]) / 7;
+    if (dt < 24 && ptSpp < 8) ptSpp++;
+    else if (dt > 45 && ptSpp > 1) ptSpp--;
+    ptTimes = [];
+  }
+  renderStatus();
+}
 function frame(now) {
   requestAnimationFrame(frame);
   const moving = dragging || tc.dragging || now - lastTouch < 160;
-  if (needDraw) { needDraw = false; draw(moving ? 'draft' : 'final'); }
+  if (state.renderMode === 'path') {
+    if (needDraw) view.ptReset();
+    if (moving) {
+      if (needDraw || needOverlay) { needDraw = needOverlay = false; draw('draft'); }
+      return;
+    }
+    needDraw = false;
+    if (view.ptFrame < state.doc.settings.maxSamples) drawPath(now);
+    else if (needOverlay || lastQ !== 'path') { needOverlay = false; sizeCanvas('final'); view.ptDisplay(); lastQ = 'path'; renderStatus(); }
+    return;
+  }
+  if (needDraw || needOverlay) { needDraw = needOverlay = false; draw(moving ? 'draft' : 'final'); }
   else if (!moving && lastQ === 'draft') draw('final');
+}
+function setRenderMode(mode) {
+  state.renderMode = mode;
+  const b = $('btn-render');
+  b.classList.toggle('on', mode === 'path');
+  b.textContent = mode === 'path' ? 'Rendering' : 'Render';
+  view.ptReset();
+  ptSpp = 1;
+  if (!selected()) renderPanel();
+  requestDraw();
+}
+function saveImage() {
+  // the picture as it is now, without handles or outlines, at the canvas's resolution
+  if (state.renderMode === 'path' && view.ptFrame > 0) view.ptDisplay(false);
+  else { sizeCanvas('final'); view.render('final', false); }
+  const name = (state.name || state.doc.name || 'chimera') + (state.renderMode === 'path' ? `-${view.ptFrame}spp` : '') + '.png';
+  canvas.toBlob((blob) => {
+    const a = h('a', { href: URL.createObjectURL(blob), download: name });
+    document.body.append(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }, 'image/png');
+  requestOverlay();
+  toast('Saved ' + name);
 }
 
 // ---------------------------------------------------------------- document helpers
@@ -367,7 +428,7 @@ tc.addEventListener('objectChange', () => {
   else if (tc.mode === 'scale' && sizeAtStart) p.size = scaledSize(p.type, sizeAtStart, proxy.scale);
   liveEdit({ fromGizmo: true });
 });
-tc.addEventListener('change', requestDraw);
+tc.addEventListener('change', requestOverlay);
 
 // ---------------------------------------------------------------- ghosts (wire outline of the selected part, and the cutters)
 const SEL_COLOR = 0x8fc4ff, CUT_COLOR = 0xffb04a;
@@ -518,6 +579,7 @@ document.addEventListener('keydown', (e) => {
     case '[': moveSelected(-1); break;
     case ']': moveSelected(1); break;
     case '?': case '/': toggleHelp(); break;
+    case 'p': setRenderMode(state.renderMode === 'path' ? 'studio' : 'path'); break;
     default: return;
   }
 });
@@ -621,6 +683,25 @@ function partPanel(panel, p) {
   panelUpdaters.push(() => { if (document.activeElement !== color) color.value = p.color; });
   panel.append(h('div', { class: 'row' }, h('label', { text: 'Colour' }), color));
 
+  panel.append(h('div', { class: 'sub', text: 'Material' }));
+  const presetOf = () => Object.keys(MAT_PRESETS).find((k) => {
+    const pm = presetMat(k), c = MAT_PRESETS[k].color;
+    return Object.keys(pm).every((f) => Math.abs(pm[f] - p.mat[f]) < 1e-6) && (!c || c === p.color);
+  }) || '';
+  panel.append(selectRow('Preset', [['', 'Custom'], ...Object.entries(MAT_PRESETS).map(([k, v]) => [k, v.label])], presetOf, (v) => {
+    if (!v) return;
+    p.mat = presetMat(v);
+    if (MAT_PRESETS[v].color) p.color = MAT_PRESETS[v].color;
+    liveEdit(); commit(); renderPanel();
+  }));
+  const mrow = (label, key, o) => numRow(label, () => p.mat[key], (v) => { p.mat[key] = v; }, Object.assign({ step: 0.01, digits: 2 }, o));
+  panel.append(mrow('Roughness', 'rough', { min: 0, max: 1, hardMin: 0, hardMax: 1, tip: '0 = mirror-smooth, 1 = chalky' }));
+  panel.append(mrow('Metal', 'metal', { min: 0, max: 1, hardMin: 0, hardMax: 1 }));
+  panel.append(mrow('Glass', 'glass', { min: 0, max: 1, hardMin: 0, hardMax: 1, tip: 'how much light goes through it; its colour tints the light' }));
+  panel.append(mrow('Bend (IOR)', 'ior', { min: 1, max: 2.5, hardMin: 1, hardMax: 3, tip: 'how strongly glass bends light: water 1.33, glass 1.5, diamond 2.42' }));
+  panel.append(mrow('Clear coat', 'coat', { min: 0, max: 1, hardMin: 0, hardMax: 1, tip: 'a glossy lacquer on top, like car paint' }));
+  panel.append(mrow('Glow', 'glow', { min: 0, max: 10, step: 0.05, hardMin: 0, hardMax: 100, tip: 'light it gives off, in its own colour' }));
+
   panel.append(h('div', { class: 'sub', text: 'Size' }));
   for (const [label, idx, factor] of info.fields) {
     panel.append(numRow(label, () => p.size[idx] * factor, (v) => { p.size[idx] = Math.max(0, v / factor); if (p.type === 'sphere') p.size = [p.size[0], p.size[0], p.size[0]]; },
@@ -653,8 +734,8 @@ function scenePanel(panel) {
   panel.append(h('p', { class: 'note', text: 'Click a shape to select it, then drag it. Add shapes from the left (or keys 1-7).' }));
   panel.append(toggleRow('Floor', () => s.floor, (v) => { s.floor = v; }));
   panel.append(numRow('Floor height', () => s.floorY, (v) => { s.floorY = v; }, { min: -2, max: 2, step: 0.01, digits: 3 }));
-  panel.append(toggleRow('Shadows', () => s.shadows, (v) => { s.shadows = v; }));
-  panel.append(toggleRow('Contact shading', () => s.ao, (v) => { s.ao = v; }, 'ambient occlusion: darkens creases and where things meet'));
+  panel.append(toggleRow('Shadows (studio view)', () => s.shadows, (v) => { s.shadows = v; }));
+  panel.append(toggleRow('Contact shading (studio view)', () => s.ao, (v) => { s.ao = v; }, 'ambient occlusion: darkens creases and where things meet'));
   panel.append(numRow('Light angle', () => s.lightAz, (v) => { s.lightAz = v; }, { min: 0, max: 360, step: 1, digits: 0 }));
   panel.append(numRow('Light height', () => s.lightEl, (v) => { s.lightEl = v; }, { min: 5, max: 89, step: 1, digits: 0, hardMin: 1, hardMax: 89 }));
   panel.append(numRow('Background', () => s.bg, (v) => { s.bg = v; }, { min: 0.2, max: 3, step: 0.05, digits: 2, hardMin: 0, hardMax: 10 }));
@@ -664,7 +745,21 @@ function scenePanel(panel) {
   cut.checked = state.showCutters;
   cut.addEventListener('change', () => { state.showCutters = cut.checked; rebuildGhosts(true); });
   panel.append(h('label', { class: 'row toggle', title: 'faint outlines of the subtract and intersect parts' }, cut, h('span', { text: 'Show cutter outlines' })));
+  panel.append(h('div', { class: 'sub', text: 'Render' }));
+  panel.append(h('div', { class: 'seg ops' }, [['studio', 'Studio view'], ['path', 'Path traced']].map(([m, t]) => h('button', {
+    class: state.renderMode === m ? 'on' : '', text: t, title: m === 'path' ? 'light bounces, soft shadows, reflections, glass; refines while nothing moves (P)' : 'the fast view for modelling (P)',
+    onclick: () => setRenderMode(m),
+  }))));
+  panel.append(selectRow('World', [['studio', 'Studio lights'], ['sky', 'Open sky'], ['dark', 'Dark']], () => s.env, (v) => { s.env = v; liveEdit(); commit(); }));
+  panel.append(numRow('Exposure', () => s.exposure, (v) => { s.exposure = v; }, { min: 0.1, max: 4, step: 0.05, digits: 2, hardMin: 0.01, hardMax: 100 }));
+  panel.append(numRow('Sun strength', () => s.sunPower, (v) => { s.sunPower = v; }, { min: 0, max: 5, step: 0.05, digits: 2, hardMin: 0, hardMax: 100 }));
+  panel.append(numRow('Sun size°', () => s.sunSize, (v) => { s.sunSize = v; }, { min: 0.25, max: 15, step: 0.05, digits: 2, hardMin: 0.05, hardMax: 45, tip: 'a bigger sun gives softer shadows' }));
+  panel.append(numRow('World light', () => s.skyPower, (v) => { s.skyPower = v; }, { min: 0, max: 4, step: 0.05, digits: 2, hardMin: 0, hardMax: 100 }));
+  panel.append(numRow('Bounces', () => s.bounces, (v) => { s.bounces = Math.round(v); }, { min: 1, max: 16, step: 1, digits: 0, hardMin: 1, hardMax: 16, tip: 'glass needs 8 or more' }));
+  panel.append(numRow('Samples', () => s.maxSamples, (v) => { s.maxSamples = Math.round(v); }, { min: 16, max: 4096, step: 16, digits: 0, hardMin: 1, hardMax: 100000, tip: 'the render stops refining here' }));
+  panel.append(numRow('Lens blur', () => s.aperture, (v) => { s.aperture = v; }, { min: 0, max: 0.2, step: 0.002, digits: 3, hardMin: 0, hardMax: 10, tip: 'depth of field; sharp at the orbit pivot (double-click a spot to focus there)' }));
   panel.append(h('div', { class: 'actions' },
+    h('button', { text: 'Save image', title: 'the picture as a PNG, without handles', onclick: saveImage }),
     h('button', { text: 'Frame all', title: 'A', onclick: frameAll }),
     h('button', { text: 'Self-test', title: 'fire test rays through the real shader', onclick: doSelfTest }),
     h('button', { text: 'Speed test', title: 'time 20, 100 and 300 parts', onclick: () => doBench() }),
@@ -705,7 +800,10 @@ function renderStatus() {
   }
   const fin = finalMs != null ? ` · still frame ${Math.round(finalMs)} ms` : '';
   const px = view.uniforms.uRes.value;
-  $('status').textContent = `${parts} part${parts === 1 ? '' : 's'}${shown !== parts ? ` (${parts - shown} hidden)` : ''} · ${px.x}×${px.y} px${fps}${fin}`;
+  const pt = state.renderMode === 'path' && lastQ === 'path'
+    ? ` · path traced ${view.ptFrame} / ${state.doc.settings.maxSamples} samples${view.ptFrame >= state.doc.settings.maxSamples ? ' (done)' : ` (${ptSpp} per frame)`}`
+    : (fps + fin);
+  $('status').textContent = `${parts} part${parts === 1 ? '' : 's'}${shown !== parts ? ` (${parts - shown} hidden)` : ''} · ${px.x}×${px.y} px${pt}`;
 }
 
 let toastTimer = null;
@@ -858,7 +956,7 @@ function doSelfTest() {
   postLog('selftest', { ua: navigator.userAgent, gpu: view.gpuName(), pass: res.pass, total: res.total, failed: res.failed, results: res.results });
   requestDraw();
   const rows = res.results.map((r) => h('tr', { class: r.ok ? 'ok' : 'bad' }, h('td', { text: r.ok ? '✓' : '✗' }), h('td', { text: r.name }),
-    h('td', { text: r.got ? r.got.join(', ') : r.kind }), h('td', { text: r.expect.point ? r.expect.point.map((v) => (v === null ? '·' : (+v).toFixed(4))).join(', ') : (r.expect.kind || '') })));
+    h('td', { text: r.got ? r.got.join(', ') : r.kind }), h('td', { text: r.expect.point ? r.expect.point.map((v) => (v === null ? '·' : (+v).toFixed(4))).join(', ') : r.expect.range ? `${r.expect.range[0]} to ${r.expect.range[1]}` : (r.expect.kind || '') })));
   modal(res.pass ? `Self-test: all ${res.total} passed` : `Self-test: ${res.failed} of ${res.total} FAILED`,
     h('div', { class: 'scroll' }, h('table', { class: 'tests' }, h('tr', {}, h('th'), h('th', { text: 'check' }), h('th', { text: 'hit' }), h('th', { text: 'expected' })), rows)),
     [{ label: 'Close', value: true, primary: true }]);
@@ -875,8 +973,9 @@ function doBench(arg) {
     requestDraw();
     const rows = res.map((r) => h('tr', {}, h('td', { text: String(r.parts) }),
       h('td', { text: `${r.draftMs} ms (${Math.round(1000 / r.draftMs)} fps) at ${r.draftPx.join('×')}` }),
-      h('td', { text: `${r.finalMs} ms at ${r.finalPx.join('×')}` })));
-    modal('Speed test', h('div', {}, h('table', { class: 'tests' }, h('tr', {}, h('th', { text: 'parts' }), h('th', { text: 'while moving (draft)' }), h('th', { text: 'still frame' })), rows),
+      h('td', { text: `${r.finalMs} ms at ${r.finalPx.join('×')}` }),
+      h('td', { text: `${r.ptMs} ms` })));
+    modal('Speed test', h('div', {}, h('table', { class: 'tests' }, h('tr', {}, h('th', { text: 'parts' }), h('th', { text: 'while moving (draft)' }), h('th', { text: 'still frame' }), h('th', { text: 'one path-traced sample' })), rows),
       h('p', { class: 'note', text: 'Random scenes, camera circling. Draft is what you see while dragging; the still frame is drawn once you let go.' })),
     [{ label: 'Close', value: true, primary: true }]);
     resolve(res);
@@ -906,6 +1005,8 @@ function wire() {
   $('btn-import').addEventListener('click', () => $('file-import').click());
   $('file-import').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importJson(f); });
   $('btn-help').addEventListener('click', toggleHelp);
+  $('btn-render').addEventListener('click', () => setRenderMode(state.renderMode === 'path' ? 'studio' : 'path'));
+  $('btn-shot').addEventListener('click', saveImage);
   $('help').addEventListener('click', toggleHelp);
   new ResizeObserver(() => requestDraw()).observe($('viewport'));
   // closing the tab: send the last state even if the 1.5 s autosave hasn't fired yet
@@ -945,7 +1046,8 @@ async function start() {
   if (!loaded) loadDoc(demoScene(), '');
   requestAnimationFrame(frame);
   // for the browser test script (tests/interact-check.cjs) and for poking at it from the console
-  window.__chimera = { view, state, tc, orbit, camera, doSelfTest, doBench, loadDoc, select, addPart, THREE };
+  window.__chimera = { view, state, tc, orbit, camera, doSelfTest, doBench, loadDoc, select, addPart, THREE, setRenderMode, saveImage };
+  if (params.has('render')) setRenderMode('path');
   if (params.has('selftest')) setTimeout(doSelfTest, 200);
   if (params.has('bench')) setTimeout(() => doBench(params.get('bench')), 400);
 }

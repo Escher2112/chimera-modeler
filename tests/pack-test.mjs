@@ -11,6 +11,7 @@ let seed = 11; const r = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4
 // 1. world -> local through the packed rows equals three.js worldToLocal, for random rotations
 const parts = [];
 for (let i = 0; i < 50; i++) parts.push(makePart(TYPES[i % 7], {
+  mat: { rough: r(), metal: r() < 0.5 ? 0 : 1, glass: r(), ior: 1 + r() * 1.5, coat: r(), glow: r() * 3 },
   pos: [r() * 4 - 2, r() * 2, r() * 4 - 2], rot: [r() * 360 - 180, r() * 360 - 180, r() * 360 - 180],
   op: OPS[i % 4], style: STYLES[i % 5], blend: r() * 0.2, mirror: [i % 3 === 0, false, i % 5 === 0], hidden: i === 7,
 }));
@@ -36,6 +37,9 @@ rows.forEach((pi, row) => {
   const mir = (p.mirror[0] ? 1 : 0) | (p.mirror[1] ? 2 : 0) | (p.mirror[2] ? 4 : 0);
   ok(data[o + 3] === mir, `mirror bits row ${row}`);
   const zone = p.op === 'paint' ? p.blend : p.blend * STYLE_INFO[p.style].zone;
+  const mt = p.mat;
+  ok(data[o + 23] === Math.fround(mt.coat) && data[o + 27] === Math.fround(mt.rough) && data[o + 28] === Math.fround(mt.metal) &&
+     data[o + 29] === Math.fround(mt.glass) && data[o + 30] === Math.fround(mt.ior) && data[o + 31] === Math.fround(mt.glow), `material row ${row}`);
   ok(Math.abs(data[o + 5] - zone) < 1e-6 && Math.abs(data[o + 6] - boundRadius(p)) < 1e-5 && Math.abs(data[o + 7] - p.blend) < 1e-6, `zone/bound/k row ${row}`);
 });
 ok(maxErr < 1e-5, `world->local max error ${maxErr}`);

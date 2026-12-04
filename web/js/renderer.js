@@ -1,8 +1,8 @@
 // Chimera modeler: the viewport. A three.js renderer whose background quad is the SDF ray marcher. It writes depth,
 // so ordinary three.js objects (the move/rotate handles now, meshes later) sit in the same space.
 import * as THREE from '../vendor/three/three.module.js';
-import { VERT, FRAG } from './shader.js';
-import { TYPES, OPS, STYLES, STYLE_INFO, boundRadius, sceneBound, hexToLinear } from './scene.js';
+import { VERT, FRAG, PT_FRAG, DISPLAY_FRAG } from './shader.js';
+import { TYPES, OPS, STYLES, STYLE_INFO, ENVS, boundRadius, sceneBound, hexToLinear } from './scene.js';
 
 export const MAXP = 1024;     // rows in the part texture
 export const TEXELS = 8;      // texels per row (layout in shader.js)
@@ -32,10 +32,11 @@ export function packParts(parts, out) {
     out[o + 8] = me[0]; out[o + 9] = me[1]; out[o + 10] = me[2]; out[o + 11] = p.round || 0;
     out[o + 12] = me[4]; out[o + 13] = me[5]; out[o + 14] = me[6]; out[o + 15] = 0;
     out[o + 16] = me[8]; out[o + 17] = me[9]; out[o + 18] = me[10]; out[o + 19] = 0;
-    out[o + 20] = p.size[0]; out[o + 21] = p.size[1]; out[o + 22] = p.size[2]; out[o + 23] = 0;
+    const mt = p.mat || {};
+    out[o + 20] = p.size[0]; out[o + 21] = p.size[1]; out[o + 22] = p.size[2]; out[o + 23] = mt.coat ?? 0;
     const c = hexToLinear(p.color);
-    out[o + 24] = c[0]; out[o + 25] = c[1]; out[o + 26] = c[2]; out[o + 27] = 0;
-    out[o + 28] = 0; out[o + 29] = 0; out[o + 30] = 0; out[o + 31] = 0;
+    out[o + 24] = c[0]; out[o + 25] = c[1]; out[o + 26] = c[2]; out[o + 27] = mt.rough ?? 0.4;
+    out[o + 28] = mt.metal ?? 0; out[o + 29] = mt.glass ?? 0; out[o + 30] = mt.ior ?? 1.5; out[o + 31] = mt.glow ?? 0;
     rows.push(i);
   }
   return rows;
@@ -70,6 +71,7 @@ export class SDFView {
       uMaxSteps: U(QUALITY.final.steps), uShadowSteps: U(QUALITY.final.shadow), uAOSamples: U(QUALITY.final.ao),
       uStepScale: U(0.9), uBound: U(new THREE.Vector4(0, 0, 0, 0)), uFloorY: U(0), uFloorOn: U(1),
       uLightDir: U(new THREE.Vector3(0.5, 0.8, 0.4)), uBgLevel: U(1),
+      uEnv: U(0), uSunCos: U(Math.cos(2.5 * D2R)), uSunPower: U(1), uSkyPower: U(1), uExposure: U(1),
       uMode: U(0), uPickNdc: U(new THREE.Vector2()), uPickRo: U(new THREE.Vector3()), uPickRd: U(new THREE.Vector3(0, -1, 0)),
     };
     this.material = new THREE.RawShaderMaterial({
@@ -96,6 +98,32 @@ export class SDFView {
       type: THREE.FloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: true,
     });
     this.pickBuf = new Float32Array(4);
+
+    // The path tracer: one light path per pixel per pass, summed into float targets that take turns (ping-pong).
+    this.ptUniforms = Object.assign({}, this.uniforms, {
+      uMode: U(0), uAccum: U(null), uFrame: U(0), uBounces: U(6), uAperture: U(0), uFocus: U(3), uClampLum: U(20), uAbsorb: U(1),
+    });
+    this.ptMaterial = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: PT_FRAG, uniforms: this.ptUniforms, depthTest: false, depthWrite: false,
+    });
+    this.ptScene = new THREE.Scene();
+    const ptq = new THREE.Mesh(geo, this.ptMaterial);
+    ptq.frustumCulled = false;
+    this.ptScene.add(ptq);
+    this.dispUniforms = Object.assign({}, this.uniforms, { uAccum: U(null), uInvSamples: U(1) });
+    this.dispMaterial = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: DISPLAY_FRAG, uniforms: this.dispUniforms, depthTest: false, depthWrite: false,
+    });
+    this.dispQuad = new THREE.Mesh(geo, this.dispMaterial);
+    this.dispQuad.frustumCulled = false;
+    this.dispQuad.renderOrder = -1000;
+    this.dispQuad.visible = false;
+    this.scene.add(this.dispQuad);
+    this.acc = null;
+    this.accSize = [0, 0];
+    this.ptFrame = 0;
+    this.ptLatest = null;
+
     this.rows = [];
     this.parts = [];
     this.pixelRatio = 1;
@@ -133,8 +161,78 @@ export class SDFView {
     const az = s.lightAz * D2R, el = s.lightEl * D2R;
     u.uLightDir.value.set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az));
     u.uBgLevel.value = s.bg;
+    u.uEnv.value = Math.max(0, ENVS.indexOf(s.env));
+    u.uSunCos.value = Math.cos(Math.max(0.05, s.sunSize) * D2R);
+    u.uSunPower.value = s.sunPower;
+    u.uSkyPower.value = s.skyPower;
+    u.uExposure.value = s.exposure;
+    this.ptUniforms.uBounces.value = s.bounces;
+    this.ptUniforms.uAperture.value = s.aperture;
     this.shadows = !!s.shadows;
     this.ao = !!s.ao;
+  }
+
+  // ---------------------------------------------------------------- path tracing
+  _makeAcc(w, h) {
+    const opt = { type: THREE.FloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false };
+    return [new THREE.WebGLRenderTarget(w, h, opt), new THREE.WebGLRenderTarget(w, h, opt)];
+  }
+  ptReset() { this.ptFrame = 0; }
+  // one more sample for every pixel
+  ptStep() {
+    const r = this.uniforms.uRes.value;
+    if (!this.acc || this.accSize[0] !== r.x || this.accSize[1] !== r.y) {
+      if (this.acc) this.acc.forEach((t) => t.dispose());
+      this.acc = this._makeAcc(r.x, r.y);
+      this.accSize = [r.x, r.y];
+      this.ptFrame = 0;
+    }
+    this.updateCamera();
+    const src = this.acc[this.ptFrame % 2], dst = this.acc[(this.ptFrame + 1) % 2];
+    this.ptUniforms.uMode.value = 0;
+    this.ptUniforms.uAccum.value = src.texture;
+    this.ptUniforms.uFrame.value = this.ptFrame;
+    this.gl.setRenderTarget(dst);
+    this.gl.render(this.ptScene, this.camera);
+    this.gl.setRenderTarget(null);
+    this.ptFrame++;
+    this.ptLatest = dst;
+  }
+  // show the average so far (plus the handles and outlines on top)
+  ptDisplay(overlays = true) {
+    if (!this.ptLatest || this.ptFrame === 0) return;
+    this.dispUniforms.uAccum.value = this.ptLatest.texture;
+    this.dispUniforms.uInvSamples.value = 1 / this.ptFrame;
+    const hidden = [];
+    if (!overlays) this.scene.children.forEach((c) => { if (c !== this.dispQuad && c.visible) { c.visible = false; hidden.push(c); } });
+    this.quad.visible = false;
+    this.dispQuad.visible = true;
+    this.updateCamera();
+    this.gl.setRenderTarget(null);
+    this.gl.render(this.scene, this.camera);
+    this.quad.visible = true;
+    this.dispQuad.visible = false;
+    hidden.forEach((c) => { c.visible = true; });
+  }
+  // average radiance along ONE fixed ray over many samples (the self-test's furnace checks)
+  ptProbe(ro, rd, samples) {
+    const acc = this._makeAcc(1, 1);
+    const u = this.ptUniforms;
+    u.uMode.value = 2;
+    u.uPickRo.value.set(ro[0], ro[1], ro[2]);
+    u.uPickRd.value.set(rd[0], rd[1], rd[2]);
+    for (let f = 0; f < samples; f++) {
+      u.uAccum.value = acc[f % 2].texture;
+      u.uFrame.value = f;
+      this.gl.setRenderTarget(acc[(f + 1) % 2]);
+      this.gl.render(this.ptScene, this.camera);
+    }
+    this.gl.setRenderTarget(null);
+    const buf = new Float32Array(4);
+    this.gl.readRenderTargetPixels(acc[samples % 2], 0, 0, 1, 1, buf);
+    acc.forEach((t) => t.dispose());
+    u.uMode.value = 0;
+    return [buf[0] / buf[3], buf[1] / buf[3], buf[2] / buf[3]];
   }
 
   updateCamera() {
@@ -146,7 +244,7 @@ export class SDFView {
     u.uViewProj.value.multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse);
   }
 
-  render(quality = 'final') {
+  render(quality = 'final', overlays = true) {
     const q = QUALITY[quality], u = this.uniforms;
     u.uMaxSteps.value = q.steps;
     u.uShadowSteps.value = this.shadows ? q.shadow : 0;
@@ -154,7 +252,10 @@ export class SDFView {
     u.uStepScale.value = q.stepScale;
     this.updateCamera();
     this.gl.setRenderTarget(null);
+    const hidden = [];
+    if (!overlays) this.scene.children.forEach((c) => { if (c !== this.quad && c.visible) { c.visible = false; hidden.push(c); } });
     this.gl.render(this.scene, this.camera);
+    hidden.forEach((c) => { c.visible = true; });
   }
 
   _pick() {
