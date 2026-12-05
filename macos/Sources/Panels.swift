@@ -438,7 +438,27 @@ struct SpaceMouseView: View {
                 Text(sm.connected ? "\(sm.deviceName) · \(sm.via)" : "No 3Dconnexion device found (plug it in; it is picked up straight away)")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            Text("Push and twist the cap: each bar should move the way the label says. Flip any that go the wrong way.")
+            if sm.connected {
+                Text(sm.exclusive ? "Chimera has the device while it is in front (the cursor stays put); switching apps hands it back."
+                                  : "macOS is sharing the device, so it may also move the cursor. Installing 3Dconnexion's driver (3DxWare) stops that.")
+                    .font(.caption).foregroundStyle(sm.exclusive ? Color.secondary : Color.orange)
+            }
+            if sm.calStep >= 0 {
+                HStack {
+                    Text("Calibrating \(sm.calStep + 1) of 6: ").bold() + Text(SpaceMouse.calPrompts[sm.calStep])
+                    Spacer()
+                    Button("Cancel") { sm.cancelCalibration() }
+                }.padding(8).background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.18)))
+            } else {
+                HStack {
+                    Text(sm.calMap.count == 6 ? "Calibrated to your hands." : "Directions wrong? Calibrate: six motions, about 30 seconds.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Calibrate…") { sm.startCalibration() }.disabled(!sm.connected)
+                    if sm.calMap.count == 6 { Button("Reset") { sm.clearCalibration() } }
+                }
+            }
+            Text("Each bar should move the way its label says. Flip any that go the wrong way.")
                 .font(.caption).foregroundStyle(.secondary)
             ForEach(0..<6, id: \.self) { i in
                 HStack {

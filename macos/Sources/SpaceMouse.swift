@@ -40,6 +40,21 @@ final class SpaceMouse: ObservableObject {
     private var hid: IOHIDManager?
     private var driverClient: UInt16 = 0
     private var swapInvertYZ = false
+    @Published private(set) var exclusive = false              // the app holds the device: macOS doesn't also move the cursor
+    // calibration: for each app axis (x right, y up, z toward you, then rotations about them, right-handed), which raw axis
+    // it is and which way it runs. Recorded from the user's own hands (Calibrate in the panel); empty = the built-in guess.
+    @Published var calMap: [Int] = (UserDefaults.standard.array(forKey: "sm.calMap") as? [Int]) ?? [] { didSet { UserDefaults.standard.set(calMap, forKey: "sm.calMap") } }
+    @Published var calSign: [Double] = (UserDefaults.standard.array(forKey: "sm.calSign") as? [Double]) ?? [] { didSet { UserDefaults.standard.set(calSign, forKey: "sm.calSign") } }
+    @Published private(set) var calStep = -1                   // -1 not calibrating; 0...5 the motion being asked for
+    private var calHeld: (Int, Double, CFTimeInterval)?
+    private var calNewMap: [Int] = [], calNewSign: [Double] = []
+    private var waitRelease = false
+    static let calPrompts = ["Push the cap to the RIGHT and hold it", "LIFT the cap up and hold it", "PULL the cap toward you and hold it",
+                             "TILT the cap so its top comes toward you, and hold it", "TWIST the cap counter-clockwise (seen from above) and hold it",
+                             "ROLL the cap so its right side goes up, and hold it"]
+    func startCalibration() { calStep = 0; calNewMap = []; calNewSign = []; calHeld = nil; waitRelease = false }
+    func cancelCalibration() { calStep = -1 }
+    func clearCalibration() { calMap = []; calSign = [] }
 
     private func save() {
         let d = UserDefaults.standard
@@ -51,6 +66,22 @@ final class SpaceMouse: ObservableObject {
     func start() {
         if startDriver() { return }
         startHID()
+        // hand the device to the app while it is in front, and back to macOS when you switch away
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.openHID(seize: true) }
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.closeHID() }
+    }
+    private func openHID(seize: Bool) {
+        guard let m = hid else { return }
+        IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone))
+        var r = IOHIDManagerOpen(m, IOOptionBits(seize ? kIOHIDOptionsTypeSeizeDevice : kIOHIDOptionsTypeNone))
+        exclusive = seize && r == kIOReturnSuccess
+        if seize && r != kIOReturnSuccess { r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone)) }   // shared, if macOS won't let go
+    }
+    private func closeHID() {
+        guard let m = hid else { return }
+        IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone))
+        exclusive = false
+        raw = [Double](repeating: 0, count: 6); publish()
     }
 
     // ---------------------------------------------------------------- 1. 3Dconnexion's driver
@@ -119,8 +150,8 @@ final class SpaceMouse: ObservableObject {
             Unmanaged<SpaceMouse>.fromOpaque(ctx).takeUnretainedValue().hidValue(value)
         }, ctx)
         IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
-        IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
         hid = m
+        openHID(seize: NSApp?.isActive ?? true)
         via = "USB HID"
     }
     private func deviceArrived(_ dev: IOHIDDevice) {
@@ -160,12 +191,15 @@ final class SpaceMouse: ObservableObject {
         publish(normalise: normalise)
     }
     private func publish(normalise: Bool = false) {
+        calibrationStep()
         var a = raw
-        if normalise {                                             // spacenavd's DF_SWAPYZ | DF_INVYZ
+        if calMap.count == 6 && calSign.count == 6 {               // the user's own calibration wins
+            a = (0..<6).map { raw[calMap[$0]] * calSign[$0] }
+        } else if normalise {                                             // spacenavd's DF_SWAPYZ | DF_INVYZ
             a = [a[0], -a[2], -a[1], a[3], -a[5], -a[4]]
         }
         // to the app's frame: x right, y up, z toward you (the normalised device has y up after the swap, z forward = away)
-        a = [a[0], a[1], -a[2], a[3], a[4], -a[5]]
+        if !(calMap.count == 6 && calSign.count == 6) { a = [a[0], a[1], -a[2], a[3], a[4], -a[5]] }
         for i in 0..<6 {
             var x = a[i] / 350
             if abs(x) < 0.07 { x = 0 } else { x -= 0.07 * (x > 0 ? 1 : -1) }   // a dead zone (a resting cap never drifts), no jump past it
@@ -184,5 +218,23 @@ final class SpaceMouse: ObservableObject {
             if let action = buttonMap[i + 1], !action.isEmpty { onButton?(action) }
         }
     }
-    var active: Bool { axes.contains { $0 != 0 } }
+    var active: Bool { calStep < 0 && axes.contains { $0 != 0 } }
+
+    // one calibration motion: the strongest raw axis held past 40% for half a second is taken (with its sign), then the cap
+    // must come back to rest before the next prompt. An axis already taken can't be taken twice.
+    private func calibrationStep() {
+        guard calStep >= 0 else { return }
+        let now = CACurrentMediaTime()
+        let k = raw.indices.max { abs(raw[$0]) < abs(raw[$1]) } ?? 0
+        if waitRelease { if raw.allSatisfy({ abs($0) < 40 }) { waitRelease = false }; return }
+        guard abs(raw[k]) > 140, !calNewMap.contains(k) else { calHeld = nil; return }
+        if let (hk, hs, t0) = calHeld, hk == k, hs == (raw[k] > 0 ? 1 : -1) {
+            if now - t0 > 0.5 {
+                calNewMap.append(k); calNewSign.append(hs)
+                calHeld = nil; waitRelease = true
+                calStep += 1
+                if calStep == 6 { calMap = calNewMap; calSign = calNewSign; calStep = -1 }
+            }
+        } else { calHeld = (k, raw[k] > 0 ? 1 : -1, now) }
+    }
 }
