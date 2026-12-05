@@ -226,6 +226,21 @@ enum Headless {
                 check("mesh: blends with a sphere in its object", [M("sph", vs) { $0.pos = [-0.4, 0, 0]; $0.group = "a" },
                                                                    P("sphere") { $0.size = [0.5, 0.5, 0.5]; $0.pos = [0.4, 0, 0]; $0.blend = 0.1; $0.group = "a" }],
                       along(Y), point: SIMD3(0, yb2, 0))
+                // parts: an inside-out open box with a rod standing up through its open top. Each part is its own solid, so
+                // the rod stays solid above the box (one winding number over both parts at once lost it near the opening).
+                do {
+                    let ob = TestMesh.box([0.4, 0.3, 0.2], missing: 3)
+                    let flipped = stride(from: 0, to: ob.count, by: 3).flatMap { [ob[$0], ob[$0 + 2], ob[$0 + 1]] }
+                    let rod = TestMesh.box([0.05, 0.5, 0.05]).map { $0 + SIMD3<Float>(0, 0.3, 0) }
+                    let key = MeshVolume.cacheKey(file: "selftest:parts", resolution: 256)
+                    if let vp = try? MeshBaker.bake(parts: [flipped, rod], resolution: 256, key: key, device: dev, progress: { _, _ in }) {
+                        state.meshes.insert(vp, for: "parts")
+                        state.doc.meshes.append(MeshRef(id: "parts", name: "box and rod", file: "", resolution: 256))
+                        // the part's box = the mesh's box (x ±0.4, y -0.3..0.8, z ±0.2), centred at the origin: y shifts by 0.25
+                        check("mesh parts: the rod's top above an open box", [M("parts", vp)], along(SIMD3(0, -1, 0)), point: SIMD3(0, 0.55, 0))
+                        check("mesh parts: the rod's side above the box", [M("parts", vp)], along(X, SIMD3(0, 0.4, 0)), point: SIMD3(0.05, 0.4, 0))
+                    } else { allOK = false; lines.append("FAIL mesh parts bake") }
+                }
                 check("mesh: no blend across objects", [M("sph", vs) { $0.pos = [-0.4, 0, 0]; $0.group = "a" },
                                                          P("sphere") { $0.size = [0.5, 0.5, 0.5]; $0.pos = [0.4, 0, 0]; $0.blend = 0.1; $0.group = "b" }],
                       along(Y), point: SIMD3(0, (0.25 - 0.16).squareRoot(), 0))

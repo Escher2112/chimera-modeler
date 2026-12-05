@@ -71,12 +71,12 @@ panels, the path tracer and caustics (press P), and two things only it can do so
   like any other: cut it with a slab, blend it into another shape or another mesh, paint it, give it glass or gold.
   Choose the grid when you import, from 256 to 4096 cells along its longest side. Only the 8×8×8-cell bricks near the
   surface keep every point, so a 4096 grid of a 1.2-million-triangle statue is about 0.9 GB and bakes in about 23 s on
-  an M1 Max. Inside and outside come from the winding number, so scans with holes still work. A bake is kept on disk
-  and loads in a moment after that.
+  an M1 Max. Inside and outside come from the winding number, so scans with holes still work, and a file's parts (OBJ
+  objects, GLB primitives) are each their own solid. A bake is kept on disk and loads in a moment after that.
 - **Objects.** Every part belongs to an object. Parts blend only within their own object, so a vase sits on a table
   without melting into it.
 
-Headless: `"Chimera Modeler" --selftest out.txt` (56 checks), `--capture out.png --scene file.json --size 1600x1000
+Headless: `"Chimera Modeler" --selftest out.txt` (58 checks), `--capture out.png --scene file.json --size 1600x1000
 [--path samples] [--gentle]`, `--bake mesh.stl --res 2048`.
 
 ## Driving it from scripts and AI agents

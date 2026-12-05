@@ -243,8 +243,9 @@ final class AppState: ObservableObject {
         p.allowedContentTypes = MeshFile.extensions.compactMap { UTType(filenameExtension: $0) }
         p.message = "Choose a mesh to bring in: STL, OBJ, PLY or GLB"
         guard p.runModal() == .OK, let url = p.url else { return }
-        let tris: [SIMD3<Float>]
-        do { tris = try MeshFile.load(url) } catch { alert("Couldn't import \(url.lastPathComponent)", error.localizedDescription); return }
+        let parts: [[SIMD3<Float>]]
+        do { parts = try MeshFile.loadParts(url) } catch { alert("Couldn't import \(url.lastPathComponent)", error.localizedDescription); return }
+        let tris = parts.flatMap { $0 }
         let nt = tris.count / 3
         let a = NSAlert()
         a.messageText = "Import \(url.lastPathComponent)"
@@ -266,12 +267,16 @@ final class AppState: ObservableObject {
         a.addButton(withTitle: "Import")
         a.addButton(withTitle: "Cancel")
         guard a.runModal() == .alertFirstButtonReturn else { return }
-        addMesh(url: url, tris: tris, resolution: res.selectedItem?.tag ?? 1024, zUp: up.indexOfSelectedItem == 1)
+        addMesh(url: url, parts: parts, resolution: res.selectedItem?.tag ?? 1024, zUp: up.indexOfSelectedItem == 1)
     }
     // A new mesh part, its longest side 1 unit, standing on the floor, in an object of its own.
-    func addMesh(url: URL, tris: [SIMD3<Float>]?, resolution: Int, zUp: Bool) {
+    func addMesh(url: URL, parts: [[SIMD3<Float>]]?, resolution: Int, zUp: Bool) {
         var half = SIMD3<Float>(0.5, 0.5, 0.5)
-        if let t = tris { let (lo, hi) = MeshFile.bounds(t); half = simd_max((hi - lo) / 2, SIMD3(repeating: 1e-9)); meshes.remember(t, for: url.path) }
+        if let p = parts {
+            let (lo, hi) = MeshFile.bounds(p.flatMap { $0 })
+            half = simd_max((hi - lo) / 2, SIMD3(repeating: 1e-9))
+            meshes.remember(p, for: url.path)
+        }
         let scale = 0.5 / Double(half.max())
         let ref = MeshRef(id: "m" + String(newId().dropFirst()), name: url.deletingPathExtension().lastPathComponent, file: url.path, resolution: resolution)
         var p = Part(type: "mesh")

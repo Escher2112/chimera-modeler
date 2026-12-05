@@ -13,6 +13,11 @@
 // number (Jacobson et al. 2013), with the fast far-field approximation of Barill et al. 2018: it is 1 inside a closed
 // surface and 0 outside, and it degrades gracefully across holes, so scans that are not watertight still work. Both run
 // on the GPU (meshBakeKernel in Shaders.metal) in short jobs. A baked mesh is kept on disk and loads in a moment.
+//
+// A file with several parts (OBJ objects or groups, GLB primitives) is baked part by part: each part is its own solid,
+// and the field is the nearest of them (the minimum of their signed distances, which is the union). One winding number
+// over every part at once goes wrong where an open part meets another: De Espona's Athene (2000) has a hole through her
+// fist for the spear, and the summed winding number made the spear above her hand count as outside.
 import CryptoKit
 import Foundation
 import Metal
@@ -36,7 +41,7 @@ struct MeshRef: Codable, Equatable {
     }
 }
 let meshResolutions = [128, 256, 512, 1024, 2048, 4096]
-let bakeFormatVersion = 1                 // bump when the baked layout or maths changes: old caches are then rebuilt
+let bakeFormatVersion = 2                 // bump when the baked layout or maths changes: old caches are then rebuilt
 
 enum MeshError: LocalizedError {
     case unreadable(String), format(String), empty, gpu(String)
@@ -55,19 +60,23 @@ enum MeshError: LocalizedError {
 enum MeshFile {
     static let extensions = ["stl", "obj", "ply", "glb"]
 
-    static func load(_ url: URL) throws -> [SIMD3<Float>] {
+    static func load(_ url: URL) throws -> [SIMD3<Float>] { try loadParts(url).flatMap { $0 } }
+
+    // the file's parts: OBJ objects (or groups), GLB primitives; STL and PLY are one part
+    static func loadParts(_ url: URL) throws -> [[SIMD3<Float>]] {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { throw MeshError.unreadable(url.lastPathComponent) }
         let ext = url.pathExtension.lowercased()
-        let t: [SIMD3<Float>]
+        var parts: [[SIMD3<Float>]]
         switch ext {
-        case "stl": t = try stl(data)
-        case "obj": t = try obj(data)
-        case "ply": t = try ply(data)
-        case "glb": t = try glb(data)
+        case "stl": parts = [try stl(data)]
+        case "obj": parts = try objParts(data)
+        case "ply": parts = [try ply(data)]
+        case "glb": parts = try glbParts(data)
         default: throw MeshError.format("Chimera reads STL, OBJ, PLY and GLB meshes (not .\(ext))")
         }
-        guard t.count >= 3 else { throw MeshError.empty }
-        return t
+        parts = parts.filter { $0.count >= 3 }
+        guard !parts.isEmpty else { throw MeshError.empty }
+        return parts
     }
 
     // Each line of a text file, as a pointer to its first non-blank character. The copy is null-terminated, and strtof and
@@ -124,12 +133,19 @@ enum MeshFile {
         return out
     }
 
-    // OBJ: "v x y z" and "f a b c ..." (a/b/c forms and negative indices allowed); polygons are split into triangles
-    static func obj(_ d: Data) throws -> [SIMD3<Float>] {
+    // OBJ: "v x y z" and "f a b c ..." (a/b/c forms and negative indices allowed); polygons are split into triangles.
+    // Each "o" (or, in a file without any, each "g") starts a part.
+    static func obj(_ d: Data) throws -> [SIMD3<Float>] { try objParts(d).flatMap { $0 } }
+    static func objParts(_ d: Data) throws -> [[SIMD3<Float>]] {
         var v: [SIMD3<Float>] = []
-        var faces: [Int32] = []
+        var partFaces: [[Int32]] = [[]]
         var face: [Int] = []
+        var hasObjects = false
         eachLine(d) { p in
+            if starts(p, "o") { hasObjects = true }
+        }
+        eachLine(d) { p in
+            if (hasObjects ? starts(p, "o") : starts(p, "g")), !partFaces[partFaces.count - 1].isEmpty { partFaces.append([]) }
             if starts(p, "v") {
                 var e: UnsafeMutablePointer<CChar>? = nil
                 let x = strtof(p + 1, &e), y = strtof(e!, &e), z = strtof(e!, &e)
@@ -147,17 +163,19 @@ enum MeshFile {
                     q = e!
                     while q[0] != 0 && q[0] != 32 && q[0] != 9 && q[0] != 10 && q[0] != 13 { q += 1 }   // skip /vt/vn
                 }
-                if face.count >= 3 { for j in 1..<(face.count - 1) { faces += [Int32(face[0]), Int32(face[j]), Int32(face[j + 1])] } }
+                if face.count >= 3 { for j in 1..<(face.count - 1) { partFaces[partFaces.count - 1] += [Int32(face[0]), Int32(face[j]), Int32(face[j + 1])] } }
             }
         }
-        var out: [SIMD3<Float>] = []
-        out.reserveCapacity(faces.count)
-        for k in stride(from: 0, to: faces.count, by: 3) {
-            let a = Int(faces[k]), b = Int(faces[k + 1]), c = Int(faces[k + 2])
-            guard a >= 0, b >= 0, c >= 0, a < v.count, b < v.count, c < v.count else { continue }
-            out += [v[a], v[b], v[c]]
+        return partFaces.map { fs in
+            var out: [SIMD3<Float>] = []
+            out.reserveCapacity(fs.count)
+            for k in stride(from: 0, to: fs.count - 2, by: 3) {
+                let a = Int(fs[k]), b = Int(fs[k + 1]), c = Int(fs[k + 2])
+                guard a >= 0, b >= 0, c >= 0, a < v.count, b < v.count, c < v.count else { continue }
+                out += [v[a], v[b], v[c]]
+            }
+            return out
         }
-        return out
     }
 
     // PLY: text or binary little-endian; the vertex x, y, z and the face index lists, whatever else is in the file
@@ -281,8 +299,10 @@ enum MeshFile {
         return out
     }
 
-    // GLB (binary glTF 2.0): every triangle primitive of the default scene, placed by its node transforms
-    static func glb(_ d: Data) throws -> [SIMD3<Float>] {
+    // GLB (binary glTF 2.0): every triangle primitive of the default scene, placed by its node transforms; each primitive
+    // is a part
+    static func glb(_ d: Data) throws -> [SIMD3<Float>] { try glbParts(d).flatMap { $0 } }
+    static func glbParts(_ d: Data) throws -> [[SIMD3<Float>]] {
         func u32(_ o: Int) -> Int { Int(d.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: o, as: UInt32.self) }) }
         guard d.count >= 20, d.prefix(4) == Data("glTF".utf8) else { throw MeshError.format("This isn't a GLB file") }
         let jl = u32(12)
@@ -312,7 +332,7 @@ enum MeshFile {
             let stride = n(v["byteStride"]) > 0 ? n(v["byteStride"]) : csize * width
             return (n(v["byteOffset"]) + n(a["byteOffset"]), stride, n(a["count"]), comp, type)
         }
-        var out: [SIMD3<Float>] = []
+        var parts: [[SIMD3<Float>]] = []
         try bin.withUnsafeBytes { raw in
             func addMesh(_ mi: Int, _ M: simd_float4x4) throws {
                 guard mi >= 0, mi < meshes.count else { return }
@@ -343,9 +363,11 @@ enum MeshFile {
                                        : cs == 2 ? Int(raw.loadUnaligned(fromByteOffset: o, as: UInt16.self)) : Int(raw.load(fromByteOffset: o, as: UInt8.self)))
                         }
                     } else { idx = Array(0..<pa.count) }
+                    var out: [SIMD3<Float>] = []
                     for k in stride(from: 0, to: idx.count - 2, by: 3) where idx[k] < pos.count && idx[k + 1] < pos.count && idx[k + 2] < pos.count {
                         out += [pos[idx[k]], pos[idx[k + 1]], pos[idx[k + 2]]]
                     }
+                    parts.append(out)
                 }
             }
             func local(_ nd: [String: Any]) -> simd_float4x4 {
@@ -380,7 +402,7 @@ enum MeshFile {
                 for i in meshes.indices { try addMesh(i, matrix_identity_float4x4) }
             }
         }
-        return out
+        return parts
     }
 
     // the box around the triangles
@@ -597,22 +619,43 @@ enum MeshBaker {
     // Must match `struct BakeParams` in Shaders.metal.
     struct BakeParams { var a = SIMD4<Int32>.zero; var dims = SIMD4<Int32>.zero }
 
-    // tris: corners in the mesh's own units. progress(fraction, what) is called from this thread.
     static func bake(tris v: [SIMD3<Float>], resolution: Int, key: String, device: MTLDevice,
                      progress: (Double, String) -> Void) throws -> MeshVolume {
+        try bake(parts: [v], resolution: resolution, key: key, device: device, progress: progress)
+    }
+    // parts: each a solid of its own, corners in the mesh's own units. progress(fraction, what) is called from this thread.
+    static func bake(parts: [[SIMD3<Float>]], resolution: Int, key: String, device: MTLDevice,
+                     progress: (Double, String) -> Void) throws -> MeshVolume {
+        let parts = parts.filter { $0.count >= 3 }
+        let v = parts.flatMap { $0 }
         let (lo, hi) = MeshFile.bounds(v)
         guard lo.x.isFinite, hi.x >= lo.x else { throw MeshError.empty }
         let grid = MeshGrid(lo: lo, hi: hi, resolution: resolution)
         let B = grid.bricks
         // corners in grid cells, so all the GPU maths (and every stored distance) is in cells
         let inv = 1 / grid.cell
-        let cellTris = v.map { ($0 - grid.gridMin) * inv }
-        progress(0.01, "sorting \(v.count / 3) triangles")
-        let bvh = buildBVH(cellTris)
+        progress(0.01, "sorting \(v.count / 3) triangles in \(parts.count) part\(parts.count == 1 ? "" : "s")")
+        // one BVH per part, all in one node list: child and triangle numbers are shifted to where each part lands. The part
+        // table is two float4 per part: (box lo, root node), (box hi, 0).
+        var allNodes: [SIMD4<Float>] = [], allTris: [SIMD4<Float>] = [], table: [SIMD4<Float>] = []
+        for part in parts {
+            let bvh = buildBVH(part.map { ($0 - grid.gridMin) * inv })
+            let nodeOff = UInt32(allNodes.count / 4), triOff = UInt32(allTris.count / 3)
+            var nodes = bvh.nodes
+            for i in 0..<(nodes.count / 4) {
+                let count = nodes[4 * i + 1].w.bitPattern, link = nodes[4 * i].w.bitPattern
+                nodes[4 * i].w = Float(bitPattern: link + (count > 0 ? triOff : nodeOff))
+            }
+            table.append(SIMD4(nodes[0].x, nodes[0].y, nodes[0].z, Float(bitPattern: nodeOff)))
+            table.append(SIMD4(nodes[1].x, nodes[1].y, nodes[1].z, 0))
+            allNodes += nodes
+            allTris += bvh.tris
+        }
         guard let lib = device.makeDefaultLibrary(), let fn = lib.makeFunction(name: "meshBakeKernel"),
               let pipe = try? device.makeComputePipelineState(function: fn), let queue = device.makeCommandQueue(),
-              let nodeBuf = device.makeBuffer(bytes: bvh.nodes, length: bvh.nodes.count * 16, options: .storageModeShared),
-              let triBuf = device.makeBuffer(bytes: bvh.tris, length: max(bvh.tris.count, 1) * 16, options: .storageModeShared) else {
+              let nodeBuf = device.makeBuffer(bytes: allNodes, length: allNodes.count * 16, options: .storageModeShared),
+              let triBuf = device.makeBuffer(bytes: allTris, length: max(allTris.count, 1) * 16, options: .storageModeShared),
+              let partBuf = device.makeBuffer(bytes: table, length: table.count * 16, options: .storageModeShared) else {
             throw MeshError.gpu("couldn't set up the bake")
         }
         // runs `count` points of one kind in short GPU jobs (about 40 ms each, a breath between) so the Mac stays usable
@@ -621,7 +664,7 @@ enum MeshBaker {
             while first < count {
                 let n = min(chunk, count - first)
                 guard let cmd = queue.makeCommandBuffer(), let enc = cmd.makeComputeCommandEncoder() else { throw MeshError.gpu("no command buffer") }
-                var p = BakeParams(a: SIMD4(mode, Int32(n), Int32(truncatingIfNeeded: first), 0), dims: SIMD4(B.x, B.y, B.z, 0))
+                var p = BakeParams(a: SIMD4(mode, Int32(n), Int32(truncatingIfNeeded: first), Int32(parts.count)), dims: SIMD4(B.x, B.y, B.z, 0))
                 enc.setComputePipelineState(pipe)
                 enc.setBuffer(nodeBuf, offset: 0, index: 0)
                 enc.setBuffer(triBuf, offset: 0, index: 1)
@@ -629,6 +672,7 @@ enum MeshBaker {
                 enc.setBuffer(list ?? nodeBuf, offset: 0, index: 3)
                 enc.setBuffer(outF ?? nodeBuf, offset: 0, index: 4)
                 enc.setBuffer(outH ?? nodeBuf, offset: 0, index: 5)
+                enc.setBuffer(partBuf, offset: 0, index: 6)
                 enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
                 enc.endEncoding()
                 cmd.commit()
@@ -699,13 +743,13 @@ final class MeshLibrary {
     private(set) var progress: [String: (Double, String)] = [:]
     private(set) var errors: [String: String] = [:]
     private var pending: [String: String] = [:]               // ref id -> cache key being baked
-    private var preread: [String: [SIMD3<Float>]] = [:]       // triangles already read at import, by file path
+    private var preread: [String: [[SIMD3<Float>]]] = [:]     // parts already read at import, by file path
     private let work = DispatchQueue(label: "chimera.mesh-bake", qos: .userInitiated)
     var onChange: (() -> Void)?
 
     init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) { self.device = device }
 
-    func remember(_ tris: [SIMD3<Float>], for file: String) { preread[file] = tris }
+    func remember(_ parts: [[SIMD3<Float>]], for file: String) { preread[file] = parts }
 
     var statusText: String? {
         if let e = progress.first { return String(format: "Baking %@: %.0f%% (%@)", names[e.key] ?? "mesh", e.value.0 * 100, e.value.1) }
@@ -735,9 +779,9 @@ final class MeshLibrary {
             let tris = preread[r.file]
             work.async { [weak self] in
                 let result: Result<MeshVolume, Error> = Result {
-                    let t = try tris ?? MeshFile.load(URL(fileURLWithPath: r.file))
+                    let t = try tris ?? MeshFile.loadParts(URL(fileURLWithPath: r.file))
                     var lastShown = 0.0
-                    let v = try MeshBaker.bake(tris: t, resolution: r.resolution, key: key, device: device) { f, what in
+                    let v = try MeshBaker.bake(parts: t, resolution: r.resolution, key: key, device: device) { f, what in
                         guard f - lastShown > 0.005 || f >= 0.99 else { return }
                         lastShown = f
                         DispatchQueue.main.async { if self?.pending[r.id] == key { self?.progress[r.id] = (f, what); self?.onChange?() } }
@@ -771,8 +815,8 @@ final class MeshLibrary {
             if let v = MeshVolume.read(url, key: key, device: device) { volumes[r.id] = v; continue }
             do {
                 let t0 = Date()
-                let t = try preread[r.file] ?? MeshFile.load(URL(fileURLWithPath: r.file))
-                let v = try MeshBaker.bake(tris: t, resolution: r.resolution, key: key, device: device) { _, _ in }
+                let t = try preread[r.file] ?? MeshFile.loadParts(URL(fileURLWithPath: r.file))
+                let v = try MeshBaker.bake(parts: t, resolution: r.resolution, key: key, device: device) { _, _ in }
                 log?(String(format: "baked %@ at %d: %d triangles, %d of %d bricks kept, %.0f MB, %.1f s", r.name, r.resolution, v.triangles,
                             v.brickCount, Int(v.grid.bricks.x * v.grid.bricks.y * v.grid.bricks.z), Double(v.bytes) / 1e6, Date().timeIntervalSince(t0)))
                 try? v.write(to: url)

@@ -140,7 +140,16 @@ float meshDist(Ctx c, int slot, float3 q, float3 s, float grow) {
     float c01 = mix(float(co[o + sz]), float(co[o + sz + 1u]), f.x), c11 = mix(float(co[o + sz + sy]), float(co[o + sz + sy + 1u]), f.x);
     v = mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
   }
-  return (v + outside) * M.a.w * min(sc.x, min(sc.y, sc.z)) - grow;
+  // Past the grid's edge, "the value at the edge + the way to it" is an upper bound, and sphere tracing needs a lower one:
+  // stepping by it jumped rays straight past a thin spear near the grid's edge (Athene, 2026-12-04). Both of these are
+  // safe: the distance to the mesh's own box (the grid minus its padding), and the edge value minus the way to the edge.
+  // At the edge itself the second is the edge value, so the field stays continuous.
+  if (outside > 0.0) {
+    float3 bl = (M.b.xyz - M.c.xyz - M.a.xyz) / M.a.w, bh = (M.b.xyz + M.c.xyz - M.a.xyz) / M.a.w;
+    float dbox = length(max(max(bl - g, g - bh), float3(0.0)));
+    v = max(dbox, v - outside);
+  }
+  return v * M.a.w * min(sc.x, min(sc.y, sc.z)) - grow;
 }
 
 // ---------- blends ----------
@@ -887,7 +896,8 @@ kernel void photonKernel(constant Uniforms& U [[buffer(0)]], device const float4
 // See Mesh.swift. Everything here is in grid cells. BVH node i is 4 float4: (lo, first triangle or right child),
 // (hi, triangle count; 0 = inner node whose left child is i + 1), (sum of area vectors, radius), (area-weighted centre).
 struct BakeParams {
-  int4 a;      // x what (0 coarse grid points, 1 brick centres, unsigned, 2 points of the near bricks), y count, z first
+  int4 a;      // x what (0 coarse grid points, 1 brick centres, unsigned, 2 points of the near bricks), y count, z first,
+               // w parts
   int4 dims;   // bricks along x, y, z
 };
 
@@ -921,12 +931,13 @@ float boxDist2(device const float4* nodes, int i, float3 p) {
   return dot(d, d);
 }
 
-// squared distance from p to the nearest triangle (nearer child first, anything farther than the best so far skipped)
-float nearestDist2(device const float4* nodes, device const float4* tris, float3 p) {
+// squared distance from p to the nearest triangle of the part whose BVH starts at `root` (nearer child first, anything
+// farther than the best so far skipped)
+float nearestDist2(device const float4* nodes, device const float4* tris, float3 p, int root) {
   float best = INFINITY;
   int stack[64];
   int sp = 0;
-  stack[sp++] = 0;
+  stack[sp++] = root;
   while (sp > 0) {
     int i = stack[--sp];
     if (boxDist2(nodes, i, p) >= best) continue;
@@ -955,11 +966,11 @@ float solidAngle(float3 a, float3 b, float3 c) {
 
 // generalised winding number at p: 1 inside a closed outward-facing surface, 0 outside. A node far enough away (more
 // than twice its radius) counts as one dipole (Barill et al. 2018, first order); near ones are summed exactly.
-float windingNumber(device const float4* nodes, device const float4* tris, float3 p) {
+float windingNumber(device const float4* nodes, device const float4* tris, float3 p, int root) {
   float w = 0.0;
   int stack[64];
   int sp = 0;
-  stack[sp++] = 0;
+  stack[sp++] = root;
   while (sp > 0) {
     int i = stack[--sp];
     float4 nv = nodes[i * 4 + 2], ce = nodes[i * 4 + 3];
@@ -981,7 +992,8 @@ float windingNumber(device const float4* nodes, device const float4* tris, float
 
 kernel void meshBakeKernel(device const float4* nodes [[buffer(0)]], device const float4* tris [[buffer(1)]],
                            constant BakeParams& B [[buffer(2)]], device const uint* list [[buffer(3)]],
-                           device float* outF [[buffer(4)]], device half* outH [[buffer(5)]], uint gid [[thread_position_in_grid]]) {
+                           device float* outF [[buffer(4)]], device half* outH [[buffer(5)]],
+                           device const float4* parts [[buffer(6)]], uint gid [[thread_position_in_grid]]) {
   if (int(gid) >= B.a.y) return;
   uint id = gid + uint(B.a.z);
   uint bx = uint(B.dims.x), by = uint(B.dims.y);
@@ -997,9 +1009,22 @@ kernel void meshBakeKernel(device const float4* nodes [[buffer(0)]], device cons
     float3 corner = float3(float(b % bx), float((b / bx) % by), float(b / (bx * by))) * 8.0;
     p = corner + float3(float(l % 9u), float((l / 9u) % 9u), float(l / 81u));
   }
-  float d = sqrt(nearestDist2(nodes, tris, p));
-  if (B.a.x == 1) { outF[id] = d; return; }
-  float s = abs(windingNumber(nodes, tris, p)) > 0.5 ? -d : d;   // abs: a mesh whose triangles all face inwards works too
+  // every part is a solid of its own: the field is the smallest of their signed distances (their union). A part whose box
+  // is farther than the best so far can't win (outside its box it is outside the part); inside or outside is asked only of
+  // parts whose box holds the point. abs(winding): a part whose triangles all face inwards works too.
+  float s = INFINITY;
+  for (int k = 0; k < B.a.w; k++) {
+    float4 lo = parts[2 * k], hi = parts[2 * k + 1];
+    float3 o = max(max(lo.xyz - p, p - hi.xyz), float3(0.0));
+    float bd = length(o);
+    if (bd > 0.0 && (bd >= s || (B.a.x != 1 && s < 0.0))) continue;   // outside its box it can only be farther (and positive)
+    int root = as_type<int>(lo.w);
+    float d = sqrt(nearestDist2(nodes, tris, p, root));
+    if (B.a.x == 1) { s = min(s, d); continue; }
+    float sk = (bd == 0.0 && abs(windingNumber(nodes, tris, p, root)) > 0.5) ? -d : d;
+    s = min(s, sk);
+  }
+  if (B.a.x == 1) { outF[id] = s; return; }
   if (B.a.x == 0) outF[id] = s;
   else outH[id] = half(clamp(s, -60000.0, 60000.0));
 }

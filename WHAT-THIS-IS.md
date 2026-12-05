@@ -88,6 +88,16 @@ version for any computer.
   steps, so tiny jobs leave the GPU idle and cost 7x per row; the budget then shrank them further). Jobs are now at least
   65,536 pixels; `--gentle` = 30 ms jobs with an equal rest (2.2x slower than flat out, was 10x). The app's own path tracer
   had the same spiral at its 8 ms budget (now 16 ms, never below 65,536 pixels).
+- 2026-12-04 21:45: **mesh parts, and a safe step past the grid's edge.** (1) A file's parts (OBJ objects or groups, GLB
+  primitives) are baked as separate solids and the field is the minimum of their signed distances (their union): one
+  winding number summed over every part goes wrong where an open part meets another, and inner surfaces where parts pass
+  through each other would show on cut faces. Bake format 2 (old caches rebuild). (2) The real cause of a missing spear on a
+  2000-era statue: past the grid's edge the shader used (edge value + way to the edge), an UPPER bound, so rays entering the
+  grid near a thin part jumped over it. Now max(distance to the mesh's own box, edge value - way to the edge), both lower
+  bounds, continuous at the edge. Self-test 58/58 (new: a rod through an inside-out open box stays solid).
+- Known risk, not yet seen: inside the grid, bricks far from the surface use the coarse corner values, which can overstate
+  the distance by up to about 7 cells; a part thinner than that, seen edge-on, could be stepped over. Fix if it shows:
+  keep more bricks, or step by the coarse value minus its error bound.
 - IN FLIGHT: agent commands inside the app (same as API.md); per-ray part lists for big scenes; meshes in the web version;
   sculpting a mesh's field directly (moving its blobs by hand).
 
@@ -109,5 +119,9 @@ version for any computer.
 - Carved surfaces taking the cutter's colour turned holes grey. Cuts keep the colour of what they cut.
 - Sizing path-tracer jobs by time alone (see CURRENT STATE 2026-12-04 20:30): measure per-row cost only on jobs that fill
   the GPU, and keep photons out of the timed jobs.
+- Past a distance field's edge, never step by "edge value + distance to the edge": it is an upper bound and rays skip thin
+  parts near the edge. Use lower bounds (see CURRENT STATE 21:45).
+- When a thin part goes missing, read the baked numbers first (sample the cache along the part): the first guess
+  (winding numbers) was wrong; the numbers said the bake was right and the renderer was stepping over it.
 - A Z-up mesh turned with rot (-90, twist, 0) tips over: in XYZ order the Y turn happens first, about the mesh's own Y.
   Turn a Z-up mesh about its own vertical with rot (-90, 0, twist).
