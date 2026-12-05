@@ -71,6 +71,11 @@ version for any computer.
   restore the "last committed" bytes were not re-read, so any difference read as a phantom edit; (4) the SpaceMouse held the
   last value forever when a relative-axis device goes silent on release (stale guard, 0.25 s).
 - **Known, small, not fixed:** undo of an add then redo brings the part back unselected.
+- **UI monkey (experimental):** `open -n -a "<app>" --args --ui-monkey 400` works random REAL controls (sliders, pickers through
+  their menu items, segments, AppKit buttons) in the running app with autosave OFF and the SpaceMouse panel never opened; live
+  log ~/Library/Logs/Chimera Modeler/ui-monkey-live.log. Runs of 80-220 actions: 0 problems, ~45% of actions change the
+  scene. OPEN: a run stalls after a SwiftUI pop-up item is chosen (watchdog samples the stack and quits). Launching the app
+  from a shell or `open -g` gives NO WINDOW (no first open event): not a bug a person meets, but every harness must use open -a.
 - **Parked (design only, no code in the tree):** mesh export: GPU field sampling on a padded grid + surface nets (watertight by
   construction) + a GPU pass pulling each vertex onto the surface and reading its colour; OBJ with vertex colours, STL in mm.
 
@@ -184,6 +189,12 @@ version for any computer.
 - A path whose last diffuse bounce read a photon map must not also count the sun through the same glass (`covered`).
 
 ## DON'T DO THIS AGAIN
+
+- **Walking SwiftUI through the accessibility tree in-process (2026-12-05):** NSWindow.accessibilityChildren() gave no usable
+  SwiftUI controls and got slower each step. Removed. And `sendAction` on a SwiftUI pop-up never reaches its binding: choose
+  the item with `menu.performActionForItem(at:)`.
+- **A render inside a per-step check:** `Renderer.capture` fills the caustics first (24 photon passes) when anything is glassy;
+  in a loop it looks like a hang.
 
 - **Undo that only knows some of the scene:** every field of the document that a person can edit must be in the undo
   snapshot (`Snap` in AppState.swift). The material library was added to the document and forgotten there. A generic

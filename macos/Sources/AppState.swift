@@ -511,7 +511,9 @@ final class AppState: ObservableObject {
         autosaveWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: w)
     }
+    var autosaveOff = false                  // the UI monkey works on a throwaway scene: the user's autosave is never written
     func autosaveNow() {
+        guard !autosaveOff else { return }
         var d = doc
         d.camera = camera.state
         if let data = try? encoded(d) { try? data.write(to: Self.autosaveURL, options: .atomic) }

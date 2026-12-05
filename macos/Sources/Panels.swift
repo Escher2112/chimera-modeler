@@ -54,6 +54,8 @@ struct ContentView: View {
         .onAppear {                                       // for screenshots of the designer and the SpaceMouse panel
             if CommandLine.arguments.contains("--show-architecture") { state.showArchitecture = true }
             if CommandLine.arguments.contains("--show-spacemouse") { state.showSpaceMouse = true }
+            let args = CommandLine.arguments            // the UI monkey (UIMonkey.swift): works N real controls at random
+            if let i = args.firstIndex(of: "--ui-monkey") { UIMonkey.start(state: state, actions: i + 1 < args.count ? Int(args[i + 1]) ?? 300 : 300) }
         }
         .navigationTitle((state.fileURL?.deletingPathExtension().lastPathComponent ?? (state.doc.name.isEmpty ? "untitled" : state.doc.name)) + (state.dirty ? " •" : ""))
     }
