@@ -51,7 +51,8 @@ struct OrbitCamera: Equatable {
     }
 }
 
-private struct Snap: Codable { var parts: [Part]; var settings: Settings; var meshes: [MeshRef]? }
+// the material library is part of every undo step (it was left out until 2026-12-05: material edits could not be undone)
+private struct Snap: Codable { var parts: [Part]; var settings: Settings; var meshes: [MeshRef]?; var materials: [MaterialDef]? }
 
 final class AppState: ObservableObject {
     // Not @Published on purpose: during a drag the scene changes on every mouse event, and redrawing the whole panel each
@@ -126,7 +127,7 @@ final class AppState: ObservableObject {
     func touch() { version &+= 1; lastTouch = CACurrentMediaTime() }
 
     // ------------------------------------------------------------ undo
-    private func snapshot() -> Data { (try? JSONEncoder().encode(Snap(parts: doc.parts, settings: doc.settings, meshes: doc.meshes))) ?? Data() }
+    private func snapshot() -> Data { (try? JSONEncoder().encode(Snap(parts: doc.parts, settings: doc.settings, meshes: doc.meshes, materials: doc.materials))) ?? Data() }
     func commit() {
         let s = snapshot()
         guard s != committed else { return }
@@ -143,13 +144,19 @@ final class AppState: ObservableObject {
         doc.parts = s.parts
         doc.settings = s.settings
         if let m = s.meshes { doc.meshes = m }
+        if let m = s.materials { doc.materials = m }
+        committed = snapshot()               // the scene as it really is now, so only a real edit differs from it
         if let id = selId, !doc.parts.contains(where: { $0.id == id }) { selId = nil }
         dirty = true
         updateUndoFlags()
         scheduleAutosave()
     }
     func undo() {
-        guard !interacting, let prev = undoStack.popLast() else { return }
+        guard !interacting else { return }
+        // an edit not yet committed (a value set without a slider release, a colour inside the picker's pause) is the step
+        // to undo; without this, undo silently dropped it AND went one step further back (found by the scenario harness)
+        if snapshot() != committed { commit() }
+        guard let prev = undoStack.popLast() else { return }
         redoStack.append(committed); committed = prev; restore(prev)
     }
     func redo() {

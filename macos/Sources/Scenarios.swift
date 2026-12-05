@@ -1,0 +1,366 @@
+// Chimera Modeler (macOS): the scenario harness. `"Chimera Modeler" --scenarios OUTDIR` models twenty scenes the way a
+// person would, through the same calls the buttons, menus and sliders make (addPart with the op picked, the inspector's
+// field edits followed by commit, Duplicate, Delete, Separate, the list's up/down, hide, presets, the material library,
+// plants, architecture, mesh import, settings, the camera). After EVERY step it checks:
+//   1. the scene survives save + open unchanged (byte for byte),
+//   2. undo then redo gives back exactly the same scene,
+//   3. a small studio render has no error magenta and is not blank.
+// Each finished scene is saved (OUTDIR/NN-name.json), rendered (studio and path-traced, denoised) and put on a contact
+// sheet (OUTDIR/contact-sheet.png). Note: plants and architecture write their OBJ files to the app's usual folders.
+import AppKit
+import Foundation
+import simd
+
+final class ScenarioRunner {
+    let state = AppState(fresh: true)
+    let renderer: Renderer
+    var steps = 0, failures: [String] = []
+    var scenario = ""
+
+    init?() {
+        guard let r = Headless.makeRenderer(state) else { return nil }
+        renderer = r
+    }
+    func fail(_ s: String) { failures.append("\(scenario): \(s)"); print("     problem: " + s); fflush(stdout) }
+
+    // ---- the three checks, after every step
+    func verify(_ what: String, render: Bool = true) {
+        steps += 1
+        guard let a = try? state.encoded(state.doc) else { fail("\(what): the scene would not encode"); return }
+        if let d = try? JSONDecoder().decode(SceneDoc.self, from: a), let b = try? state.encoded(d) {
+            if a != b { fail("\(what): the scene changed after save + open (\(firstDifference(a, b)))") }
+        } else { fail("\(what): the saved scene would not open") }
+        if state.canUndo {
+            let sel = state.selectedPart?.id      // undo + redo drops the selection (the redone part comes back unselected)
+            state.undo(); state.redo()
+            state.select(sel)
+            if (try? state.encoded(state.doc)) != a { fail("\(what): undo then redo did not give back the same scene") }
+        }
+        if render {
+            if !state.doc.meshes.isEmpty { state.meshes.syncNow(state.doc.meshes) }
+            guard let img = renderer.capture(width: 96, height: 64) else { fail("\(what): no picture"); return }
+            let px = pixels(img)
+            var magenta = 0, black = 0
+            for i in stride(from: 0, to: px.count, by: 4) {
+                if px[i] > 250 && px[i + 1] < 5 && px[i + 2] > 250 { magenta += 1 }
+                if px[i] < 2 && px[i + 1] < 2 && px[i + 2] < 2 { black += 1 }
+            }
+            if magenta > 0 { fail("\(what): \(magenta) error-magenta pixels") }
+            if black > px.count / 4 * 98 / 100 { fail("\(what): the picture is blank") }
+        }
+    }
+    private func firstDifference(_ a: Data, _ b: Data) -> String {
+        let x = [UInt8](a), y = [UInt8](b)
+        let n = min(x.count, y.count)
+        let i = (0..<n).first { x[$0] != y[$0] } ?? n
+        let lo = max(0, i - 40)
+        return "near: " + (String(bytes: x[lo..<min(x.count, i + 40)], encoding: .utf8) ?? "?")
+    }
+    func pixels(_ img: CGImage) -> [UInt8] {
+        let w = img.width, h = img.height
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        buf.withUnsafeMutableBytes { p in
+            let ctx = CGContext(data: p.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            ctx?.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        return buf
+    }
+
+    // ---- what a person does
+    func begin(_ name: String) { scenario = name; state.load(SceneDoc(), url: nil); state.doc.name = name }
+    // pick the op, press a shape button (a new object when nothing is selected), then set its fields as the inspector does
+    @discardableResult func add(_ type: String, _ pos: [Double], _ size: [Double]? = nil, newObject: Bool = false,
+                                _ f: (inout Part) -> Void = { _ in }) -> String {
+        add(type, "add", pos, size, newObject: newObject, f)
+    }
+    @discardableResult func add(_ type: String, _ op: String, _ pos: [Double], _ size: [Double]? = nil, newObject: Bool = false,
+                                _ f: (inout Part) -> Void = { _ in }) -> String {
+        if newObject { state.select(nil) }
+        state.newOp = op
+        state.addPart(type)
+        verify("add \(type) (\(op))", render: false)
+        edit("set up the new \(type)") { p in p.pos = pos; if let size { p.size = size }; f(&p) }
+        return state.selectedPart?.id ?? ""
+    }
+    func edit(_ what: String, _ f: (inout Part) -> Void) {
+        guard let i = state.selectedIndex else { fail("\(what): nothing selected"); return }
+        f(&state.doc.parts[i]); state.commit(); verify(what)
+    }
+    func settings(_ what: String, _ f: (inout Settings) -> Void) { f(&state.doc.settings); state.commit(); verify(what) }
+    func act(_ what: String, render: Bool = true, _ f: () -> Void) { f(); verify(what, render: render) }
+    func starter(_ id: String) -> MaterialDef { starterMaterials().first { $0.id == id }! }
+    func use(_ material: String) {
+        guard let id = state.selectedPart?.id else { fail("use \(material): nothing selected"); return }
+        act("give it \(material)") { state.addToLibrary(starter(material), assignTo: id) }
+    }
+    func editMaterial(_ id: String, _ what: String, _ f: (inout MaterialDef) -> Void) {
+        guard let i = state.doc.materials.firstIndex(where: { $0.id == id }) else { fail("\(what): no material \(id)"); return }
+        f(&state.doc.materials[i]); state.commit(); verify(what)
+    }
+
+    // ---- the end of a scenario: save, render both ways
+    func finish(_ n: Int, to dir: URL) -> CGImage? {
+        state.frameAll()
+        if !state.doc.meshes.isEmpty { state.meshes.syncNow(state.doc.meshes) }
+        let base = dir.appendingPathComponent(String(format: "%02d-%@", n, scenario.replacingOccurrences(of: " ", with: "-")))
+        try? state.encoded(state.doc).write(to: base.appendingPathExtension("json"))
+        if let s = renderer.capture(width: 480, height: 320) { writePNG(s, base.path + "-studio.png") }
+        let p = renderer.renderPath(width: 480, height: 320, samples: 24, budgetMs: 60, duty: 1, denoise: true)
+        if let p { writePNG(p, base.path + "-path.png") } else { fail("the path tracer gave no picture") }
+        return p
+    }
+    func writePNG(_ img: CGImage, _ path: String) {
+        if let d = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) { try? d.write(to: URL(fileURLWithPath: path)) }
+    }
+}
+
+// a small mesh file to import: a tetrahedron and a cube as two parts (o lines), so the import keeps them separate
+private func writeTestOBJ(_ url: URL) {
+    var s = "o tetra\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\no cube\n"
+    let c: [[Double]] = [[2, 0, 0], [3, 0, 0], [3, 1, 0], [2, 1, 0], [2, 0, 1], [3, 0, 1], [3, 1, 1], [2, 1, 1]]
+    for v in c { s += "v \(v[0]) \(v[1]) \(v[2])\n" }
+    for f in [[5, 8, 7, 6], [5, 6, 10, 9], [6, 7, 11, 10], [7, 8, 12, 11], [8, 5, 9, 12], [9, 10, 11, 12]] {
+        s += "f \(f[0]) \(f[1]) \(f[2])\nf \(f[0]) \(f[2]) \(f[3])\n"
+    }
+    try? s.write(to: url, atomically: true, encoding: .utf8)
+}
+
+func runScenarios(outDir: URL) -> Bool {
+    try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+    guard let R = ScenarioRunner() else { print("FAIL no Metal device"); return false }
+    var sheet: [(String, CGImage)] = []
+    let t0 = Date()
+    func scene(_ name: String, _ build: () -> Void) {
+        R.begin(name)
+        let f0 = R.failures.count, s0 = R.steps
+        build()
+        if let img = R.finish(sheet.count + 1, to: outDir) { sheet.append((name, img)) }
+        print(String(format: "%@ %2d. %@: %d steps%@", R.failures.count == f0 ? "ok  " : "FAIL", sheet.count, name, R.steps - s0,
+                     R.failures.count == f0 ? "" : ", \(R.failures.count - f0) problems"))
+        fflush(stdout)
+    }
+
+    scene("snowman") {
+        R.add("sphere", [0, 0.5, 0], [0.5, 0.5, 0.5], newObject: true) { $0.color = "#f4f4f4"; $0.name = "body" }
+        R.add("sphere", [0, 1.15, 0], [0.36, 0.36, 0.36]) { $0.blend = 0.12; $0.style = "smoother" }
+        R.add("sphere", [0, 1.65, 0], [0.24, 0.24, 0.24]) { $0.blend = 0.08 }
+        R.add("cone", [0, 1.65, 0.33], [0.05, 0.16, 0.05]) { $0.rot = [90, 0, 0]; $0.color = "#e07020" }
+        R.add("sphere", "paint", [0.09, 1.74, 0.2], [0.035, 0.035, 0.035]) { $0.color = "#111111"; $0.mirror = [true, false, false] }
+        for y in [0.95, 1.15, 1.35] { R.add("sphere", "paint", [0, y, 0.36], [0.04, 0.04, 0.04]) { $0.color = "#202020"; $0.blend = 0 } }
+        R.act("clay preset") { R.state.select(R.state.doc.parts[0].id); R.state.applyPreset("clay") }
+        R.act("undo the preset") { R.state.undo() }
+        R.act("redo the preset") { R.state.redo() }
+    }
+    scene("cup with a hard-edged handle") {
+        let cup = R.add("cylinder", [0, 0.45, 0], [0.4, 0.45, 0.4], newObject: true) { $0.round = 0.03 }
+        R.add("cylinder", "subtract", [0, 0.55, 0], [0.34, 0.45, 0.34]) { $0.blend = 0.03 }
+        R.add("torus", [0.45, 0.5, 0], [0.18, 0.05, 0.18]) { $0.rot = [90, 0, 0]; $0.blend = 0.06; $0.style = "round"; $0.hardEdge = true; $0.color = "#c03030" }
+        R.state.select(cup); R.use("terracotta")
+        R.act("hard edge off and on") { R.edit("hard edge off") { $0.hardEdge = false }; R.edit("hard edge on") { $0.hardEdge = true } }
+    }
+    scene("every primitive") {
+        for (k, t) in primitiveTypes.enumerated() {
+            R.add(t, [Double(k) * 1.1 - 3.3, 0.5, 0], nil, newObject: true) { p in p.round = typeInfo[t]!.round ? 0.05 : 0; p.rot = [10, Double(k) * 20, 0] }
+        }
+    }
+    scene("every blend style") {
+        for (k, st) in blendStyles.enumerated() {
+            let x = Double(k) * 1.3 - 2.6
+            R.add("box", [x, 0.35, 0], [0.35, 0.35, 0.35], newObject: true) { $0.round = 0.02 }
+            R.add("sphere", [x + 0.3, 0.75, 0], [0.3, 0.3, 0.3]) { $0.blend = 0.2; $0.style = st }
+        }
+    }
+    scene("every op and the order") {
+        R.add("box", [0, 0.5, 0], [0.5, 0.5, 0.5], newObject: true) { $0.round = 0.04 }
+        R.add("sphere", "subtract", [0.4, 0.9, 0.4], [0.35, 0.35, 0.35]) { $0.blend = 0.05 }
+        R.add("sphere", "intersect", [0, 0.5, 0], [0.72, 0.72, 0.72]) { $0.blend = 0.03 }
+        R.add("box", "paint", [0, 0.25, 0], [0.6, 0.06, 0.6]) { $0.color = "#d4a017"; $0.blend = 0 }
+        R.act("move the paint up the list") { R.state.moveSelected(-1) }
+        R.act("and back down") { R.state.moveSelected(1) }
+        R.act("hide the intersect") { R.state.toggleHidden(R.state.doc.parts[2].id) }
+        R.act("show it again") { R.state.toggleHidden(R.state.doc.parts[2].id) }
+    }
+    scene("objects never melt") {
+        let a = R.add("sphere", [-0.3, 0.5, 0], [0.5, 0.5, 0.5], newObject: true) { $0.blend = 0.3 }
+        R.add("sphere", [0.4, 0.5, 0], [0.4, 0.4, 0.4], newObject: true) { $0.blend = 0.3; $0.color = "#3070c0" }
+        R.act("join it to the first object") { R.state.setGroup(R.state.doc.parts.first { $0.id == a }!.group) }
+        R.act("separate it again") { R.state.separateSelected() }
+        R.act("duplicate") { R.state.duplicate() }
+        R.edit("move the copy") { $0.pos = [1.3, 0.4, 0] }
+        R.act("delete it") { R.state.deleteSelected() }
+    }
+    scene("mirrors") {
+        R.add("box", [0, 0.6, 0], [0.3, 0.6, 0.3], newObject: true) { $0.round = 0.05 }
+        R.add("sphere", [0.5, 0.9, 0.3], [0.18, 0.18, 0.18]) { $0.mirror = [true, false, false]; $0.blend = 0.08 }
+        R.add("capsule", [0.3, 0.2, 0.35], [0.08, 0.2, 0.08]) { $0.mirror = [true, false, true]; $0.blend = 0.06 }
+        R.edit("mirror y as well") { $0.mirror = [true, true, true]; $0.pos = [0.3, 1.0, 0.35] }
+    }
+    scene("material library") {
+        let ids = starterMaterials().map { $0.id }
+        for (k, id) in ids.enumerated() {
+            R.add("sphere", [Double(k % 6) * 0.9 - 2.25, 0.35, Double(k / 6) * 0.9 - 0.9], [0.35, 0.35, 0.35], newObject: true)
+            R.use(id)
+        }
+        R.editMaterial("carrara", "recolour a shared material") { $0.color = "#f2e8dc" }
+        // undo must reach the material library (it did not until 2026-12-05; the generic undo/redo check cannot see that)
+        func carrara() -> String { R.state.doc.materials.first { $0.id == "carrara" }?.color ?? "" }
+        R.act("undo the recolour") { R.state.undo() }
+        if carrara() != "#ebe7e0" { R.fail("undo did not revert a material edit (colour is \(carrara()))") }
+        R.act("redo the recolour") { R.state.redo() }
+        if carrara() != "#f2e8dc" { R.fail("redo did not bring the material edit back (colour is \(carrara()))") }
+        R.add("box", [0, 0.25, 2], [0.6, 0.25, 0.3], newObject: true) { $0.color = "#5080a0" }
+        R.act("make its own material shared") { R.state.shareMaterial(of: R.state.selectedPart!.id) }
+    }
+    scene("every layer mask") {
+        R.state.addToLibrary(R.starter("moss"), assignTo: nil)
+        R.state.addToLibrary(R.starter("grime"), assignTo: nil)
+        for (k, mask) in layerMasks.enumerated() {
+            R.add("box", [Double(k) * 0.9 - 2.7, 0.35, 0], [0.35, 0.35, 0.35], newObject: true) { $0.round = 0.06; $0.rot = [0, 30, 0] }
+            R.act("share it") { R.state.shareMaterial(of: R.state.selectedPart!.id) }
+            let id = R.state.selectedPart!.material
+            R.editMaterial(id, "add a \(mask) layer") { m in
+                m.color = "#8a8478"
+                var l = MaterialLayer(mask == "cavity" ? "grime" : "moss", mask, threshold: mask == "height" ? 0.4 : (mask.hasPrefix("facing") ? 0.5 : 0.3),
+                                      softness: k % 2 == 0 ? 0 : 0.15, scale: mask == "noise" ? 0.2 : 0.04)
+                l.invert = mask == "facing down"
+                m.layers = [l]
+            }
+        }
+    }
+    scene("every pattern with bump") {
+        for (k, pat) in materialPatterns.enumerated() {
+            R.add("sphere", [Double(k % 5) * 1.0 - 2.0, 0.4, Double(k / 5) * 1.0 - 0.5], [0.4, 0.4, 0.4], newObject: true)
+            R.act("share it") { R.state.shareMaterial(of: R.state.selectedPart!.id) }
+            R.editMaterial(R.state.selectedPart!.material, "pattern \(pat)") { m in
+                m.pattern = pat; m.color2 = "#303846"; m.patternScale = 0.15; m.bump = pat == "checker" ? 0 : 0.8; m.contrast = 1.2
+            }
+        }
+    }
+    scene("glass water and metal") {
+        R.add("sphere", [-0.8, 0.5, 0], [0.5, 0.5, 0.5], newObject: true) { $0.mat.glass = 1; $0.mat.ior = 1.5; $0.mat.rough = 0.02; $0.color = "#e8f4ff" }
+        R.add("box", [0.6, 0.15, 0.2], [0.7, 0.15, 0.7], newObject: true) { $0.mat.glass = 1; $0.mat.ior = 1.33; $0.mat.waves = 0.8; $0.mat.waveSize = 0.6; $0.color = "#9fd4e8" }
+        R.add("torus", [0.6, 0.7, -0.4], [0.35, 0.08, 0.35], newObject: true) { $0.mat.metal = 1; $0.mat.rough = 0.1; $0.color = "#e1c16e"; $0.rot = [70, 0, 0] }
+        R.add("sphere", [-0.2, 0.25, 0.9], [0.25, 0.25, 0.25], newObject: true) { $0.mat.glow = 4; $0.color = "#ffb060" }
+        R.settings("sky world with clouds") { $0.env = "sky"; $0.clouds = 0.5; $0.lightEl = 30; $0.sunColor = "#ffd8a8" }
+    }
+    scene("garden of plants") {
+        for (k, key) in ["palm", "bush", "fern", "reeds", "cypress"].enumerated() {
+            R.state.camera.target = SIMD3(Double(k) * 1.6 - 3.2, 0, 0)
+            R.state.select(nil)
+            R.act("grow a \(key)") { R.state.addPlant(key, seed: 7 + k, resolution: 256) }
+        }
+    }
+    scene("architecture") {
+        var s = ArchSpec()
+        for (k, order) in ["tuscan", "doric", "ionic", "corinthian"].enumerated() {
+            s.kind = ArchKind.column.rawValue; s.setOrder(order); s.height = 2.5
+            R.state.camera.target = SIMD3(Double(k) * 1.0 - 1.5, 0, 0)
+            R.state.select(nil)
+            R.act("a \(order) column") { R.state.addArchitecture(s, material: ["Marble", "Stone", "Bronze", "Brass"][k], resolution: 512) }
+        }
+        for (k, shape) in ["urn", "amphora", "krater"].enumerated() {
+            s.kind = ArchKind.vase.rawValue; s.setShape(shape)
+            R.state.camera.target = SIMD3(Double(k) * 1.0 - 1.0, 0, 1.4)
+            R.state.select(nil)
+            R.act("a \(shape)") { R.state.addArchitecture(s, material: "Terracotta", resolution: 512) }
+        }
+        s.kind = ArchKind.balustrade.rawValue; s.length = 3.5
+        R.state.camera.target = SIMD3(0, 0, -1.2)
+        R.state.select(nil)
+        R.act("a balustrade") { R.state.addArchitecture(s, material: "Stone", resolution: 512) }
+    }
+    scene("imported mesh carved") {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("chimera-scenario-mesh.obj")
+        writeTestOBJ(url)
+        R.state.select(nil)
+        R.act("import a two-part mesh") { R.state.addMesh(url: url, parts: nil, resolution: 256, zUp: false) }
+        if let mesh = R.state.doc.parts.last(where: { $0.type == "mesh" }) {
+            R.state.select(mesh.id)
+            R.act("scale it") { R.state.setMeshScale(1.5) }
+            R.act("finer grid") { R.state.setMeshResolution(mesh.mesh, 512) }
+            R.add("sphere", "subtract", [mesh.pos[0], mesh.pos[1] + 0.3, mesh.pos[2] + 0.3], [0.35, 0.35, 0.35]) { $0.blend = 0.04 }
+            R.add("sphere", "paint", [mesh.pos[0] - 0.3, mesh.pos[1], mesh.pos[2]], [0.4, 0.4, 0.4]) { $0.color = "#30a050"; $0.blend = 0.05 }
+        } else { R.fail("the mesh part did not appear") }
+    }
+    scene("every setting") {
+        R.add("sphere", [0, 0.5, 0], [0.5, 0.5, 0.5], newObject: true) { $0.color = "#c04040" }
+        for env in worlds { R.settings("world \(env)") { $0.env = env } }
+        R.settings("sun low and orange") { $0.lightAz = -60; $0.lightEl = 12; $0.sunColor = "#ff9a50"; $0.sunSize = 5; $0.sunPower = 1.6 }
+        R.settings("sky, exposure, background") { $0.skyPower = 0.5; $0.exposure = 1.4; $0.bg = 0.6 }
+        R.settings("floor off") { $0.floor = false }
+        R.settings("floor on, coloured, raised") { $0.floor = true; $0.floorColor = "#304050"; $0.floorY = -0.2; $0.grid = false }
+        R.settings("shadows and AO off") { $0.shadows = false; $0.ao = false }
+        R.settings("shadows and AO on") { $0.shadows = true; $0.ao = true }
+        R.settings("bounces, aperture, samples") { $0.bounces = 3; $0.aperture = 0.03; $0.maxSamples = 64 }
+        R.settings("clouds") { $0.env = "sky"; $0.clouds = 0.8; $0.cloudSize = 2; $0.cloudSeed = 3 }
+        R.settings("half resolution") { $0.res = 0.5 }
+    }
+    scene("camera and views") {
+        let id = R.add("box", [1, 0.4, -1], [0.4, 0.4, 0.4], newObject: true)
+        R.add("sphere", [-1, 0.4, 1], [0.4, 0.4, 0.4], newObject: true)
+        for v in ["Front view", "Back view", "Right view", "Top view", "Frame all"] { R.act(v) { R.state.spaceMouseAction(v) } }
+        R.state.select(id)
+        R.act("focus on the box") { R.state.focusSelected() }
+        R.act("frame everything") { R.state.frameAll() }
+        for g in ["Move handles", "Rotate handles", "Size handles", "Deselect"] { R.act(g, render: false) { R.state.spaceMouseAction(g) } }
+    }
+    scene("change the shape type") {
+        R.add("sphere", [0, 0.5, 0], [0.4, 0.4, 0.4], newObject: true) { $0.color = "#7050c0"; $0.round = 0.05 }
+        for t in primitiveTypes { R.act("turn it into a \(t)") { R.state.setType(t) } }
+    }
+    scene("undo storm") {
+        for k in 0..<24 {
+            R.add(primitiveTypes[k % 7], partOps[k % 3], [Double(k % 6) * 0.6 - 1.5, 0.3 + Double(k / 6) * 0.5, 0], [0.25, 0.25, 0.25], newObject: k % 4 == 0) {
+                $0.blend = Double(k % 5) * 0.05; $0.style = blendStyles[k % 5]
+            }
+        }
+        let full = try? R.state.encoded(R.state.doc)
+        var n = 0
+        while R.state.canUndo && n < 60 { R.state.undo(); n += 1 }
+        R.verify("after \(n) undos")
+        while R.state.canRedo { R.state.redo() }
+        R.verify("after redoing them all")
+        if (try? R.state.encoded(R.state.doc)) != full { R.fail("undoing \(n) steps and redoing them all did not give back the same scene") }
+    }
+    scene("pool") {
+        R.act("open the pool") { R.state.loadBuiltIn(poolScene()) }
+        R.act("open the demo") { R.state.loadBuiltIn(demoScene()) }
+        R.act("pool again") { R.state.loadBuiltIn(poolScene()) }
+    }
+    scene("a big random scene") {
+        var g = SystemRandomNumberGenerator()
+        let lib = starterMaterials()
+        for k in 0..<150 {
+            let t = primitiveTypes[Int.random(in: 0..<7, using: &g)]
+            R.add(t, ["add", "add", "add", "subtract", "paint"][Int.random(in: 0..<5, using: &g)],
+                  [Double.random(in: -3...3, using: &g), Double.random(in: 0.2...2, using: &g), Double.random(in: -3...3, using: &g)],
+                  [0.1 + Double.random(in: 0...0.3, using: &g), 0.1 + Double.random(in: 0...0.3, using: &g), 0.1 + Double.random(in: 0...0.3, using: &g)],
+                  newObject: k % 5 == 0) { p in
+                p.blend = Double.random(in: 0...0.2, using: &g); p.style = blendStyles[Int.random(in: 0..<5, using: &g)]
+                p.rot = [Double.random(in: 0...90, using: &g), Double.random(in: 0...90, using: &g), 0]
+                p.hardEdge = Bool.random(using: &g)
+            }
+            if k % 10 == 0 { R.use(lib[Int.random(in: 0..<lib.count, using: &g)].id) }
+        }
+    }
+
+    // the contact sheet: four across
+    let cols = 4, tw = 480, th = 320, rows = (sheet.count + cols - 1) / cols
+    if let ctx = CGContext(data: nil, width: cols * tw, height: rows * (th + 28), bitsPerComponent: 8, bytesPerRow: 0,
+                           space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+        ctx.setFillColor(CGColor(gray: 0.12, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: cols * tw, height: rows * (th + 28)))
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        for (k, (name, img)) in sheet.enumerated() {
+            let x = (k % cols) * tw, y = (rows - 1 - k / cols) * (th + 28)
+            ctx.draw(img, in: CGRect(x: x, y: y + 28, width: tw, height: th))
+            NSString(string: "\(k + 1). \(name)").draw(at: NSPoint(x: x + 8, y: y + 6),
+                withAttributes: [.font: NSFont.systemFont(ofSize: 15, weight: .medium), .foregroundColor: NSColor.white])
+        }
+        NSGraphicsContext.current = nil
+        if let img = ctx.makeImage() { R.writePNG(img, outDir.appendingPathComponent("contact-sheet.png").path) }
+    }
+    print(String(format: "%d scenarios, %d steps, %d problems, %.0f s", sheet.count, R.steps, R.failures.count, Date().timeIntervalSince(t0)))
+    for f in R.failures.prefix(60) { print("  - " + f) }
+    return R.failures.isEmpty
+}

@@ -59,6 +59,21 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-05 00:50: TWO TEST HARNESSES (asked for at midnight: "push every button, move every knob... a virtual run").**
+- **Scenario harness:** `"Chimera Modeler" --scenarios OUTDIR` (macos/Sources/Scenarios.swift). Twenty scenes modelled through the
+  same calls the buttons, menus and sliders make; after EVERY step: save+open byte-identical, undo+redo identical, a small
+  render with no error magenta and not blank. Writes NN-name.json, -studio.png, -path.png and contact-sheet.png. Last run:
+  20 scenes, 651 steps, 0 problems, ~30-90 s. Scenes copied to ~/Documents/Chimera Modeler/test-scenes/.
+- **SpaceMouse harness:** in the self-test (macos/Sources/SpaceMouseTests.swift): a virtual SpacePilot driven through the real
+  code on a stepped clock, 20 checks over four raw conventions. Self-test now 82/82.
+- **Bugs they found and fixed:** (1) the material library was not in the undo snapshot: material edits could not be undone;
+  (2) undo with an edit not yet committed dropped it AND went one step further back; it now commits it first; (3) after a
+  restore the "last committed" bytes were not re-read, so any difference read as a phantom edit; (4) the SpaceMouse held the
+  last value forever when a relative-axis device goes silent on release (stale guard, 0.25 s).
+- **Known, small, not fixed:** undo of an add then redo brings the part back unselected.
+- **Parked (design only, no code in the tree):** mesh export: GPU field sampling on a padded grid + surface nets (watertight by
+  construction) + a GPU pass pulling each vertex onto the surface and reading its colour; OBJ with vertex colours, STL in mm.
+
 **2026-12-05 00:05: materials (stage 1 + patterns + layers) and the SpaceMouse rework.**
 - **Material library** (macos/Sources/MaterialsUI.swift, Model.swift `MaterialDef`/`MaterialLayer`/`packScene`, Shaders.metal
   `matAt`/`patternT`/`surfaceDetail`): a scene has `materials`; a part points at one with `material` (or keeps its own).
@@ -169,6 +184,10 @@ version for any computer.
 - A path whose last diffuse bounce read a photon map must not also count the sun through the same glass (`covered`).
 
 ## DON'T DO THIS AGAIN
+
+- **Undo that only knows some of the scene:** every field of the document that a person can edit must be in the undo
+  snapshot (`Snap` in AppState.swift). The material library was added to the document and forgotten there. A generic
+  "undo then redo gives the same scene" check cannot see this (the field is ignored on both sides): test undo per feature.
 
 - **SpaceMouse grab, 2026-12-04:** closing and reopening the HID manager with seize on every activation, and on refusal
   reopening WITHOUT closing first, lost the device entirely (the app saw nothing). Close before every open, and re-scan

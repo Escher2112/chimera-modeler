@@ -15,7 +15,7 @@ enum Headless {
     static func run(_ args: [String]) -> Bool {
         // A windowless app is a candidate for App Nap, which stretches short sleeps a lot: the gentle renders (which pause
         // between GPU jobs) and the bakes crawled because of it. Say this is work the user asked for.
-        let headless = ["--selftest", "--capture", "--bake", "--plant", "--arch"].contains { args.contains($0) }
+        let headless = ["--selftest", "--capture", "--bake", "--plant", "--arch", "--scenarios"].contains { args.contains($0) }
         let activity = headless ? ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Chimera Modeler headless run") : nil
         defer { if let a = activity { ProcessInfo.processInfo.endActivity(a) } }
         if let i = args.firstIndex(of: "--selftest") {
@@ -63,6 +63,12 @@ enum Headless {
                 print(String(format: "grid %d x %d x %d cells, cell %.4g (file units), cache %@", v.grid.cells.x, v.grid.cells.y, v.grid.cells.z,
                              v.grid.cell, MeshVolume.cacheFolder().appendingPathComponent(v.key + ".sdf").path))
             }
+            return true
+        }
+        if let i = args.firstIndex(of: "--scenarios") {   // twenty scenes modelled step by step, checked after every step
+            let out = i + 1 < args.count ? args[i + 1] : "scenarios"
+            let ok = runScenarios(outDir: URL(fileURLWithPath: out))
+            print(ok ? "PASS" : "FAIL")
             return true
         }
         if let i = args.firstIndex(of: "--capture") {
