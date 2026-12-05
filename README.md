@@ -84,6 +84,11 @@ panels, the path tracer and caustics (press P), and two things only it can do so
   corinthian --out c.obj` headless.
 
   ![The four orders, three vases and a balustrade](docs/architecture.png)
+- **3Dconnexion SpaceMouse** (SpacePilot Pro, SpaceMouse Pro / Wireless / Enterprise / Compact, SpaceNavigator,
+  SpaceExplorer…): through 3Dconnexion's driver when it is installed, or straight over USB HID without it. The cap flies
+  the camera (push to pan, push and pull to zoom, tilt and twist to orbit) or moves and turns the selected part in all
+  six axes at once. SpaceMouse… shows the live axes with a flip switch for each, speed, dominant axis, and assigns the
+  buttons (frame all, views, render, handles, undo).
 - **Caustics on any surface.** Photons that pass through glass or water, or bounce off a mirror, land in a 3D hash grid
   as well as on the floor, so a pool throws rippled light up a wall and onto columns.
 - **A denoiser.** An edge-avoiding filter (Dammertz 2010, with SVGF's noise-guided brightness test) cleans the

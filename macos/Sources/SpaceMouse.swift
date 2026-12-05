@@ -1,0 +1,188 @@
+// Chimera Modeler (macOS): 3Dconnexion 6-degree-of-freedom controllers (SpaceMouse, SpacePilot Pro, SpaceNavigator,
+// SpaceExplorer, SpaceMouse Pro / Wireless / Enterprise / Compact).
+//
+// Two ways in, used in this order:
+//  1. 3Dconnexion's own driver (3DxWare), when its framework is installed: it owns the device and forwards its state.
+//     Loaded at run time (dlopen), so the app still runs without it. API and the ConnexionDeviceState layout (packed to 2
+//     bytes: axis[6] at byte 30, buttons at byte 44) from ConnexionClient.h / ConnexionClientAPI.h.
+//  2. Plain USB HID through IOKit, no driver needed: the device reports six absolute axes (generic desktop X, Y, Z, Rx, Ry,
+//     Rz) and its buttons (button page). Like spacenavd (FreeSpacenav, src/dev.c), every known 3Dconnexion 6dof model gets
+//     its y and z swapped and y, z inverted so all models agree.
+// The result: six values, about -1..1, in the app's convention: x right, y up, z toward you; rotations about those axes.
+// Everything can be flipped per axis in the SpaceMouse panel, which also shows the live values, so a device that reads
+// differently is fixed in seconds.
+import AppKit
+import Foundation
+import IOKit.hid
+
+final class SpaceMouse: ObservableObject {
+    static let shared = SpaceMouse()
+
+    @Published private(set) var connected = false
+    @Published private(set) var deviceName = ""
+    @Published private(set) var via = ""                       // "3Dconnexion driver" or "USB HID"
+    @Published private(set) var axes = [Double](repeating: 0, count: 6)   // x, y, z, rx, ry, rz after mapping, ~ -1..1
+    @Published private(set) var buttons: UInt32 = 0
+    @Published private(set) var lastButton = 0                 // the last one pressed (1-based), to help assign them
+
+    // settings, kept between launches
+    @Published var speed: Double = UserDefaults.standard.object(forKey: "sm.speed") as? Double ?? 1.0 { didSet { save() } }
+    @Published var invert: [Bool] = (UserDefaults.standard.array(forKey: "sm.invert") as? [Bool]) ?? [false, false, false, false, false, false] { didSet { save() } }
+    @Published var movesPart = UserDefaults.standard.bool(forKey: "sm.movesPart") { didSet { save() } }   // false: the camera
+    @Published var dominant = UserDefaults.standard.bool(forKey: "sm.dominant") { didSet { save() } }      // only the strongest axis
+    @Published var buttonMap: [Int: String] = (UserDefaults.standard.dictionary(forKey: "sm.buttons") as? [String: String] ?? [:])
+        .reduce(into: [:]) { if let k = Int($1.key) { $0[k] = $1.value } } { didSet { save() } }
+    static let actions = ["", "Frame all", "Focus on selected", "Front view", "Top view", "Right view", "Back view", "Toggle camera / part",
+                          "Toggle path-traced", "Move handles", "Rotate handles", "Size handles", "Undo", "Redo", "Deselect"]
+
+    var onButton: ((String) -> Void)?
+    private var raw = [Double](repeating: 0, count: 6)
+    private var hid: IOHIDManager?
+    private var driverClient: UInt16 = 0
+    private var swapInvertYZ = false
+
+    private func save() {
+        let d = UserDefaults.standard
+        d.set(speed, forKey: "sm.speed"); d.set(invert, forKey: "sm.invert"); d.set(movesPart, forKey: "sm.movesPart")
+        d.set(dominant, forKey: "sm.dominant")
+        d.set(Dictionary(uniqueKeysWithValues: buttonMap.map { (String($0.key), $0.value) }), forKey: "sm.buttons")
+    }
+
+    func start() {
+        if startDriver() { return }
+        startHID()
+    }
+
+    // ---------------------------------------------------------------- 1. 3Dconnexion's driver
+    private typealias MessageProc = @convention(c) (UInt32, UInt32, UnsafeMutableRawPointer?) -> Void
+    private typealias DeviceProc = @convention(c) (UInt32) -> Void
+    private typealias SetHandlers = @convention(c) (MessageProc?, DeviceProc?, DeviceProc?, Bool) -> Int16
+    private typealias Register = @convention(c) (UInt32, UnsafeMutablePointer<UInt8>?, UInt16, UInt32) -> UInt16
+    private typealias SetButtonMask = @convention(c) (UInt16, UInt32) -> Void
+
+    private func startDriver() -> Bool {
+        let path = "/Library/Frameworks/3DconnexionClient.framework/3DconnexionClient"
+        guard FileManager.default.fileExists(atPath: path), let lib = dlopen(path, RTLD_NOW),
+              let pSet = dlsym(lib, "SetConnexionHandlers"), let pReg = dlsym(lib, "RegisterConnexionClient") else { return false }
+        let setHandlers = unsafeBitCast(pSet, to: SetHandlers.self)
+        let register = unsafeBitCast(pReg, to: Register.self)
+        let message: MessageProc = { _, type, arg in
+            guard type == 0x3364_5352, let arg else { return }        // kConnexionMsgDeviceState '3dSR'
+            let command = arg.loadUnaligned(fromByteOffset: 4, as: UInt16.self)
+            if command == 3 {                                          // kConnexionCmdHandleAxis
+                let a = (0..<6).map { Double(arg.loadUnaligned(fromByteOffset: 30 + 2 * $0, as: Int16.self)) }
+                DispatchQueue.main.async { SpaceMouse.shared.setRaw(a, normalise: false) }
+            } else if command == 2 {                                   // kConnexionCmdHandleButtons
+                let b = arg.loadUnaligned(fromByteOffset: 44, as: UInt32.self)
+                DispatchQueue.main.async { SpaceMouse.shared.setButtons(b) }
+            }
+        }
+        let added: DeviceProc = { _ in DispatchQueue.main.async { SpaceMouse.shared.markConnected("3Dconnexion device", via: "3Dconnexion driver") } }
+        let removed: DeviceProc = { _ in DispatchQueue.main.async { SpaceMouse.shared.connected = false } }
+        guard setHandlers(message, added, removed, false) == 0 else { return false }
+        var name: [UInt8] = Array("\u{0F}Chimera Modeler".utf8)          // a Pascal string: length, then the bytes
+        driverClient = name.withUnsafeMutableBufferPointer { register(0x4348_494D, $0.baseAddress, 1, 0x3FFF) }   // 'CHIM', take over, all
+        if let pMask = dlsym(lib, "SetConnexionClientButtonMask") {
+            unsafeBitCast(pMask, to: SetButtonMask.self)(driverClient, 0xFFFF_FFFF)               // all 32 buttons (SpacePilot Pro)
+        }
+        via = "3Dconnexion driver"
+        return driverClient != 0
+    }
+
+    // ---------------------------------------------------------------- 2. USB HID
+    // Known 3Dconnexion 6dof models (from spacenavd's device table); all get spacenavd's y/z swap and inversion
+    static let models: [UInt32: String] = [
+        0x046D_C603: "SpaceMouse Plus XT", 0x046D_C605: "CadMan", 0x046D_C606: "SpaceMouse Classic", 0x046D_C621: "SpaceBall 5000",
+        0x046D_C623: "SpaceTraveler", 0x046D_C625: "SpacePilot", 0x046D_C626: "SpaceNavigator", 0x046D_C627: "SpaceExplorer",
+        0x046D_C628: "SpaceNavigator for Notebooks", 0x046D_C629: "SpacePilot Pro", 0x046D_C62B: "SpaceMouse Pro",
+        0x256F_C62E: "SpaceMouse Wireless", 0x256F_C62F: "SpaceMouse Wireless", 0x256F_C631: "SpaceMouse Pro Wireless",
+        0x256F_C632: "SpaceMouse Pro Wireless", 0x256F_C633: "SpaceMouse Enterprise", 0x256F_C635: "SpaceMouse Compact",
+        0x256F_C636: "SpaceMouse Module", 0x256F_C638: "SpaceMouse Pro Wireless", 0x256F_C63A: "SpaceMouse Wireless"]
+
+    private func startHID() {
+        let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        let match: [[String: Any]] = [[kIOHIDDeviceUsagePageKey: kHIDPage_GenericDesktop, kIOHIDDeviceUsageKey: kHIDUsage_GD_MultiAxisController],
+                                      [kIOHIDVendorIDKey: 0x046D], [kIOHIDVendorIDKey: 0x256F]]
+        IOHIDManagerSetDeviceMatchingMultiple(m, match as CFArray)
+        let ctx = Unmanaged.passUnretained(self).toOpaque()
+        IOHIDManagerRegisterDeviceMatchingCallback(m, { ctx, _, _, dev in
+            guard let ctx else { return }
+            Unmanaged<SpaceMouse>.fromOpaque(ctx).takeUnretainedValue().deviceArrived(dev)
+        }, ctx)
+        IOHIDManagerRegisterDeviceRemovalCallback(m, { ctx, _, _, _ in
+            guard let ctx else { return }
+            let s = Unmanaged<SpaceMouse>.fromOpaque(ctx).takeUnretainedValue()
+            s.connected = false; s.raw = [Double](repeating: 0, count: 6); s.publish()
+        }, ctx)
+        IOHIDManagerRegisterInputValueCallback(m, { ctx, _, _, value in
+            guard let ctx else { return }
+            Unmanaged<SpaceMouse>.fromOpaque(ctx).takeUnretainedValue().hidValue(value)
+        }, ctx)
+        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+        IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
+        hid = m
+        via = "USB HID"
+    }
+    private func deviceArrived(_ dev: IOHIDDevice) {
+        let vid = (IOHIDDeviceGetProperty(dev, kIOHIDVendorIDKey as CFString) as? NSNumber)?.uint32Value ?? 0
+        let pid = (IOHIDDeviceGetProperty(dev, kIOHIDProductIDKey as CFString) as? NSNumber)?.uint32Value ?? 0
+        let product = IOHIDDeviceGetProperty(dev, kIOHIDProductKey as CFString) as? String ?? ""
+        let known = Self.models[vid << 16 | pid]
+        // a 3Dconnexion keyboard or mouse on the same vendor ids isn't a 6dof device: only known models, or anything that
+        // says it is a multi-axis controller
+        let page = (IOHIDDeviceGetProperty(dev, kIOHIDPrimaryUsagePageKey as CFString) as? NSNumber)?.intValue ?? 0
+        let usage = (IOHIDDeviceGetProperty(dev, kIOHIDPrimaryUsageKey as CFString) as? NSNumber)?.intValue ?? 0
+        guard known != nil || (page == kHIDPage_GenericDesktop && usage == kHIDUsage_GD_MultiAxisController) else { return }
+        swapInvertYZ = known != nil
+        markConnected(known ?? (product.isEmpty ? "6dof controller" : product), via: "USB HID")
+    }
+    private func hidValue(_ value: IOHIDValue) {
+        let el = IOHIDValueGetElement(value)
+        let page = IOHIDElementGetUsagePage(el), usage = IOHIDElementGetUsage(el)
+        let v = IOHIDValueGetIntegerValue(value)
+        if page == UInt32(kHIDPage_GenericDesktop), usage >= 0x30, usage <= 0x35 {
+            var a = raw
+            a[Int(usage - 0x30)] = Double(v)
+            setRaw(a, normalise: swapInvertYZ)
+        } else if page == UInt32(kHIDPage_Button), usage >= 1, usage <= 32 {
+            var b = buttons
+            if v != 0 { b |= 1 << (usage - 1) } else { b &= ~(1 << (usage - 1)) }
+            setButtons(b)
+        }
+    }
+
+    // ---------------------------------------------------------------- the shared part
+    private func markConnected(_ name: String, via: String) { connected = true; deviceName = name; self.via = via }
+    // raw device values (about +-350 on current models, +-512 on some older ones)
+    private func setRaw(_ a: [Double], normalise: Bool) {
+        raw = a
+        connected = true
+        publish(normalise: normalise)
+    }
+    private func publish(normalise: Bool = false) {
+        var a = raw
+        if normalise {                                             // spacenavd's DF_SWAPYZ | DF_INVYZ
+            a = [a[0], -a[2], -a[1], a[3], -a[5], -a[4]]
+        }
+        // to the app's frame: x right, y up, z toward you (the normalised device has y up after the swap, z forward = away)
+        a = [a[0], a[1], -a[2], a[3], a[4], -a[5]]
+        for i in 0..<6 {
+            var x = a[i] / 350
+            if abs(x) < 0.04 { x = 0 }                              // a dead zone, so a resting cap doesn't drift
+            a[i] = max(-1.5, min(1.5, invert[i] ? -x : x))
+        }
+        if dominant, let k = a.indices.max(by: { abs(a[$0]) < abs(a[$1]) }) {
+            a = a.indices.map { $0 == k ? a[$0] : 0 }
+        }
+        axes = a
+    }
+    private func setButtons(_ b: UInt32) {
+        let pressed = b & ~buttons
+        buttons = b
+        for i in 0..<32 where pressed & (1 << i) != 0 {
+            lastButton = i + 1
+            if let action = buttonMap[i + 1], !action.isEmpty { onButton?(action) }
+        }
+    }
+    var active: Bool { axes.contains { $0 != 0 } }
+}

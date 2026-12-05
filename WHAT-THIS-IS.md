@@ -114,6 +114,12 @@ version for any computer.
   Corinthian: a bell, rows of acanthus made with the plant leaf shape, corner volutes), vases (urn / amphora / krater, each
   with its own proportions), balustrades. Same design = same file name = same bake. `--show-architecture` opens it at
   launch (for screenshots).
+- 2026-12-04 23:30-23:40: **SpaceMouse** (SpaceMouse.swift). Driver path: dlopen 3DconnexionClient.framework,
+  SetConnexionHandlers + RegisterConnexionClient('CHIM', take over, mask 0x3FFF) + SetConnexionClientButtonMask(all 32);
+  ConnexionDeviceState is #pragma pack(2): command at byte 4, axis[6] at 30, buttons at 44 (header: ConnexionClient.h).
+  HID path: IOHIDManager on multi-axis controllers and vendors 0x046D / 0x256F; generic desktop X..Rz and the button page;
+  known models get spacenavd's swap-y/z + invert-y/z. NOT YET TRIED ON A REAL DEVICE (none was plugged in): the panel's
+  live bars and per-axis flips are there to set the signs in seconds. Camera: object mode. Part mode: one undo step per motion.
 - Known risk, not yet seen: inside the grid, bricks far from the surface use the coarse corner values, which can overstate
   the distance by up to about 7 cells; a part thinner than that, seen edge-on, could be stepped over. Fix if it shows:
   keep more bricks, or step by the coarse value minus its error bound.

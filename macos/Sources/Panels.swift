@@ -50,7 +50,11 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $state.showArchitecture) { ArchitectureView(state: state) }
-        .onAppear { if CommandLine.arguments.contains("--show-architecture") { state.showArchitecture = true } }   // for screenshots of the designer
+        .sheet(isPresented: $state.showSpaceMouse) { SpaceMouseView(state: state, sm: SpaceMouse.shared) }
+        .onAppear {                                       // for screenshots of the designer and the SpaceMouse panel
+            if CommandLine.arguments.contains("--show-architecture") { state.showArchitecture = true }
+            if CommandLine.arguments.contains("--show-spacemouse") { state.showSpaceMouse = true }
+        }
         .navigationTitle((state.fileURL?.deletingPathExtension().lastPathComponent ?? (state.doc.name.isEmpty ? "untitled" : state.doc.name)) + (state.dirty ? " •" : ""))
     }
 }
@@ -380,6 +384,7 @@ struct StatusLine: View {
     private var statusText: String {
         let n = state.doc.parts.count, hidden = state.doc.parts.filter(\.hidden).count
         var s = "\(n) part\(n == 1 ? "" : "s")" + (hidden > 0 ? " (\(hidden) hidden)" : "")
+        if SpaceMouse.shared.connected { s += " · " + SpaceMouse.shared.deviceName + (SpaceMouse.shared.movesPart ? " (moves the part)" : "") }
         if let r = state.renderer {
             if state.renderMode == .path {
                 s += " · path traced \(r.ptPasses) / \(Int(state.doc.settings.maxSamples)) samples" + (r.ptPasses >= r.ptTarget ? " (done)" : "")
@@ -415,5 +420,72 @@ struct MeshInfoView: View {
         } else {
             Text("This mesh part has lost its mesh file.").font(.caption).foregroundStyle(.red)
         }
+    }
+}
+
+// The SpaceMouse panel: what's connected, the six axes live, the buttons, and the settings (flip any axis, speed, camera or
+// part, dominant axis only, what each button does)
+struct SpaceMouseView: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var sm: SpaceMouse
+    @Environment(\.dismiss) private var dismiss
+    private let names = ["Left / right", "Up / down", "Toward / away", "Tilt (about x)", "Twist (about y)", "Roll (about z)"]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("SpaceMouse").font(.title2.bold())
+            HStack {
+                Circle().fill(sm.connected ? Color.green : Color.secondary).frame(width: 9, height: 9)
+                Text(sm.connected ? "\(sm.deviceName) · \(sm.via)" : "No 3Dconnexion device found (plug it in; it is picked up straight away)")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Text("Push and twist the cap: each bar should move the way the label says. Flip any that go the wrong way.")
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(0..<6, id: \.self) { i in
+                HStack {
+                    Text(names[i]).frame(width: 110, alignment: .leading).font(.callout)
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.secondary.opacity(0.18))
+                            let v = max(-1, min(1, sm.axes[i]))
+                            Capsule().fill(Color.accentColor)
+                                .frame(width: abs(v) * g.size.width / 2)
+                                .offset(x: v < 0 ? g.size.width / 2 * (1 + v) : g.size.width / 2)
+                            Rectangle().fill(Color.secondary).frame(width: 1).offset(x: g.size.width / 2)
+                        }
+                    }.frame(height: 10)
+                    Toggle("Flip", isOn: Binding(get: { sm.invert[i] }, set: { v in sm.invert[i] = v })).toggleStyle(.checkbox)
+                }
+            }
+            HStack {
+                Text("Speed").frame(width: 110, alignment: .leading)
+                Slider(value: $sm.speed, in: 0.1...4)
+                Text(String(format: "%.1f", sm.speed)).monospacedDigit().frame(width: 30)
+            }
+            Picker("The cap moves", selection: $sm.movesPart) { Text("the camera").tag(false); Text("the selected part").tag(true) }
+                .pickerStyle(.segmented)
+            Toggle("Dominant axis only (one motion at a time)", isOn: $sm.dominant)
+            Divider()
+            HStack {
+                Text("Buttons").font(.headline)
+                Spacer()
+                Text(sm.lastButton > 0 ? "last pressed: button \(sm.lastButton)" : "press a button to see its number").font(.caption).foregroundStyle(.secondary)
+            }
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(1...max(12, sm.lastButton), id: \.self) { b in
+                        HStack {
+                            Text("Button \(b)").frame(width: 80, alignment: .leading)
+                                .foregroundStyle(sm.buttons & (1 << UInt32(b - 1)) != 0 ? Color.accentColor : Color.primary)
+                            Picker("", selection: Binding(get: { sm.buttonMap[b] ?? "" }, set: { sm.buttonMap[b] = $0 })) {
+                                ForEach(SpaceMouse.actions, id: \.self) { Text($0.isEmpty ? "(nothing)" : $0).tag($0) }
+                            }.labelsHidden()
+                        }
+                    }
+                }
+            }.frame(height: 200)
+            HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
+        }
+        .padding(16)
+        .frame(width: 460)
     }
 }

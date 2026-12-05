@@ -70,6 +70,10 @@ final class AppState: ObservableObject {
     @Published var flatOut = false { didSet { touch() } }   // path tracing may use most of the GPU
     @Published var denoise = true { didSet { touch() } }    // show the path-traced view cleaned up (Renderer encodeDenoise)
     @Published var showArchitecture = false                // the architecture designer (ArchitectureView)
+    @Published var showSpaceMouse = false                  // the SpaceMouse panel (SpaceMouseView)
+    private var smTimer: Timer?
+    private var smLast: CFTimeInterval = 0
+    private var smWasActive = false
     @Published var selId: String? { didSet { touch() } }
     @Published var gizmoMode: GizmoMode = .move { didSet { touch() } }
     @Published var localAxes = false { didSet { touch() } }
@@ -111,6 +115,7 @@ final class AppState: ObservableObject {
     init(fresh: Bool = false) {
         meshes.onChange = { [weak self] in self?.touch(); self?.publishPanels() }
         if fresh { autoBake = false; load(demoScene(), url: nil); return }   // the headless checks never touch the autosave
+        startSpaceMouse()
         if let d = try? Data(contentsOf: Self.autosaveURL), let s = try? JSONDecoder().decode(SceneDoc.self, from: d) {
             load(s, url: nil, dirtyAfter: true)
         } else {
@@ -297,6 +302,73 @@ final class AppState: ObservableObject {
         selId = p.id
         commit()
     }
+    // ------------------------------------------------------------ SpaceMouse (SpaceMouse.swift)
+    // 60 times a second: the cap's six axes move the camera (CAD "object mode": push right and the scene goes right, twist
+    // and tilt to orbit, push and pull to zoom), or, with "moves the part" on, the selected part along and around the
+    // camera's axes. A part's motion becomes one undo step when the cap comes back to rest.
+    private func startSpaceMouse() {
+        let sm = SpaceMouse.shared
+        sm.onButton = { [weak self] in self?.spaceMouseAction($0) }
+        if sm.buttonMap.isEmpty { sm.buttonMap = [1: "Frame all", 2: "Toggle camera / part"] }
+        sm.start()
+        smLast = CACurrentMediaTime()
+        smTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.spaceMouseTick() }
+    }
+    private func spaceMouseTick() {
+        let now = CACurrentMediaTime()
+        let dt = min(now - smLast, 0.05)
+        smLast = now
+        let sm = SpaceMouse.shared
+        let a = sm.axes
+        guard sm.active else {
+            if smWasActive { smWasActive = false; interacting = false; if sm.movesPart && selectedIndex != nil { commit() } }
+            return
+        }
+        if !smWasActive { smWasActive = true; interacting = true }
+        let k = sm.speed * dt
+        let b = camera.basis
+        if sm.movesPart, let i = selectedIndex {
+            let move = (b.right * a[0] + b.up * a[1] + b.back * a[2]) * (k * max(camera.distance, 0.3) * 0.5)
+            for j in 0..<3 { doc.parts[i].pos[j] = r4(doc.parts[i].pos[j] + move[j]) }
+            let rotv = (b.right * a[3] + b.up * a[4] + b.back * a[5]) * (k * 1.6)
+            let ang = simd_length(rotv)
+            if ang > 1e-6 {
+                let q = simd_quatd(angle: ang, axis: rotv / ang)
+                let R0 = rotationXYZ(doc.parts[i].rot)
+                let M0 = simd_double3x3(rows: R0.map { SIMD3($0[0], $0[1], $0[2]) })
+                let M1 = simd_double3x3(q) * M0
+                let rows = (0..<3).map { r in [M1[0][r], M1[1][r], M1[2][r]] }
+                doc.parts[i].rot = eulerXYZ(rows)
+            }
+        } else {
+            var c = camera
+            c.target -= (b.right * a[0] + b.up * a[1]) * (k * c.distance * 0.9)
+            c.distance = max(0.05, c.distance * exp(-a[2] * k * 1.4))
+            c.yaw -= a[4] * k * 1.8
+            c.pitch = max(-1.55, min(1.55, c.pitch + a[3] * k * 1.4))
+            camera = c
+        }
+    }
+    func spaceMouseAction(_ action: String) {
+        switch action {
+        case "Frame all": frameAll()
+        case "Focus on selected": focusSelected()
+        case "Front view": camera.yaw = 0; camera.pitch = 0.08
+        case "Back view": camera.yaw = .pi; camera.pitch = 0.08
+        case "Right view": camera.yaw = .pi / 2; camera.pitch = 0.08
+        case "Top view": camera.pitch = 1.55
+        case "Toggle camera / part": SpaceMouse.shared.movesPart.toggle()
+        case "Toggle path-traced": renderMode = renderMode == .path ? .studio : .path
+        case "Move handles": gizmoMode = .move
+        case "Rotate handles": gizmoMode = .rotate
+        case "Size handles": gizmoMode = .size
+        case "Undo": undo()
+        case "Redo": redo()
+        case "Deselect": select(nil)
+        default: break
+        }
+    }
+
     // ------------------------------------------------------------ plants (Plant.swift)
     static var plantsFolder: URL { folder.appendingPathComponent("plants") }
     func addPlantDialog() {
