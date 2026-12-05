@@ -106,6 +106,9 @@ plant and architecture designers.
 11. **Assets and portability.** A browser for meshes, plants, architecture and materials; scenes that keep working when
     moved to another Mac (relative paths, relinking missing meshes).
 12. **Web parity**, or a decision that the web version stays the light one.
+13. **The SpaceMouse shared with Mina Home** (asked for 2026-12-05, parked for later): both apps want his SpacePilot and Mina
+    Home's cap-helper holds it exclusively. The cap should follow whichever app is in front, with no key press. Touches Mina
+    Home (another project): ask first.
 
 ## Sources
 - OpenPBR 1.1.2 (layer and mix, coat, fuzz): https://academysoftwarefoundation.github.io/OpenPBR/ and
