@@ -166,9 +166,25 @@ final class AppState: ObservableObject {
         return "\(base) \(i)"
     }
 
+    // Objects: parts blend only with parts of the same object; different objects touch with a clean edge.
+    var objectNames: [String] {
+        var seen: [String] = []
+        for p in doc.parts where !seen.contains(p.group) { seen.append(p.group) }
+        return seen
+    }
+    func newObjectName() -> String {
+        let names = Set(doc.parts.map(\.group))
+        var i = 1
+        while names.contains("Object \(i)") { i += 1 }
+        return "Object \(i)"
+    }
+    func setGroup(_ g: String) { guard let i = selectedIndex else { return }; doc.parts[i].group = g; commit() }
+    func separateSelected() { guard let i = selectedIndex else { return }; doc.parts[i].group = newObjectName(); commit() }
+
     func addPart(_ type: String) {
         var p = Part(type: type)
         p.op = newOp
+        p.group = selectedPart?.group ?? newObjectName()     // build onto the selected part's object, or start a new one
         let t = camera.target
         p.pos = [r4(t.x), r4(max(t.y, restHeight(type, p.size) + doc.settings.floorY)), r4(t.z)]
         p.name = uniqueName(typeInfo[type]!.label)

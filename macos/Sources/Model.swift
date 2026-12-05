@@ -102,6 +102,7 @@ struct Part: Codable, Equatable, Identifiable {
     var mirror: [Bool] = [false, false, false]
     var hidden = false
     var mat = Mat()
+    var group = ""          // the object it belongs to: parts blend only with parts of the same object
 
     init(type: String) {
         let info = typeInfo[type]!
@@ -111,7 +112,7 @@ struct Part: Codable, Equatable, Identifiable {
         color = nextColor()
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat }
+    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group }
     struct Bad: Error { let why: String }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -129,6 +130,7 @@ struct Part: Codable, Equatable, Identifiable {
         if let v = c.str(.color), v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { color = v.lowercased() }
         if let v = (try? c.decodeIfPresent([Bool].self, forKey: .mirror)) ?? nil, v.count == 3 { mirror = v }
         if let v = c.bool(.hidden) { hidden = v }
+        if let v = c.str(.group) { group = String(v.prefix(48)) }
         if let v = (try? c.decodeIfPresent(Mat.self, forKey: .mat)) ?? nil { mat = v }
     }
 
@@ -230,10 +232,10 @@ func poolScene() -> SceneDoc {
     s.settings.env = "sky"; s.settings.lightAz = 30; s.settings.lightEl = 62; s.settings.sunSize = 0.6; s.settings.bounces = 10
     s.settings.floorColor = "#bfe2ec"; s.settings.exposure = 0.8
     s.camera = CameraState(pos: [2.3, 2.1, 2.7], target: [0.35, 0.15, 0.05])
-    var walls = Part(type: "box"); walls.name = "Pool walls"; walls.pos = [0, 0.25, 0]; walls.size = [1.2, 0.25, 0.8]; walls.round = 0.03; walls.color = "#e9eef0"; walls.blend = 0; walls.mat = Mat(rough: 0.6)
-    var inside = Part(type: "box"); inside.name = "Pool inside"; inside.op = "subtract"; inside.pos = [0, 0.3, 0]; inside.size = [1.1, 0.4, 0.7]; inside.round = 0; inside.color = "#e9eef0"; inside.blend = 0.02
-    var water = Part(type: "box"); water.name = "Water"; water.pos = [0, 0.17, 0]; water.size = [1.095, 0.22, 0.695]; water.round = 0; water.color = "#dff3f6"; water.blend = 0; water.mat = preset("water")!.mat
-    var ball = Part(type: "sphere"); ball.name = "Glass ball"; ball.pos = [1.75, 0.3, 0.45]; ball.size = [0.3, 0.3, 0.3]; ball.color = "#ffffff"; ball.blend = 0; ball.mat = preset("glass")!.mat
+    var walls = Part(type: "box"); walls.name = "Pool walls"; walls.pos = [0, 0.25, 0]; walls.size = [1.2, 0.25, 0.8]; walls.round = 0.03; walls.color = "#e9eef0"; walls.blend = 0; walls.mat = Mat(rough: 0.6); walls.group = "Pool"
+    var inside = Part(type: "box"); inside.name = "Pool inside"; inside.op = "subtract"; inside.pos = [0, 0.3, 0]; inside.size = [1.1, 0.4, 0.7]; inside.round = 0; inside.color = "#e9eef0"; inside.blend = 0.02; inside.group = "Pool"
+    var water = Part(type: "box"); water.name = "Water"; water.pos = [0, 0.17, 0]; water.size = [1.095, 0.22, 0.695]; water.round = 0; water.color = "#dff3f6"; water.blend = 0; water.mat = preset("water")!.mat; water.group = "Water"
+    var ball = Part(type: "sphere"); ball.name = "Glass ball"; ball.pos = [1.75, 0.3, 0.45]; ball.size = [0.3, 0.3, 0.3]; ball.color = "#ffffff"; ball.blend = 0; ball.mat = preset("glass")!.mat; ball.group = "Glass ball"
     s.parts = [walls, inside, water, ball]
     return s
 }
@@ -281,10 +283,19 @@ func eulerXYZ(_ m: [[Double]]) -> [Double] {
 }
 
 // The parts as 8 float4 each (the same layout as web/js/renderer.js packParts). rows[r] = index into parts.
+// Objects: each object's parts are packed together (objects in order of first appearance, parts in list order inside
+// them) and the first part of each object after the first gets 512 in its code, where the shader starts a new object.
+func objectOrder(_ parts: [Part]) -> [Int] {
+    var first: [String: Int] = [:]
+    for (i, p) in parts.enumerated() where !p.hidden && first[p.group] == nil { first[p.group] = i }
+    return parts.indices.filter { !parts[$0].hidden }.sorted { (first[parts[$0].group]!, $0) < (first[parts[$1].group]!, $1) }
+}
 func packParts(_ parts: [Part], into out: inout [SIMD4<Float>]) -> [Int] {
     var rows: [Int] = []
     out.removeAll(keepingCapacity: true)
-    for (i, p) in parts.enumerated() where !p.hidden && rows.count < 1024 {
+    for i in objectOrder(parts) where rows.count < 1024 {
+        let p = parts[i]
+        let startsObject = !rows.isEmpty && parts[rows.last!].group != p.group
         let type = partTypes.firstIndex(of: p.type) ?? 0, op = partOps.firstIndex(of: p.op) ?? 0, st = blendStyles.firstIndex(of: p.style) ?? 0
         let k = max(p.blend, 0)
         let zone = p.op == "paint" ? k : k * (styleZone[p.style] ?? 4)
@@ -295,7 +306,7 @@ func packParts(_ parts: [Part], into out: inout [SIMD4<Float>]) -> [Int] {
         let c = hexToLinear(p.color)
         let f = { (v: Double) -> Float in Float(v) }
         out.append(SIMD4(f(p.pos[0]), f(p.pos[1]), f(p.pos[2]), Float(mirror)))
-        out.append(SIMD4(Float(type | (op << 3) | (st << 6)), f(zone), f(p.boundRadius), f(k)))
+        out.append(SIMD4(Float(type | (op << 3) | (st << 6) | (startsObject ? 512 : 0)), f(zone), f(p.boundRadius), f(k)))
         out.append(SIMD4(col(0), f(p.round)))
         out.append(SIMD4(col(1), f(p.mat.waves)))
         out.append(SIMD4(col(2), f(p.mat.waveSize)))

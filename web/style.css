@@ -114,3 +114,6 @@ table.tests tr.ok td:first-child { color: #7fd3c7; }
 #remote-badge.idle { color: #7fd3c7; border-color: #2f5c57; }
 #remote-badge.busy { color: #fff; background: #5a3a8a; border-color: #9b72d8; }
 #remote-badge.off { opacity: 0.6; }
+
+.objrow { display: flex; gap: 4px; } .objrow select { flex: 1; }
+#parts .grp { font-size: 10px; color: var(--dim); background: #262935; border-radius: 8px; padding: 0 6px; white-space: nowrap; max-width: 90px; overflow: hidden; text-overflow: ellipsis; }

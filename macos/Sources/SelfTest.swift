@@ -36,9 +36,12 @@ enum Headless {
             }
             var samples = 0
             if let j = args.firstIndex(of: "--path"), j + 1 < args.count { samples = Int(args[j + 1]) ?? 256 }
+            // --gentle: small GPU jobs with breaks between, so a long render leaves the Mac usable (about 1.5x slower)
+            let gentle = args.contains("--gentle")
+            let budget = gentle ? 12.0 : 60.0, pause = gentle ? 8.0 : 0.0
             let t0 = Date()
             guard let r = makeRenderer(state),
-                  let img = samples > 0 ? r.renderPath(width: w, height: h, samples: samples, budgetMs: 60) : r.capture(width: w, height: h),
+                  let img = samples > 0 ? r.renderPath(width: w, height: h, samples: samples, budgetMs: budget, pauseMs: pause) : r.capture(width: w, height: h),
                   let data = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) else { return true }
             print(String(format: "rendered %dx%d, %d samples, %.1f s", w, h, samples, Date().timeIntervalSince(t0)))
             try? data.write(to: URL(fileURLWithPath: out))
@@ -124,6 +127,18 @@ enum Headless {
         check("hidden part is skipped", [P("sphere") { $0.size = [0.3, 0.3, 0.3]; $0.hidden = true }, P("sphere") { $0.size = [0.2, 0.2, 0.2] }], along(Y),
               point: SIMD3(0, 0.2, 0), index: 1)
         check("empty scene misses", [], along(Y), none: true)
+        // objects: blending stays inside an object; different objects meet with a hard edge; a cut stays in its object
+        let ya = (0.25 - 0.16).squareRoot(), yb = (0.36 - 0.16).squareRoot()
+        check("objects: no blend across objects", [P("sphere") { $0.size = [0.5, 0.5, 0.5]; $0.pos = [-0.4, 0, 0]; $0.group = "a" },
+                                                    P("sphere") { $0.size = [0.5, 0.5, 0.5]; $0.pos = [0.4, 0, 0]; $0.blend = 0.1; $0.group = "b" }],
+              along(Y), point: SIMD3(0, ya, 0))
+        check("objects: blends inside one object", [P("sphere") { $0.size = [0.5, 0.5, 0.5]; $0.pos = [-0.4, 0, 0]; $0.group = "a" },
+                                                     P("sphere") { $0.size = [0.5, 0.5, 0.5]; $0.pos = [0.4, 0, 0]; $0.blend = 0.1; $0.group = "a" }],
+              along(Y), point: SIMD3(0, yb, 0))
+        check("objects: a cut stays in its object", [P("box") { $0.size = [0.5, 0.5, 0.5]; $0.group = "a" },
+                                                      P("sphere") { $0.size = [0.2, 0.2, 0.2]; $0.pos = [0, 0.55, 0]; $0.group = "b" },
+                                                      P("sphere") { $0.op = "subtract"; $0.size = [0.3, 0.3, 0.3]; $0.pos = [0, 0.5, 0]; $0.group = "a" }],
+              along(Y), point: SIMD3(0, 0.75, 0), index: 1)
         // the scene file format: decode a scene written by the web version's format rules, including a bad part
         let json = #"{"format":"chimera-sdf","version":1,"parts":[{"type":"sphere","pos":[0,1,0],"mat":{"rough":0.2,"glass":1}},{"type":"blob"},{"type":"box","size":[1,2,3],"op":"subtract"}]}"#
         if let d = try? JSONDecoder().decode(SceneDoc.self, from: Data(json.utf8)) {

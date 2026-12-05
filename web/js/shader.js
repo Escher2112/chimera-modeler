@@ -134,7 +134,7 @@ vec3 mirrorP(vec3 p, vec3 c, int m) {
 }
 
 // Texel layout per part row i:
-//  0: pos.xyz, mirror bits      1: code (type | op<<3 | style<<6), zone, bound radius, k
+//  0: pos.xyz, mirror bits      1: code (type | op<<3 | style<<6 | 512 if this part starts a new object), zone, bound radius, k
 //  2: inverse rotation row 0, round      3: row 1, -      4: row 2, -
 //  5: size.xyz, coat      6: colour (linear), rough      7: metal, glass, ior, glow
 // op: 0 add, 1 subtract, 2 intersect, 3 paint
@@ -148,10 +148,11 @@ float partDist(int i, vec3 v, int code) {
 }
 
 float mapD(vec3 p) {
-  float d = 1e9;
+  float d = 1e9, dAll = 1e9;     // d: the object being built; dAll: the finished objects, joined with a hard min
   for (int i = 0; i < uCount; i++) {
     vec4 t1 = T(i, 1);
     int code = int(t1.x + 0.5);
+    if ((code & 512) != 0) { dAll = min(dAll, d); d = 1e9; }   // a new object: nothing blends across objects
     int op = (code >> 3) & 7;
     if (op == 3) continue;
     vec4 t0 = T(i, 0);
@@ -165,7 +166,7 @@ float mapD(vec3 p) {
     else if (op == 1) d = -smin2(-d, b, t1.w, st);
     else d = -smin2(-d, -b, t1.w, st);
   }
-  return d;
+  return min(dAll, d);
 }
 
 struct Mat { vec3 col; float rough; float metal; float glass; float ior; float glow; float coat; float waves; float wsize; };
@@ -202,9 +203,16 @@ float mapM(vec3 p, out Mat m, out int idx) {
   float d = 1e9;
   m = Mat(vec3(0.5), 0.4, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 1.0);
   idx = -1;
+  float dAll = 1e9;
+  Mat m0 = m, mAll = m;
+  int idxAll = -1;
   for (int i = 0; i < uCount; i++) {
     vec4 t1 = T(i, 1);
     int code = int(t1.x + 0.5);
+    if ((code & 512) != 0) {                                  // a new object: keep the nearer one, start fresh
+      if (d < dAll) { dAll = d; mAll = m; idxAll = idx; }
+      d = 1e9; m = m0; idx = -1;
+    }
     int op = (code >> 3) & 7;
     vec4 t0 = T(i, 0);
     vec3 v = mirrorP(p, t0.xyz, int(t0.w + 0.5)) - t0.xyz;
@@ -229,7 +237,10 @@ float mapM(vec3 p, out Mat m, out int idx) {
     if (op != 1 && w > 0.0) m = mixMat(m, partMat(i), w);   // a cut keeps the material of what it cuts into
     if (w > 0.5) idx = i;                                    // but clicking the cut surface still selects the cutter
   }
-  return d;
+  if (d < dAll) { dAll = d; mAll = m; idxAll = idx; }
+  m = mAll;
+  idx = idxAll;
+  return dAll;
 }
 
 // ---------- marching ----------

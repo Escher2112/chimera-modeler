@@ -10,14 +10,23 @@ const PHOTON_CHUNK = 36864;   // photons per GPU job
 export const TEXELS = 8;      // texels per row (layout in shader.js)
 const D2R = Math.PI / 180;
 
+// Objects: each object's parts are packed together (objects in order of first appearance, parts in list order inside
+// them); the first part of each object after the first gets 512 in its code, where the shader starts a new object.
+export function objectOrder(parts) {
+  const first = new Map();
+  parts.forEach((p, i) => { if (!p.hidden && !first.has(p.group || '')) first.set(p.group || '', i); });
+  return parts.map((p, i) => i).filter((i) => !parts[i].hidden)
+    .sort((a, b) => (first.get(parts[a].group || '') - first.get(parts[b].group || '')) || a - b);
+}
 // Writes the visible parts into the float array, one row each. Returns rows[r] = index into parts.
 export function packParts(parts, out) {
   const rows = [];
   const m = new THREE.Matrix4();
   const e = new THREE.Euler();
-  for (let i = 0; i < parts.length && rows.length < MAXP; i++) {
+  for (const i of objectOrder(parts)) {
+    if (rows.length >= MAXP) break;
     const p = parts[i];
-    if (p.hidden) continue;
+    const startsObject = rows.length > 0 && (parts[rows[rows.length - 1]].group || '') !== (p.group || '');
     const o = rows.length * TEXELS * 4;
     const type = TYPES.indexOf(p.type), op = OPS.indexOf(p.op), st = STYLES.indexOf(p.style);
     if (type < 0 || op < 0 || st < 0) throw new Error(`bad part ${p.id}: ${p.type}/${p.op}/${p.style}`);
@@ -25,7 +34,7 @@ export function packParts(parts, out) {
     const zone = p.op === 'paint' ? k : k * STYLE_INFO[p.style].zone;
     out[o + 0] = p.pos[0]; out[o + 1] = p.pos[1]; out[o + 2] = p.pos[2];
     out[o + 3] = (p.mirror[0] ? 1 : 0) | (p.mirror[1] ? 2 : 0) | (p.mirror[2] ? 4 : 0);
-    out[o + 4] = type | (op << 3) | (st << 6); out[o + 5] = zone; out[o + 6] = boundRadius(p); out[o + 7] = k;
+    out[o + 4] = type | (op << 3) | (st << 6) | (startsObject ? 512 : 0); out[o + 5] = zone; out[o + 6] = boundRadius(p); out[o + 7] = k;
     // The shader needs world -> local: q = R^T (p - pos). Rows of R^T are the columns of R.
     // three.js stores matrices column-major, so column c of R is elements[4c .. 4c+2].
     e.set(p.rot[0] * D2R, p.rot[1] * D2R, p.rot[2] * D2R, 'XYZ');

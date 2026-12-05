@@ -73,7 +73,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Room"
   },
   {
    "name": "Left wall",
@@ -113,7 +114,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Room"
   },
   {
    "name": "Right wall",
@@ -153,7 +155,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Room"
   },
   {
    "name": "Ceiling",
@@ -193,7 +196,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Room"
   },
   {
    "name": "Skylight",
@@ -233,7 +237,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Room"
   },
   {
    "name": "Tall block",
@@ -273,7 +278,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Block"
   },
   {
    "name": "Sculpt foot",
@@ -313,7 +319,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Sculpture"
   },
   {
    "name": "Sculpt ring",
@@ -353,7 +360,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Sculpture"
   },
   {
    "name": "Sculpt sphere",
@@ -393,7 +401,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Sculpture"
   },
   {
    "name": "Sculpt spoke",
@@ -433,7 +442,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Sculpture"
   },
   {
    "name": "Glass ball",
@@ -473,7 +483,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Glass ball"
   },
   {
    "name": "Chrome ball",
@@ -513,7 +524,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Chrome ball"
   }
  ]
 }

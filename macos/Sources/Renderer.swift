@@ -470,7 +470,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
     // A path-traced picture: runs to `samples` in GPU jobs of about `budgetMs` each, waiting between them, so even a big
     // render never hogs the GPU in one go. progress(samplesDone) can stop it early by returning false.
-    func renderPath(width: Int, height: Int, samples: Int, budgetMs: Double = 40, progress: ((Int) -> Bool)? = nil) -> CGImage? {
+    func renderPath(width: Int, height: Int, samples: Int, budgetMs: Double = 40, pauseMs: Double = 0, progress: ((Int) -> Bool)? = nil) -> CGImage? {
         repackIfNeeded()
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: width, height: height, mipmapped: false)
         d.usage = [.shaderRead, .shaderWrite, .renderTarget]
@@ -488,6 +488,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             cmd.waitUntilCompleted()
             let ms = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000
             if ms > 0 { perRow = 0.7 * perRow + 0.3 * ms / Double(n) }
+            if pauseMs > 0 { usleep(useconds_t(pauseMs * 1000)) }      // leave the GPU free for the rest of the Mac between jobs
             row += n
             if row >= height { row = 0; done += 1; if let p = progress, !p(done) { break } }
         }

@@ -73,7 +73,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Bell jar"
   },
   {
    "name": "Jar hollow",
@@ -113,7 +114,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Bell jar"
   },
   {
    "name": "Jar opening",
@@ -153,7 +155,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Bell jar"
   },
   {
    "name": "Plinth",
@@ -193,7 +196,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Plinth"
   },
   {
    "name": "Plinth step",
@@ -233,7 +237,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Plinth"
   },
   {
    "name": "Trim",
@@ -273,7 +278,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Plinth"
   },
   {
    "name": "Feet",
@@ -313,7 +319,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Plinth"
   },
   {
    "name": "Groove",
@@ -353,7 +360,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Plinth"
   },
   {
    "name": "Beads 1",
@@ -393,7 +401,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Plinth"
   },
   {
    "name": "Beads 2",
@@ -433,7 +442,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Plinth"
   },
   {
    "name": "Stem",
@@ -473,7 +483,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Armillary"
   },
   {
    "name": "Collar",
@@ -513,7 +524,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Armillary"
   },
   {
    "name": "Collar 2",
@@ -553,7 +565,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Armillary"
   },
   {
    "name": "Collar 3",
@@ -593,7 +606,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Armillary"
   },
   {
    "name": "Sun",
@@ -633,7 +647,8 @@
     "glow": 1.7,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Armillary"
   },
   {
    "name": "Equator ring",
@@ -673,7 +688,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Armillary"
   },
   {
    "name": "Meridian ring",
@@ -713,7 +729,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Armillary"
   },
   {
    "name": "Ecliptic ring",
@@ -753,7 +770,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Armillary"
   },
   {
    "name": "Colure ring",
@@ -793,7 +811,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Armillary"
   },
   {
    "name": "Spokes x",
@@ -833,7 +852,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Armillary"
   },
   {
    "name": "Spokes z",
@@ -873,7 +893,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Armillary"
   },
   {
    "name": "Mercury",
@@ -913,7 +934,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Mercury"
   },
   {
    "name": "Venus",
@@ -953,7 +975,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Venus"
   },
   {
    "name": "Earth",
@@ -993,7 +1016,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Earth"
   },
   {
    "name": "Moon orbit",
@@ -1033,7 +1057,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Earth"
   },
   {
    "name": "Moon",
@@ -1055,7 +1080,7 @@
     0.016
    ],
    "round": 0.0,
-   "blend": 0.004,
+   "blend": 0.0,
    "style": "smooth",
    "color": "#d8d8dc",
    "mirror": [
@@ -1073,7 +1098,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Moon"
   },
   {
    "name": "Mars",
@@ -1113,7 +1139,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Mars"
   },
   {
    "name": "Saturn",
@@ -1153,7 +1180,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Saturn"
   },
   {
    "name": "Saturn ring",
@@ -1193,7 +1221,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Saturn"
   },
   {
    "name": "Jupiter",
@@ -1233,7 +1262,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Jupiter"
   },
   {
    "name": "Jupiter band",
@@ -1273,7 +1303,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Jupiter"
   },
   {
    "name": "Jupiter band 2",
@@ -1313,7 +1344,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Jupiter"
   },
   {
    "name": "Crystal ball",
@@ -1353,7 +1385,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Crystal ball"
   },
   {
    "name": "Watch case",
@@ -1393,7 +1426,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Watch bezel",
@@ -1433,7 +1467,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Dial",
@@ -1473,7 +1508,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Marker 12",
@@ -1513,7 +1549,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Marker 1",
@@ -1553,7 +1590,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Marker 2",
@@ -1593,7 +1631,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Marker 3",
@@ -1633,7 +1672,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Marker 4",
@@ -1673,7 +1713,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Marker 5",
@@ -1713,7 +1754,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Marker 6",
@@ -1753,7 +1795,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Marker 7",
@@ -1793,7 +1836,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Marker 8",
@@ -1833,7 +1877,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Marker 9",
@@ -1873,7 +1918,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Marker 10",
@@ -1913,7 +1959,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Marker 11",
@@ -1953,7 +2000,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Hour hand",
@@ -1993,7 +2041,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Minute hand",
@@ -2033,7 +2082,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Centre pin",
@@ -2073,7 +2123,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Crown",
@@ -2113,7 +2164,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Bow",
@@ -2153,7 +2205,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Pocket watch"
   },
   {
    "name": "Chain link 1",
@@ -2175,7 +2228,7 @@
     0
    ],
    "round": 0.0,
-   "blend": 0.002,
+   "blend": 0.0,
    "style": "smooth",
    "color": "#ffd27a",
    "mirror": [
@@ -2193,7 +2246,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Chain"
   },
   {
    "name": "Chain link 2",
@@ -2215,7 +2269,7 @@
     0
    ],
    "round": 0.0,
-   "blend": 0.002,
+   "blend": 0.0,
    "style": "smooth",
    "color": "#ffd27a",
    "mirror": [
@@ -2233,7 +2287,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Chain"
   },
   {
    "name": "Chain link 3",
@@ -2255,7 +2310,7 @@
     0
    ],
    "round": 0.0,
-   "blend": 0.002,
+   "blend": 0.0,
    "style": "smooth",
    "color": "#ffd27a",
    "mirror": [
@@ -2273,7 +2328,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Chain"
   },
   {
    "name": "Chain link 4",
@@ -2295,7 +2351,7 @@
     0
    ],
    "round": 0.0,
-   "blend": 0.002,
+   "blend": 0.0,
    "style": "smooth",
    "color": "#ffd27a",
    "mirror": [
@@ -2313,7 +2369,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Chain"
   },
   {
    "name": "Chain link 5",
@@ -2335,7 +2392,7 @@
     0
    ],
    "round": 0.0,
-   "blend": 0.002,
+   "blend": 0.0,
    "style": "smooth",
    "color": "#ffd27a",
    "mirror": [
@@ -2353,7 +2410,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Chain"
   },
   {
    "name": "Chain link 6",
@@ -2375,7 +2433,7 @@
     0
    ],
    "round": 0.0,
-   "blend": 0.002,
+   "blend": 0.0,
    "style": "smooth",
    "color": "#ffd27a",
    "mirror": [
@@ -2393,7 +2451,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Chain"
   },
   {
    "name": "Chain link 7",
@@ -2415,7 +2474,7 @@
     0
    ],
    "round": 0.0,
-   "blend": 0.002,
+   "blend": 0.0,
    "style": "smooth",
    "color": "#ffd27a",
    "mirror": [
@@ -2433,7 +2492,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Chain"
   },
   {
    "name": "Chain link 8",
@@ -2455,7 +2515,7 @@
     0
    ],
    "round": 0.0,
-   "blend": 0.002,
+   "blend": 0.0,
    "style": "smooth",
    "color": "#ffd27a",
    "mirror": [
@@ -2473,7 +2533,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Chain"
   },
   {
    "name": "Chain link 9",
@@ -2495,7 +2556,7 @@
     0
    ],
    "round": 0.0,
-   "blend": 0.002,
+   "blend": 0.0,
    "style": "smooth",
    "color": "#ffd27a",
    "mirror": [
@@ -2513,7 +2574,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Chain"
   },
   {
    "name": "Chain link 10",
@@ -2535,7 +2597,7 @@
     0
    ],
    "round": 0.0,
-   "blend": 0.002,
+   "blend": 0.0,
    "style": "smooth",
    "color": "#ffd27a",
    "mirror": [
@@ -2553,7 +2615,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Chain"
   },
   {
    "name": "Chain link 11",
@@ -2575,7 +2638,7 @@
     0
    ],
    "round": 0.0,
-   "blend": 0.002,
+   "blend": 0.0,
    "style": "smooth",
    "color": "#ffd27a",
    "mirror": [
@@ -2593,7 +2656,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Chain"
   },
   {
    "name": "Chrome sphere",
@@ -2633,7 +2697,8 @@
     "glow": 0,
     "waves": 0,
     "waveSize": 1
-   }
+   },
+   "group": "Chrome sphere"
   }
  ]
 }

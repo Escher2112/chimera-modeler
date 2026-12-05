@@ -34,7 +34,7 @@ Part fields (type, op, pos, rot, size, round, blend, style, color, mirror, hidde
 | `get_scene` | | the whole scene (with each part's `id`), its saved name, the selected part |
 | `set_scene` | `scene` | replaces everything (one undo step) |
 | `load_demo` | `name`: `demo` or `pool` | |
-| `add_part` | part fields, optional `preset` (a material preset), optional `index` (position in the list) | the new part's `id` |
+| `add_part` | part fields, optional `preset` (a material preset), optional `index` (position in the list), `group` (the object to build onto; leave it out and the part starts a new object) | the new part's `id` |
 | `update_part` | `id` + any part fields; `mat` is merged, so `{"mat": {"rough": 0.1}}` changes only roughness; `preset` replaces the material | |
 | `delete_part` | `id` | |
 | `move_part` | `id`, `index` | the order matters: each part works on everything above it |
@@ -51,9 +51,9 @@ Part fields (type, op, pos, rot, size, round, blend, style, color, mirror, hidde
 ## Tips for agents
 
 - Build with `batch`: one round trip, one undo step.
-- Order: a part only blends with, cuts or paints what comes **before** it. Put holes after the solid they cut. A part
-  with a big blend fuses with anything earlier that is close by (water included), so add the pieces of one object
-  together and keep a separate object out of reach of its blends, or before it in the list.
+- Objects: give the parts of one thing the same `group` ("vase", "table"). They blend among themselves; different objects
+  only touch, with a clean edge, so a vase sits on a table instead of melting into it. Inside an object, a part blends
+  with, cuts or paints what comes **before** it, so put holes after the solid they cut.
 - Sizes are half-sizes or radii. A part rests on the floor when `pos.y` equals its "resting" height (SCENE-FORMAT.md).
 - `render` with 32 to 64 samples is a quick look; 256 to 1024 is a finished picture. The page renders in small GPU
   pieces so the browser's GPU watchdog is never tripped.

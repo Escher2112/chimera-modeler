@@ -1,21 +1,24 @@
 # The showpiece: a brass orrery under a glass dome. Writes orrery.json (Chimera scene format).
 import json, math, sys
 parts = []
-def part(name, type, pos, size, color, mat=None, op='add', rot=(0,0,0), blend=0.0, style='smooth', round=0.0, mirror=(False,False,False)):
+G = ''   # the object the next parts belong to (parts blend only inside their own object)
+def part(name, type, pos, size, color, mat=None, op='add', rot=(0,0,0), blend=0.0, style='smooth', round=0.0, mirror=(False,False,False), group=None):
     m = dict(rough=0.4, metal=0, glass=0, ior=1.5, coat=0, glow=0, waves=0, waveSize=1)
     if mat: m.update(mat)
     parts.append(dict(name=name, type=type, op=op, pos=list(pos), rot=list(rot), size=list(size), round=round, blend=blend,
-                      style=style, color=color, mirror=list(mirror), hidden=False, mat=m))
+                      style=style, color=color, mirror=list(mirror), hidden=False, mat=m, group=group if group is not None else G))
 GOLD = dict(metal=1, rough=0.16); BRASS = dict(metal=1, rough=0.28); CHROME = dict(metal=1, rough=0.03)
 GLASS = dict(glass=1, ior=1.5, rough=0); WOOD = dict(rough=0.24, coat=1)
 C = (0, 0.80, 0)                      # the sun at the heart of it
 R = 0.40                              # armillary ring radius
 # 1-3: a glass bell jar: a capsule (round top), hollowed, its bottom cut off flat where it sits on the plinth.
 # First in the list, so its cuts carve nothing else.
+G = 'Bell jar'
 part('Bell jar', 'capsule', (0, 0.80, 0), (0.5, 0.26, 0.5), '#ffffff', GLASS)
 part('Jar hollow', 'capsule', (0, 0.80, 0), (0.488, 0.26, 0.488), '#ffffff', op='subtract')
 part('Jar opening', 'box', (0, 0.0, 0), (0.7, 0.30, 0.7), '#ffffff', op='subtract')
 # the plinth: lacquered walnut on four gold feet, a gold trim ring
+G = 'Plinth'
 part('Plinth', 'cylinder', (0, 0.15, 0), (0.6, 0.1, 0.6), '#1e120e', WOOD, round=0.035)
 part('Plinth step', 'cylinder', (0, 0.27, 0), (0.52, 0.03, 0.52), '#1e120e', WOOD, round=0.02, blend=0.025)
 part('Trim', 'torus', (0, 0.245, 0), (0.6, 0.016, 0), '#ffd27a', GOLD, blend=0.006)
@@ -25,6 +28,7 @@ for k, a in enumerate((22.5, 67.5)):                    # eight gold beads round
     part('Beads %d' % (k + 1), 'sphere', (0.47 * math.cos(math.radians(a)), 0.305, 0.47 * math.sin(math.radians(a))), (0.016,)*3,
          '#ffd27a', GOLD, blend=0.008, mirror=(True, False, True))
 # the brass stem rises into the sun
+G = 'Armillary'
 part('Stem', 'cylinder', (0, 0.5, 0), (0.03, 0.22, 0.03), '#e0b064', BRASS, blend=0.03)
 part('Collar', 'torus', (0, 0.31, 0), (0.05, 0.015, 0), '#e0b064', BRASS, blend=0.02)
 part('Collar 2', 'torus', (0, 0.48, 0), (0.038, 0.01, 0), '#e0b064', BRASS, blend=0.012)
@@ -39,15 +43,20 @@ part('Spokes x', 'capsule', C, (0.006, R, 0.006), '#e0b064', BRASS, rot=(0, 0, 9
 part('Spokes z', 'capsule', C, (0.006, R, 0.006), '#e0b064', BRASS, rot=(90, 0, 0), blend=0.01)
 def on_equator(a, r): return (C[0] + R * math.cos(math.radians(a)), C[1], C[2] + R * math.sin(math.radians(a)))
 def on_meridian(a): return (C[0] + R * math.cos(math.radians(a)), C[1] + R * math.sin(math.radians(a)), C[2])
+G = 'Mercury'
 part('Mercury', 'sphere', on_equator(35, R), (0.028,)*3, '#e6e8ec', CHROME, blend=0.01)
+G = 'Venus'
 part('Venus', 'sphere', on_equator(150, R), (0.04,)*3, '#ffc36b', dict(rough=0.25, coat=0.6), blend=0.01)
 earth = on_meridian(62)
+G = 'Earth'
 part('Earth', 'sphere', earth, (0.054,)*3, '#2d6ad8', dict(rough=0.4, coat=1), blend=0.01)
 part('Moon orbit', 'torus', earth, (0.08, 0.003, 0), '#e6e8ec', CHROME, rot=(70, 0, 20), blend=0.003)
 mo = (earth[0] + 0.08 * math.cos(math.radians(20)), earth[1] + 0.08 * math.sin(math.radians(20)), earth[2])
-part('Moon', 'sphere', mo, (0.016,)*3, '#d8d8dc', dict(rough=0.8), blend=0.004)
+part('Moon', 'sphere', mo, (0.016,)*3, '#d8d8dc', dict(rough=0.8), group='Moon')
+G = 'Mars'
 part('Mars', 'sphere', on_equator(250, R), (0.036,)*3, '#c4552b', dict(rough=0.7), blend=0.01)
 sat = on_meridian(128)
+G = 'Saturn'
 part('Saturn', 'sphere', sat, (0.058,)*3, '#ecd7a4', dict(rough=0.35, coat=0.4), blend=0.01)
 part('Saturn ring', 'torus', sat, (0.095, 0.004, 0), '#ffd27a', GOLD, rot=(25, 0, 15), blend=0.004)
 # Jupiter on the colure ring (90,0,50): a point on that ring, with a painted cloud band round its middle
@@ -66,10 +75,12 @@ def rot_xyz(v, deg):    # three.js makeRotationFromEuler('XYZ') applied to v
     M = [[c * e, -c * f, d], [af + be * d, ae - bf * d, -b * c], [bf - ae * d, be + af * d, a * c]]
     return tuple(sum(M[i][j] * v[j] for j in range(3)) for i in range(3))
 jp = rot_xyz(jup_local, (90, 0, 50)); jup = (C[0] + jp[0], C[1] + jp[1], C[2] + jp[2])
+G = 'Jupiter'
 part('Jupiter', 'sphere', jup, (0.068,)*3, '#d9a066', dict(rough=0.45, coat=0.3), blend=0.01)
 part('Jupiter band', 'torus', jup, (0.064, 0.016, 0), '#9c4f2a', dict(rough=0.5), op='paint', blend=0.012)
 part('Jupiter band 2', 'torus', (jup[0], jup[1] + 0.03, jup[2]), (0.058, 0.008, 0), '#c98a55', dict(rough=0.5), op='paint', blend=0.008)
 # on the table, in front: a crystal ball, a diamond, a chrome sphere
+G = 'Crystal ball'
 part('Crystal ball', 'sphere', (-0.95, 0.22, 0.72), (0.22,)*3, '#ffffff', GLASS)
 # a gold pocket watch lying on the table, turned by YAW: case, bezel, ivory dial (paint), twelve markers and two hands
 # (paint), centre pin, crown and bow, and a chain of linked rings trailing away across the table
@@ -90,6 +101,7 @@ def align_y_to(a):  # rotation taking the y axis to unit vector a (Rodrigues), a
 W = (0.66, 0.0, 0.58); WR = 0.17; YAW = -110
 def wpos(dx, y, dz):
     o = rot_y((dx, 0, dz), YAW); return (W[0] + o[0], y, W[2] + o[2])
+G = 'Pocket watch'
 part('Watch case', 'cylinder', (W[0], 0.024, W[2]), (WR, 0.024, WR), '#ffd27a', GOLD, round=0.016)
 part('Watch bezel', 'torus', (W[0], 0.047, W[2]), (WR - 0.004, 0.011, 0), '#ffd27a', GOLD, blend=0.005)
 part('Dial', 'cylinder', (W[0], 0.049, W[2]), (WR - 0.02, 0.006, WR - 0.02), '#f1ead9', dict(rough=0.35), op='paint', blend=0.002)
@@ -106,7 +118,8 @@ part('Crown', 'cylinder', wpos(0, 0.024, -WR - 0.012), (0.017, 0.014, 0.017), '#
      rot=euler_xyz(align_y_to(rot_y((0, 0, -1), YAW))), round=0.004, blend=0.006)
 bow = wpos(0, 0.024, -WR - 0.052)
 part('Bow', 'torus', bow, (0.03, 0.006, 0), '#ffd27a', GOLD, blend=0.004)
-# chain: a gentle S across the table, starting at the bow
+# chain: a gentle S across the table, starting at the bow (its own object, so it meets the bow cleanly)
+G = 'Chain'
 pts = []
 for k in range(11):
     u = k * 0.036
@@ -115,10 +128,11 @@ for k, p in enumerate(pts):
     q = pts[k + 1] if k + 1 < len(pts) else (2 * p[0] - pts[k - 1][0], 0, 2 * p[2] - pts[k - 1][2])
     d = (q[0] - p[0], 0, q[2] - p[2]); n = math.hypot(d[0], d[2]); d = (d[0] / n, 0, d[2] / n)
     if k % 2 == 0:
-        part('Chain link %d' % (k + 1), 'torus', (p[0], 0.006, p[2]), (0.019, 0.005, 0), '#ffd27a', GOLD, blend=0.002)
+        part('Chain link %d' % (k + 1), 'torus', (p[0], 0.006, p[2]), (0.019, 0.005, 0), '#ffd27a', GOLD)
     else:   # upright: the ring's axis lies flat and across the chain
         axis = (d[2], 0, -d[0])
-        part('Chain link %d' % (k + 1), 'torus', (p[0], 0.021, p[2]), (0.019, 0.005, 0), '#ffd27a', GOLD, rot=euler_xyz(align_y_to(axis)), blend=0.002)
+        part('Chain link %d' % (k + 1), 'torus', (p[0], 0.021, p[2]), (0.019, 0.005, 0), '#ffd27a', GOLD, rot=euler_xyz(align_y_to(axis)))
+G = 'Chrome sphere'
 part('Chrome sphere', 'sphere', (1.0, 0.13, -0.5), (0.13,)*3, '#e6e8ec', CHROME)
 settings = dict(floor=True, floorY=0, floorColor='#30333a', grid=False, shadows=True, ao=True, lightAz=205, lightEl=33, bg=1, res=1,
                 env='studio', sunSize=0.8, sunPower=2.3, skyPower=0.75, exposure=1.1, bounces=10, aperture=0.012, maxSamples=512)

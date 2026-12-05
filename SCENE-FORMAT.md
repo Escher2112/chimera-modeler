@@ -26,8 +26,8 @@ instead of crashing the page.
 - **Y is up.** The floor is the plane y = `settings.floorY`. On the floor grid the X axis is the orange line and the Z axis the blue
   one, and the handles use the same colours (Y is white). No red/green pair anywhere.
 
-## Parts: order matters
-`parts` is applied top to bottom. Each part works on **everything above it**:
+## Parts: order matters, inside each object
+`parts` is applied top to bottom. Each part works on **everything above it in its own object** (see `group` below):
 
 | op | what it does |
 |---|---|
@@ -53,6 +53,7 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 | `color` | `#rrggbb` |
 | `mirror` | `[x, y, z]`: also draw a copy reflected across the x = 0 (y = 0, z = 0) plane. The world is folded at that plane, so a part that crosses it is cut there and mirrored, which is what you want for a symmetric face or body |
 | `hidden` | skipped entirely, as if it were not in the list |
+| `group` | the object it belongs to (any name). **Parts blend, cut and paint only within their own object**; different objects meet with a hard, clean edge, so a vase can sit on a table without melting into it. Parts with no group share one object (scenes from before objects existed look the same). Parts of one object need not be next to each other in the list: each object keeps its own order |
 
 ## `size` per type (all half-sizes or radii, so the part spans pos ± size)
 | type | size[0] | size[1] | size[2] | resting on the floor |

@@ -2,27 +2,33 @@
 import json, math
 def M(**kw):
     m = dict(rough=0.9, metal=0, glass=0, ior=1.5, coat=0, glow=0, waves=0, waveSize=1); m.update(kw); return m
+OBJ = ['']
 def P(parts, name, type, pos, size, color, mat=None, op='add', rot=(0,0,0), blend=0.0, style='smooth', round=0.0, mirror=(False,False,False)):
     parts.append(dict(name=name, type=type, op=op, pos=list(pos), rot=list(rot), size=list(size), round=round, blend=blend, style=style,
-                      color=color, mirror=list(mirror), hidden=False, mat=mat or M()))
+                      color=color, mirror=list(mirror), hidden=False, mat=mat or M(), group=OBJ[0]))
 GLASS = M(rough=0, glass=1, ior=1.5); CHROME = M(rough=0.03, metal=1); WHITE = '#e8e5df'
 ORANGE, BLUE = '#d9772b', '#2f63c8'          # radiosity colours without a red/green pair (he's red-green colour-blind)
 
 # ---------------------------------------------------------------- the Cornell box, lit by the sun through a skylight
 c = []
+OBJ[0] = 'Room'
 P(c, 'Back wall', 'box', (0, 1.05, -1.05), (1.1, 1.1, 0.05), WHITE)
 P(c, 'Left wall', 'box', (-1.05, 1.05, 0), (0.05, 1.1, 1.1), ORANGE)
 P(c, 'Right wall', 'box', (1.05, 1.05, 0), (0.05, 1.1, 1.1), BLUE)
 P(c, 'Ceiling', 'box', (0, 2.1, 0), (1.1, 0.05, 1.1), WHITE)
 P(c, 'Skylight', 'box', (0.05, 2.1, -0.2), (0.32, 0.2, 0.32), WHITE, op='subtract')
+OBJ[0] = 'Block'
 P(c, 'Tall block', 'box', (-0.42, 0.62, -0.38), (0.27, 0.62, 0.27), WHITE, rot=(0, 18, 0), round=0.01)
 # a smooth-blended sculpture on the block: three lobes and a ring, flowing into each other
 top = 1.24
+OBJ[0] = 'Sculpture'
 P(c, 'Sculpt foot', 'cylinder', (-0.42, top + 0.025, -0.38), (0.09, 0.025, 0.09), WHITE, M(rough=0.55), round=0.01, blend=0.012)
 P(c, 'Sculpt ring', 'torus', (-0.42, top + 0.23, -0.38), (0.17, 0.035, 0), WHITE, M(rough=0.55), rot=(90, 0, 0), blend=0.012)
 P(c, 'Sculpt sphere', 'sphere', (-0.42, top + 0.23, -0.38), (0.075,)*3, WHITE, M(rough=0.55), blend=0.006)
 P(c, 'Sculpt spoke', 'capsule', (-0.42, top + 0.23, -0.38), (0.016, 0.17, 0.016), WHITE, M(rough=0.55), rot=(0, 0, 35), blend=0.01)
+OBJ[0] = 'Glass ball'
 P(c, 'Glass ball', 'sphere', (0.22, 0.3, 0.22), (0.3,)*3, '#ffffff', GLASS)
+OBJ[0] = 'Chrome ball'
 P(c, 'Chrome ball', 'sphere', (0.66, 0.16, -0.32), (0.16,)*3, '#e6e8ec', CHROME)
 cornell = dict(format='chimera-sdf', version=1, name='cornell',
                settings=dict(floor=True, floorY=0, floorColor=WHITE, grid=False, shadows=True, ao=True, lightAz=195, lightEl=79, bg=1, res=1,

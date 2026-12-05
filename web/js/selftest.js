@@ -104,6 +104,15 @@ export function runSelfTest(view) {
   check('pick picks the right part', [P('sphere', { size: [0.3, 0.3, 0.3], pos: [-1, 0, 0] }), P('sphere', { size: [0.3, 0.3, 0.3], pos: [1, 0, 0] })], along(Y, [1, 0, 0]), { index: 1 });
   check('hidden part is skipped', [P('sphere', { size: [0.3, 0.3, 0.3], pos: [0, 0, 0], hidden: true }), P('sphere', { size: [0.2, 0.2, 0.2], pos: [0, 0, 0] })], along(Y), { point: [0, 0.2, 0], index: 1 });
   check('empty scene misses', [], along(Y), { kind: 'none' });
+  // objects: blending stays inside an object; different objects meet with a hard edge; a cut stays in its object
+  const ya = Math.sqrt(0.25 - 0.16), yb = Math.sqrt(0.36 - 0.16);
+  check('objects: no blend across objects', [P('sphere', { size: [0.5, 0.5, 0.5], pos: [-0.4, 0, 0], group: 'a' }),
+    P('sphere', { size: [0.5, 0.5, 0.5], pos: [0.4, 0, 0], blend: 0.1, group: 'b' })], along(Y), { point: [0, ya, 0] });
+  check('objects: blends inside one object', [P('sphere', { size: [0.5, 0.5, 0.5], pos: [-0.4, 0, 0], group: 'a' }),
+    P('sphere', { size: [0.5, 0.5, 0.5], pos: [0.4, 0, 0], blend: 0.1, group: 'a' })], along(Y), { point: [0, yb, 0] });
+  check('objects: a cut stays in its object', [P('box', { size: [0.5, 0.5, 0.5], group: 'a' }),
+    P('sphere', { size: [0.2, 0.2, 0.2], pos: [0, 0.55, 0], group: 'b' }),
+    P('sphere', { op: 'subtract', size: [0.3, 0.3, 0.3], pos: [0, 0.5, 0], group: 'a' })], along(Y), { point: [0, 0.75, 0], index: 1 });
 
   // The path tracer, white-furnace style: the world glows a uniform 1 everywhere, no floor, no sun. A white diffuse
   // ball, a mirror ball and a clear glass ball must each come out close to 1 (they neither make nor lose much light);

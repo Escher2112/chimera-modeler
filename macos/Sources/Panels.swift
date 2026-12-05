@@ -155,6 +155,13 @@ struct PartInspector: View {
             Picker("Shape", selection: Binding(get: { p.type }, set: { state.setType($0) })) {
                 ForEach(partTypes, id: \.self) { Text(typeInfo[$0]!.label).tag($0) }
             }
+            HStack {
+                Picker("Object", selection: Binding(get: { p.group }, set: { state.setGroup($0) })) {
+                    ForEach(state.objectNames, id: \.self) { Text($0.isEmpty ? "(shared)" : $0).tag($0) }
+                }
+                Button("Separate") { state.separateSelected() }
+                    .help("make this its own object: it can touch others but never blends or melts into them")
+            }.help("parts blend only with parts of the same object; different objects meet with a clean edge")
             NumberRow(label: p.op == "paint" ? "Softness" : "Blend", value: pb(\.blend, 0), range: 0...0.5, hard: 0...100,
                       tip: "how far the surface flows into what is above it", commit: state.commit)
             if p.op != "paint" {
@@ -296,6 +303,10 @@ struct Outliner: View {
                                 Text(opInfo[p.op]!.sym).font(.callout.bold()).frame(width: 14)
                                 Text(p.name).lineLimit(1).opacity(p.hidden ? 0.4 : 1)
                                 Spacer()
+                                if !p.group.isEmpty {
+                                    Text(p.group).font(.caption2).lineLimit(1).padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(Capsule().fill(Color.secondary.opacity(0.18)))
+                                }
                                 Text(typeInfo[p.type]!.label.lowercased()).font(.caption).foregroundStyle(.secondary)
                                 Button { state.toggleHidden(p.id) } label: { Image(systemName: p.hidden ? "eye.slash" : "eye") }.buttonStyle(.plain)
                             }

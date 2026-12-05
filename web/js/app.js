@@ -285,8 +285,16 @@ function select(id) {
   requestDraw();
 }
 
+// Objects: parts blend only with parts of the same object; different objects touch with a clean edge.
+function newObjectName() {
+  const names = new Set(state.doc.parts.map((q) => q.group || ''));
+  let i = 1;
+  while (names.has(`Object ${i}`)) i++;
+  return `Object ${i}`;
+}
 function addPart(type) {
   const p = makePart(type, { op: state.newOp });
+  p.group = selected() ? (selected().group || '') : newObjectName();   // build onto the selected part's object, or start a new one
   const t = orbit.target;
   const y = Math.max(t.y, restHeight(type, p.size) + state.doc.settings.floorY);
   p.pos = [r4(t.x), r4(y), r4(t.z)];
@@ -691,6 +699,15 @@ function partPanel(panel, p) {
     class: p.op === op ? 'on' : '', title: OP_INFO[op].tip, text: OP_INFO[op].label, onclick: () => setOp(p, op),
   }))));
   panel.append(selectRow('Shape', TYPES.map((t) => [t, TYPE_INFO[t].label]), () => p.type, (v) => setType(p, v)));
+  const groups = [...new Set(state.doc.parts.map((q) => q.group || ''))];
+  const gsel = h('select', {}, groups.map((g) => h('option', { value: g, text: g || '(shared)' })));
+  gsel.value = p.group || '';
+  gsel.addEventListener('change', () => { p.group = gsel.value; liveEdit(); commit(); renderOutliner(); });
+  panel.append(h('div', { class: 'row norange', title: 'parts blend only with parts of the same object; different objects meet with a clean edge' },
+    h('label', { text: 'Object' }), h('div', { class: 'objrow' }, gsel, h('button', {
+      text: 'Separate', title: 'make this its own object: it can touch others but never blends or melts into them',
+      onclick: () => { p.group = newObjectName(); liveEdit(); commit(); renderPanel(); },
+    }))));
 
   const blendLabel = p.op === 'paint' ? 'Softness' : 'Blend';
   panel.append(numRow(blendLabel, () => p.blend, (v) => { p.blend = v; }, { min: 0, max: 0.5, step: 0.005, hardMin: 0, hardMax: 100, tip: p.op === 'paint' ? 'how soft the paint edge is' : 'how far the surface flows into what is above it' }));
@@ -807,6 +824,7 @@ function renderOutliner() {
   h('span', { class: 'sw', style: `background:${p.color}` }),
   h('span', { class: 'opsym op-' + p.op, text: OP_INFO[p.op].sym, title: OP_INFO[p.op].label }),
   h('span', { class: 'nm', text: p.name || TYPE_INFO[p.type].label }),
+  p.group ? h('span', { class: 'grp', text: p.group }) : null,
   h('span', { class: 'ty', text: TYPE_INFO[p.type].label.toLowerCase() }),
   h('button', {
     class: 'eye', title: p.hidden ? 'Show' : 'Hide', text: p.hidden ? '○' : '●',
@@ -1067,6 +1085,7 @@ const COMMANDS = {
     const raw = withPreset(Object.assign({}, a));
     delete raw.index;
     if (!raw.name && TYPE_INFO[raw.type]) raw.name = uniqueName(TYPE_INFO[raw.type].label);
+    if (raw.group === undefined) raw.group = newObjectName();       // agents name the object to build onto; otherwise a new one
     const { part, warnings } = partFromRaw(raw);
     const idx = Number.isInteger(a.index) ? clampN(a.index, 0, state.doc.parts.length) : state.doc.parts.length;
     state.doc.parts.splice(idx, 0, part);

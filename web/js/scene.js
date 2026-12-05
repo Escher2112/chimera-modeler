@@ -86,6 +86,7 @@ export function makePart(type, over = {}) {
     pos: [0, restHeight(type, size), 0], rot: [0, 0, 0], size,
     round: info.round ? 0.04 : 0, blend: 0.08, style: 'smooth',
     color: nextColor(), mirror: [false, false, false], hidden: false, mat: defaultMat(),
+    group: '',   // the object it belongs to: parts blend only with parts of the same object
   }, over);
 }
 
@@ -120,10 +121,10 @@ export function poolScene() {
   s.settings.exposure = 0.8;
   s.camera = { pos: [2.3, 2.1, 2.7], target: [0.35, 0.15, 0.05] };
   s.parts = [
-    makePart('box', { name: 'Pool walls', pos: [0, 0.25, 0], size: [1.2, 0.25, 0.8], round: 0.03, color: '#e9eef0', blend: 0, mat: Object.assign(defaultMat(), { rough: 0.6 }) }),
-    makePart('box', { name: 'Pool inside', op: 'subtract', pos: [0, 0.3, 0], size: [1.1, 0.4, 0.7], round: 0, color: '#e9eef0', blend: 0.02 }),
-    makePart('box', { name: 'Water', pos: [0, 0.17, 0], size: [1.095, 0.22, 0.695], round: 0, color: '#dff3f6', blend: 0, mat: presetMat('water') }),
-    makePart('sphere', { name: 'Glass ball', pos: [1.75, 0.3, 0.45], size: [0.3, 0.3, 0.3], color: '#ffffff', blend: 0, mat: presetMat('glass') }),
+    makePart('box', { name: 'Pool walls', pos: [0, 0.25, 0], size: [1.2, 0.25, 0.8], round: 0.03, color: '#e9eef0', blend: 0, mat: Object.assign(defaultMat(), { rough: 0.6 }), group: 'Pool' }),
+    makePart('box', { name: 'Pool inside', op: 'subtract', pos: [0, 0.3, 0], size: [1.1, 0.4, 0.7], round: 0, color: '#e9eef0', blend: 0.02, group: 'Pool' }),
+    makePart('box', { name: 'Water', pos: [0, 0.17, 0], size: [1.095, 0.22, 0.695], round: 0, color: '#dff3f6', blend: 0, mat: presetMat('water'), group: 'Water' }),
+    makePart('sphere', { name: 'Glass ball', pos: [1.75, 0.3, 0.45], size: [0.3, 0.3, 0.3], color: '#ffffff', blend: 0, mat: presetMat('glass'), group: 'Glass ball' }),
   ];
   return s;
 }
@@ -172,6 +173,7 @@ export function sanitizeScene(raw) {
     if (typeof p.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.color)) q.color = p.color.toLowerCase();
     if (Array.isArray(p.mirror) && p.mirror.length === 3) q.mirror = p.mirror.map(Boolean);
     if (typeof p.hidden === 'boolean') q.hidden = p.hidden;
+    if (typeof p.group === 'string') q.group = p.group.slice(0, 48);
     if (p.mat && typeof p.mat === 'object') {
       const lim = { rough: [0, 1], metal: [0, 1], glass: [0, 1], ior: [1, 3], coat: [0, 1], glow: [0, 100], waves: [0, 3], waveSize: [0.05, 20] };
       for (const [k, [a, b]] of Object.entries(lim)) if (isNum(p.mat[k])) q.mat[k] = clamp(p.mat[k], a, b);
