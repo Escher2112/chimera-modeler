@@ -9,6 +9,15 @@ import simd
 enum GizmoMode: String { case move, rotate, size }
 enum RenderMode: String { case studio, path }
 
+// a camera that can still see the scene: finite, not absurdly near or far (2026-12-05: a held SpaceMouse value flew it to
+// 1e74 m, autosave kept it, and every launch opened onto a black box with nothing to grab)
+extension OrbitCamera {
+    var isSane: Bool {
+        let p = position
+        return [p.x, p.y, p.z, target.x, target.y, target.z, distance, yaw, pitch].allSatisfy { $0.isFinite }
+            && distance > 1e-3 && distance < 1e4 && simd_length(target) < 1e5
+    }
+}
 struct OrbitCamera: Equatable {
     var target = SIMD3<Double>(0, 0.45, 0)
     var yaw = 0.65, pitch = 0.38, distance = 4.0
@@ -175,6 +184,7 @@ final class AppState: ObservableObject {
         updateUndoFlags()
         dirty = dirtyAfter
         if let c = s.camera { camera.set(pos: c.pos, target: c.target) }
+        if !camera.isSane { frameAll() }                  // a broken saved camera: show the scene instead of the void
     }
     var selectedIndex: Int? { selId.flatMap { id in doc.parts.firstIndex { $0.id == id } } }
     var selectedPart: Part? { selectedIndex.map { doc.parts[$0] } }
@@ -356,7 +366,8 @@ final class AppState: ObservableObject {
             c.distance = max(0.05, c.distance * exp(-a[2] * k * 0.6))
             c.yaw -= a[4] * k * 1.0
             c.pitch = max(-1.55, min(1.55, c.pitch + a[3] * k * 0.8))
-            camera = c
+            camera = c.isSane ? c : camera            // never fly the camera somewhere it can't come back from
+            if !camera.isSane { frameAll() }
         }
     }
     func spaceMouseAction(_ action: String) {

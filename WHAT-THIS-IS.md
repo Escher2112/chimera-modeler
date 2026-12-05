@@ -59,6 +59,13 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-05 07:35: the app was "dead" for him; fixed.** (1) His autosave held a camera 4e74 m away (flown off by the held
+SpaceMouse value the night before), so every launch showed only the studio strip light in a black void. The camera is now
+checked on load and on every SpaceMouse frame (OrbitCamera.isSane; absurd -> frame the scene). (2) The "listen to one
+listing" filter dropped every value (motion came through the other listing): removed. (3) The device matched by two rules
+was listed twice and the grab tried to take it twice (0xe00002c5): one rule now, grab 0x0, one listing. Grab is held from
+launch while the switch is on. Self-test 84/84 (two camera regression checks).
+
 **2026-12-05 00:50: TWO TEST HARNESSES (asked for at midnight: "push every button, move every knob... a virtual run").**
 - **Scenario harness:** `"Chimera Modeler" --scenarios OUTDIR` (macos/Sources/Scenarios.swift). Twenty scenes modelled through the
   same calls the buttons, menus and sliders make; after EVERY step: save+open byte-identical, undo+redo identical, a small

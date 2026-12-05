@@ -228,5 +228,24 @@ func runSpaceMouseHarness() -> (ok: Bool, lines: [String]) {
         SpaceMouse.staleAfter = keep
         check(!done, "without the stale guard a silent release leaves calibration stuck (at step \(stuckAt) of 6): the guard is what finishes it")
     }
+    // 18. a scene saved with a flown-away camera (his autosave on 2026-12-05: 4e74 m) opens framed, not onto a black void
+    do {
+        let r = SpaceMouseRig(A)
+        var d = demoScene()
+        d.camera = CameraState(pos: [-5.3e73, 1.7e73, 4.2e74], target: [2.0e53, -1.1e53, -6.8e52])
+        r.state.load(d, url: nil)
+        check(r.state.camera.isSane && r.state.camera.distance < 100, String(format: "a saved camera 4e74 m away opens framed on the scene (distance %.1f)", r.state.camera.distance))
+    }
+    // 19. even with a value stuck on (the guard off), holding zoom-out for 30 s cannot fly the camera out of reach
+    do {
+        let keep = SpaceMouse.staleAfter
+        SpaceMouse.staleAfter = 1e9
+        let r = SpaceMouseRig(D)
+        r.hold(r.motion(2, -1), 0.3)
+        r.idle(30)
+        SpaceMouse.staleAfter = keep
+        r.release()
+        check(r.state.camera.isSane, String(format: "a value stuck on for 30 s leaves the camera usable (distance %.0f)", r.state.camera.distance))
+    }
     return (allOK, lines)
 }

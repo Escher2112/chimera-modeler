@@ -104,16 +104,14 @@ final class SpaceMouse: ObservableObject {
         if startDriver() { return }
         startHID()
         // with the grab on: hold the device while the app is in front, share it again when you switch away
-        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            if self?.grab == true { self?.reopen() }
-        }
+        // with another app in front the values are ignored (setRaw); the grab itself is held from launch while it is on:
+        // releasing and re-taking it on every switch was refused by macOS (0xe00002c5, already open) on 2026-12-05
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             raw = [Double](repeating: 0, count: 6); publish()
-            if exclusive { openHID(seize: false) }
         }
     }
-    func reopen() { openHID(seize: grab && (NSApp?.isActive ?? false)) }
+    func reopen() { openHID(seize: grab) }
     private func openHID(seize: Bool) {
         guard let m = hid else { return }
         IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -193,8 +191,9 @@ final class SpaceMouse: ObservableObject {
 
     private func startHID() {
         let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-        let match: [[String: Any]] = [[kIOHIDDeviceUsagePageKey: kHIDPage_GenericDesktop, kIOHIDDeviceUsageKey: kHIDUsage_GD_MultiAxisController],
-                                      [kIOHIDVendorIDKey: 0x046D], [kIOHIDVendorIDKey: 0x256F]]
+        // ONE rule. With the vendor ids as extra rules the same SpacePilot was listed twice and the grab then tried to take it
+        // twice and was refused (0xe00002c5); with this rule alone: one listing, grab 0x0 (tested 2026-12-05 on his device)
+        let match: [[String: Any]] = [[kIOHIDDeviceUsagePageKey: kHIDPage_GenericDesktop, kIOHIDDeviceUsageKey: kHIDUsage_GD_MultiAxisController]]
         IOHIDManagerSetDeviceMatchingMultiple(m, match as CFArray)
         let ctx = Unmanaged.passUnretained(self).toOpaque()
         IOHIDManagerRegisterDeviceMatchingCallback(m, { ctx, _, _, dev in
@@ -212,7 +211,7 @@ final class SpaceMouse: ObservableObject {
         }, ctx)
         IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
         hid = m
-        openHID(seize: grab && (NSApp?.isActive ?? false))
+        openHID(seize: grab)
         via = "USB HID"
     }
     private func deviceArrived(_ dev: IOHIDDevice) {
@@ -237,7 +236,8 @@ final class SpaceMouse: ObservableObject {
     }
     private func hidValue(_ value: IOHIDValue) {
         let el = IOHIDValueGetElement(value)
-        if let d6 = dev6, !CFEqual(IOHIDElementGetDevice(el), d6) { return }   // the same device's other listing
+        // (2026-12-05: a filter here kept only the listing that arrived first; the motion came through the OTHER one, so
+        // every value was dropped and the device did nothing. Both listings carry the same values: taking both is harmless.)
         handle(page: IOHIDElementGetUsagePage(el), usage: IOHIDElementGetUsage(el), value: IOHIDValueGetIntegerValue(value))
     }
     private func handle(page: UInt32, usage: UInt32, value v: Int) {
