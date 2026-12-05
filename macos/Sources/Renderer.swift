@@ -27,6 +27,9 @@ struct Uniforms {
     var magic = SIMD4<Float>(1234.5, 0, 0, 0)
     var sunCol = SIMD4<Float>(1, 0.93, 0.84, 0)        // rgb sun colour (linear), w cloud cover
     var sky = SIMD4<Float>(1, 0, 0, 0)                 // x cloud size, y cloud seed
+    var gridO = SIMD4<Float>.zero                      // the part grid: corner, cell size
+    var gridX = SIMD4<Float>.zero                      // x margin
+    var gridN = SIMD4<Int32>.zero                      // cells per axis, w = 1 when on
 }
 // Must match `struct PTParams` in Shaders.metal (6 x 16 bytes).
 struct PTParams {
@@ -56,11 +59,16 @@ final class Renderer: NSObject, MTKViewDelegate {
     let queue: MTLCommandQueue
     private let studioPipe, presentPipe, linePipe, displayPipe, present8Pipe, display8Pipe: MTLRenderPipelineState
     private let pickPipe, ptPipe, photonPipe: MTLComputePipelineState
+    private let dnPrep, dnStep, dnFinish: MTLComputePipelineState      // the denoiser (Shaders.metal, Dammertz/SVGF)
+    private let dummyAux: MTLTexture                                      // bound when a pass keeps no denoiser sums
     private var partsBuf: MTLBuffer
     private var meshTable: MTLBuffer                      // one MeshInfoGPU per baked mesh in the scene (Mesh.swift)
     private var meshSlots: [String: Int] = [:]
     private var meshResources: [MTLResource] = []         // the meshes' buffers: every pass must declare it reads them
     private var meshVersion = -1
+    private var grid = PartGrid()
+    private var gridCells: MTLBuffer, gridList: MTLBuffer
+    var partGridEnabled = true                            // the self-test turns it off to compare
     private var packed: [SIMD4<Float>] = []
     private(set) var rows: [Int] = []
     private var bound = SIMD4<Float>.zero
@@ -78,6 +86,9 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // path tracing
     private var acc: MTLTexture?
+    private var auxA: MTLTexture?, auxB: MTLTexture?                      // the denoiser's sums beside acc
+    private var denoised: MTLTexture?
+    private var denoisedPasses = -1
     private var accVersion = -1
     private var ptRow = 0
     private(set) var ptPasses = 0                         // complete passes over every pixel = samples per pixel
@@ -127,15 +138,23 @@ final class Renderer: NSObject, MTKViewDelegate {
               let dp = pipe("fullscreenVertex", "ptDisplayFragment", .rgba16Float),
               let d8 = pipe("fullscreenVertex", "ptDisplayFragment", .rgba8Unorm),
               let pkp = compute("pickKernel"), let ptp = compute("ptKernel"), let php = compute("photonKernel"),
+              let dp1 = compute("denoisePrep"), let dp2 = compute("denoiseStep"), let dp3 = compute("denoiseFinish"),
               let pb = dev.makeBuffer(length: 1024 * 8 * 16, options: .storageModeShared),
               let cb = dev.makeBuffer(length: 1024 * 1024 * 3 * 4, options: .storageModePrivate),
               let mt = dev.makeBuffer(length: MemoryLayout<MeshInfoGPU>.stride, options: .storageModeShared),
               let hk = dev.makeBuffer(length: Renderer.hashSlots * 4, options: .storageModeShared),
               let hf = dev.makeBuffer(length: Renderer.hashSlots * 12, options: .storageModeShared) else { return nil }
         meshTable = mt; hashKeys = hk; hashFlux = hf
+        guard let gc = dev.makeBuffer(length: 16, options: .storageModeShared), let gl = dev.makeBuffer(length: 16, options: .storageModeShared) else { return nil }
+        gridCells = gc; gridList = gl
         studioPipe = sp; presentPipe = pp; present8Pipe = p8; linePipe = lp; displayPipe = dp; display8Pipe = d8
         pickPipe = pkp; ptPipe = ptp; photonPipe = php; partsBuf = pb; causBuf = cb
-        precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 14 * 16, "Uniforms layout changed: update Shaders.metal too")
+        dnPrep = dp1; dnStep = dp2; dnFinish = dp3
+        let dd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: 1, height: 1, mipmapped: false)
+        dd.usage = [.shaderRead, .shaderWrite]
+        guard let dt = dev.makeTexture(descriptor: dd) else { return nil }
+        dummyAux = dt
+        precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 17 * 16, "Uniforms layout changed: update Shaders.metal too")
         precondition(MemoryLayout<PTParams>.stride == 6 * 16, "PTParams layout changed: update Shaders.metal too")
         precondition(MemoryLayout<MeshInfoGPU>.stride == 112, "MeshInfoGPU layout changed: update MeshInfo in Shaders.metal too")
         super.init()
@@ -161,6 +180,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         packedVersion = -1
     }
     private func bindMeshes(_ enc: MTLComputeCommandEncoder) {
+        enc.setBuffer(gridCells, offset: 0, index: 7)
+        enc.setBuffer(gridList, offset: 0, index: 8)
         enc.setBuffer(meshTable, offset: 0, index: 4)
         if !meshResources.isEmpty { enc.useResources(meshResources, usage: .read) }
     }
@@ -168,6 +189,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         refreshMeshes()
         guard packedVersion != state.version else { return }
         rows = packParts(state.doc.parts, meshSlots: meshSlots, into: &packed)
+        grid = partGridEnabled ? buildPartGrid(state.doc.parts, rows: rows) : PartGrid()
+        if grid.on {
+            if let b = device.makeBuffer(bytes: grid.cells, length: grid.cells.count * 8, options: .storageModeShared) { gridCells = b }
+            if !grid.list.isEmpty, let b = device.makeBuffer(bytes: grid.list, length: grid.list.count * 4, options: .storageModeShared) { gridList = b }
+        }
         packed.withUnsafeBytes { raw in partsBuf.contents().copyMemory(from: raw.baseAddress!, byteCount: min(raw.count, partsBuf.length)) }
         bound = sceneBound(state.doc.parts)
         packedVersion = state.version
@@ -201,6 +227,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         let sc = hexToLinear(s.sunColor)
         u.sunCol = SIMD4(sc.x, sc.y, sc.z, Float(s.clouds))
         u.sky = SIMD4(Float(s.cloudSize), Float(s.cloudSeed), 0, 0)
+        if grid.on {
+            u.gridO = SIMD4(grid.origin, grid.cell); u.gridX = SIMD4(grid.margin, 0, 0, 0)
+            u.gridN = SIMD4(grid.dims.x, grid.dims.y, grid.dims.z, 1)
+        }
         return u
     }
 
@@ -294,10 +324,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             d.usage = [.shaderRead, .shaderWrite]
             d.storageMode = .private
             acc = device.makeTexture(descriptor: d)
+            auxA = device.makeTexture(descriptor: d)
+            auxB = device.makeTexture(descriptor: d)
             accVersion = -1
         }
         if accVersion != state.version, let a = acc {            // anything changed: start the picture again
             clear(a, cmd)
+            if let x = auxA { clear(x, cmd) }
+            if let y = auxB { clear(y, cmd) }
+            denoised = nil; denoisedPasses = -1
             accVersion = state.version
             ptRow = 0
             ptPasses = 0
@@ -318,10 +353,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     // a big one while most of the GPU sits idle; a time budget alone then shrinks jobs to 4 rows and the render crawls
     // (measured: 7x the cost per row). 65,536 pixels a job keeps every core busy.
     private func minRows(_ width: Int) -> Int { max(4, (65536 + width - 1) / max(width, 1)) }
-    private func encodePT(_ cmd: MTLCommandBuffer, acc: MTLTexture, rowStart: Int, rowCount: Int, uniforms u: Uniforms) {
+    private func encodePT(_ cmd: MTLCommandBuffer, acc: MTLTexture, aux: (MTLTexture, MTLTexture)? = nil, rowStart: Int, rowCount: Int, uniforms u: Uniforms) {
         guard let enc = cmd.makeComputeCommandEncoder() else { return }
         var uu = u
         var p = ptParams(rowStart: rowStart, rowCount: rowCount)
+        p.a.x = aux == nil ? 0 : 1
         enc.setComputePipelineState(ptPipe)
         enc.setBytes(&uu, length: MemoryLayout<Uniforms>.stride, index: 0)
         enc.setBuffer(partsBuf, offset: 0, index: 1)
@@ -330,6 +366,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         bindMeshes(enc)
         bindHash(enc)
         enc.setTexture(acc, index: 0)
+        enc.setTexture(aux?.0 ?? dummyAux, index: 1)
+        enc.setTexture(aux?.1 ?? dummyAux, index: 2)
         enc.dispatchThreads(MTLSize(width: acc.width, height: rowCount, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
         enc.endEncoding()
     }
@@ -367,10 +405,16 @@ final class Renderer: NSObject, MTKViewDelegate {
                     photonChunksThisPass += 1
                 } else {
                     ptRowsThisFrame = min(h - ptRow, max(minRows(w), Int(budget / max(msPerRow, 1e-4))))
-                    encodePT(cmd, acc: a, rowStart: ptRow, rowCount: ptRowsThisFrame, uniforms: u)
+                    encodePT(cmd, acc: a, aux: auxA.flatMap { x in auxB.map { (x, $0) } }, rowStart: ptRow, rowCount: ptRowsThisFrame, uniforms: u)
                     ptRow += ptRowsThisFrame
                     if ptRow >= h { ptRow = 0; ptPasses += 1; photonChunksThisPass = 0 }
                 }
+            }
+            // the cleaned-up view, refreshed each time a whole pass of samples is in
+            var shown = a
+            if state.denoise, ptPasses > 0, let x = auxA, let y = auxB {
+                if denoisedPasses != ptPasses || denoised == nil { denoised = encodeDenoise(cmd, acc: a, auxA: x, auxB: y); denoisedPasses = ptPasses }
+                if let dn = denoised { shown = dn }
             }
             var uu = u
             let rp = MTLRenderPassDescriptor()
@@ -380,7 +424,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             if let enc = cmd.makeRenderCommandEncoder(descriptor: rp) {
                 enc.setRenderPipelineState(displayPipe)
                 enc.setFragmentBytes(&uu, length: MemoryLayout<Uniforms>.stride, index: 0)
-                enc.setFragmentTexture(a, index: 0)
+                enc.setFragmentTexture(shown, index: 0)
                 enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 enc.endEncoding()
             }
@@ -442,6 +486,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentBuffer(meshTable, offset: 0, index: 4)
             enc.setFragmentBuffer(hashKeys, offset: 0, index: 5)
             enc.setFragmentBuffer(hashFlux, offset: 0, index: 6)
+            enc.setFragmentBuffer(gridCells, offset: 0, index: 7)
+            enc.setFragmentBuffer(gridList, offset: 0, index: 8)
             if !meshResources.isEmpty { enc.useResources(meshResources, usage: .read, stages: .fragment) }
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
@@ -549,14 +595,18 @@ final class Renderer: NSObject, MTKViewDelegate {
     // A path-traced picture: runs to `samples` in GPU jobs of about `budgetMs` each (never smaller than fills the GPU), so
     // even a big render never hogs the GPU in one go. duty < 1 rests between jobs: 0.5 leaves the GPU idle as long as each
     // job ran. progress(samplesDone) can stop it early by returning false.
-    func renderPath(width: Int, height: Int, samples: Int, budgetMs: Double = 40, duty: Double = 1, progress: ((Int) -> Bool)? = nil) -> CGImage? {
+    // denoise: also keep the denoiser's sums and return the cleaned picture; raw (if given) receives the picture as traced.
+    func renderPath(width: Int, height: Int, samples: Int, budgetMs: Double = 40, duty: Double = 1, denoise: Bool = false,
+                    raw: ((CGImage) -> Void)? = nil, progress: ((Int) -> Bool)? = nil) -> CGImage? {
         repackIfNeeded()
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: width, height: height, mipmapped: false)
         d.usage = [.shaderRead, .shaderWrite, .renderTarget]
         d.storageMode = .private
-        guard let a = device.makeTexture(descriptor: d), let out = rgba8Target(width, height) else { return nil }
+        guard let a = device.makeTexture(descriptor: d) else { return nil }
+        var aux: (MTLTexture, MTLTexture)? = nil
+        if denoise, let x = device.makeTexture(descriptor: d), let y = device.makeTexture(descriptor: d) { aux = (x, y) }
         let u = uniforms(width: width, height: height, quality: .final)
-        if let cmd = queue.makeCommandBuffer() { clear(a, cmd); cmd.commit() }
+        if let cmd = queue.makeCommandBuffer() { clear(a, cmd); if let (x, y) = aux { clear(x, cmd); clear(y, cmd) }; cmd.commit() }
         var row = 0, done = 0, perRow = 0.05
         var stats = (jobs: 0, gpuMs: 0.0, rows: 0)
         let wall0 = CACurrentMediaTime()
@@ -581,7 +631,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             guard let cmd = queue.makeCommandBuffer() else { break }
             let n = min(height - row, max(minRows(width), Int(budgetMs / max(perRow, 1e-4))))
-            encodePT(cmd, acc: a, rowStart: row, rowCount: n, uniforms: u)
+            encodePT(cmd, acc: a, aux: aux, rowStart: row, rowCount: n, uniforms: u)
             cmd.commit()
             cmd.waitUntilCompleted()
             let ms = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000
@@ -591,19 +641,57 @@ final class Renderer: NSObject, MTKViewDelegate {
             row += n
             if row >= height { row = 0; done += 1; if let p = progress, !p(done) { break } }
         }
-        guard let cmd = queue.makeCommandBuffer() else { return nil }
         var uu = u
-        fullscreen(cmd, display8Pipe, into: out) { enc in
-            enc.setFragmentBytes(&uu, length: MemoryLayout<Uniforms>.stride, index: 0)
-            enc.setFragmentTexture(a, index: 0)
+        func toImage(_ t: MTLTexture) -> CGImage? {
+            guard let cmd = queue.makeCommandBuffer(), let o = rgba8Target(width, height) else { return nil }
+            fullscreen(cmd, display8Pipe, into: o) { enc in
+                enc.setFragmentBytes(&uu, length: MemoryLayout<Uniforms>.stride, index: 0)
+                enc.setFragmentTexture(t, index: 0)
+            }
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            return readRGBA8(o)
         }
+        guard let (x, y) = aux else { return toImage(a) }
+        if let r = raw, let img = toImage(a) { r(img) }
+        guard let cmd = queue.makeCommandBuffer(), let dn = encodeDenoise(cmd, acc: a, auxA: x, auxB: y) else { return toImage(a) }
         cmd.commit()
         cmd.waitUntilCompleted()
-        return readRGBA8(out)
+        return toImage(dn)
+    }
+
+    // The denoiser: prep (divide out the surface colour, measure the noise and the distance's slope), five a-trous steps
+    // spreading 1, 2, 4, 8, 16 pixels, then the colour back on. Returns a texture in the accumulation layout (count 1).
+    private func encodeDenoise(_ cmd: MTLCommandBuffer, acc a: MTLTexture, auxA: MTLTexture, auxB: MTLTexture) -> MTLTexture? {
+        let w = a.width, h = a.height
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: w, height: h, mipmapped: false)
+        d.usage = [.shaderRead, .shaderWrite]
+        d.storageMode = .private
+        guard let illum = device.makeTexture(descriptor: d), let pong = device.makeTexture(descriptor: d),
+              let guide = device.makeTexture(descriptor: d), let slope = device.makeTexture(descriptor: d),
+              let out = device.makeTexture(descriptor: d) else { return nil }
+        let tg = MTLSize(width: 8, height: 8, depth: 1), grid = MTLSize(width: w, height: h, depth: 1)
+        func run(_ p: MTLComputePipelineState, _ tex: [MTLTexture], _ step: Int32? = nil) {
+            guard let enc = cmd.makeComputeCommandEncoder() else { return }
+            enc.setComputePipelineState(p)
+            for (i, t) in tex.enumerated() { enc.setTexture(t, index: i) }
+            if let s = step { var v = SIMD4<Int32>(s, 0, 0, 0); enc.setBytes(&v, length: 16, index: 0) }
+            enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+            enc.endEncoding()
+        }
+        run(dnPrep, [a, auxA, auxB, illum, guide, slope])
+        var src = illum, dst = pong
+        for i in 0..<5 {
+            run(dnStep, [src, guide, slope, dst], Int32(1 << i))
+            swap(&src, &dst)
+        }
+        run(dnFinish, [src, a, auxA, out])
+        return out
     }
     // the on-screen path-traced picture as it is now (Export image in the path-traced view)
     func capturePathNow() -> CGImage? {
-        guard let a = acc, ptPasses > 0 || ptRow > 0, let out = rgba8Target(a.width, a.height), let cmd = queue.makeCommandBuffer() else { return nil }
+        guard let a0 = acc, ptPasses > 0 || ptRow > 0, let out = rgba8Target(a0.width, a0.height), let cmd = queue.makeCommandBuffer() else { return nil }
+        let a = state.denoise ? (denoised ?? a0) : a0
         var u = uniforms(width: a.width, height: a.height, quality: .final)
         fullscreen(cmd, display8Pipe, into: out) { enc in
             enc.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)

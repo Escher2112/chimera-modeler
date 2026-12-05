@@ -306,6 +306,7 @@ struct SceneInspector: View {
             Text("Studio view").tag(RenderMode.studio); Text("Path traced").tag(RenderMode.path)
         }.pickerStyle(.segmented).labelsHidden()
         Toggle("Render flat out", isOn: $state.flatOut).help("let the path tracer use most of the GPU (the rest of the Mac gets slower)")
+        Toggle("Denoise", isOn: $state.denoise).help("clean up the path-traced picture: smooths the noise in the light but keeps edges, normals and colours")
         NumberRow(label: "Samples", value: sb(\.maxSamples), range: 16...4096, hard: 1...100000, digits: 0, tip: "the render stops refining here", commit: state.commit)
         NumberRow(label: "Bounces", value: sb(\.bounces), range: 1...16, hard: 1...16, digits: 0, tip: "glass needs 8 or more", commit: state.commit)
         NumberRow(label: "Sun size°", value: sb(\.sunSize), range: 0.25...15, hard: 0.05...45, digits: 2, tip: "a bigger sun gives softer shadows", commit: state.commit)

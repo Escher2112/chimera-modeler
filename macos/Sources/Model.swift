@@ -304,6 +304,76 @@ func objectOrder(_ parts: [Part]) -> [Int] {
     return parts.indices.filter { !parts[$0].hidden }.sorted { (first[parts[$0].group]!, $0) < (first[parts[$1].group]!, $1) }
 }
 // meshSlots: MeshRef id -> its row in the renderer's mesh table. A mesh part whose mesh isn't ready yet is left out.
+// The part grid (the shader's mapD): a box of cells over the scene, each listing (in packed order) the rows whose reach
+// (bounding sphere + blend zone) comes within `margin` of the cell; an intersecting part is listed wherever any part of its
+// object is. A part left out of a cell is therefore at least (the way out of the cell + margin) away from any point in it.
+// The box covers the ordinary parts; a few huge ones (a ground slab) don't stretch it, they are simply in every cell.
+// Off (dims 0) for small scenes, where it would cost more than it saves.
+struct PartGrid {
+    var origin = SIMD3<Float>.zero, cell: Float = 1, margin: Float = 0, dims = SIMD3<Int32>.zero
+    var cells: [SIMD2<UInt32>] = [], list: [UInt32] = []
+    var on: Bool { dims.x > 0 }
+}
+func buildPartGrid(_ parts: [Part], rows: [Int], minParts: Int = 12, targetCells: Double = 32768) -> PartGrid {
+    var g = PartGrid()
+    guard rows.count >= minParts, rows.count <= 1024 else { return g }
+    struct Reach { var c: [SIMD3<Double>]; var r: Double; var op: String; var obj: UInt32 }
+    var reach: [Reach] = []
+    var obj: UInt32 = 0
+    for (k, i) in rows.enumerated() {
+        let p = parts[i]
+        if k > 0 && parts[rows[k - 1]].group != p.group { obj += 1 }
+        let kk = max(p.blend, 0)
+        let zone = p.op == "paint" ? kk : kk * (styleZone[p.style] ?? 4)
+        reach.append(Reach(c: p.mirrorCentres.map { SIMD3($0[0], $0[1], $0[2]) }, r: p.boundRadius + zone, op: p.op, obj: obj))
+    }
+    // the box: every reach except the huge ones (over 4x the median), which would stretch the cells
+    let radii = reach.map(\.r).sorted()
+    let limit = max(radii[radii.count / 2] * 4, 1e-3)
+    var lo = SIMD3<Double>(repeating: .infinity), hi = SIMD3<Double>(repeating: -.infinity)
+    for r in reach where r.r <= limit { for c in r.c { lo = simd_min(lo, c - r.r); hi = simd_max(hi, c + r.r) } }
+    guard lo.x.isFinite else { return g }
+    let ext = simd_max(hi - lo, SIMD3(repeating: 1e-3))
+    let cell = max(cbrt(ext.x * ext.y * ext.z / targetCells), 1e-3)
+    var dims = SIMD3<Int32>(1, 1, 1)
+    for a in 0..<3 { dims[a] = Int32(min(128, max(1, Int((ext[a] / cell).rounded(.up))))) }
+    // the margin keeps the cap well above what contact shading and soft shadows probe (0.15-0.25 out from a surface)
+    let margin = max(cell, 0.3)
+    let n = Int(dims.x) * Int(dims.y) * Int(dims.z)
+    var lists = [[UInt32]](repeating: [], count: n)
+    func idx(_ x: Int, _ y: Int, _ z: Int) -> Int { (z * Int(dims.y) + y) * Int(dims.x) + x }
+    var objCells = [[Int]](repeating: [], count: Int(obj) + 1)       // which cells each object appears in
+    for (row, r) in reach.enumerated() where r.op != "intersect" {
+        let rr = r.r + margin
+        var seen = Set<Int>()
+        for c in r.c {
+            var a = SIMD3<Int>.zero, b = SIMD3<Int>.zero
+            for ax in 0..<3 {
+                a[ax] = max(0, Int(((c[ax] - rr - lo[ax]) / cell).rounded(.down)))
+                b[ax] = min(Int(dims[ax]) - 1, Int(((c[ax] + rr - lo[ax]) / cell).rounded(.down)))
+            }
+            if a.x > b.x || a.y > b.y || a.z > b.z { continue }
+            for z in a.z...b.z { for y in a.y...b.y { for x in a.x...b.x {
+                let cmin = lo + SIMD3(Double(x), Double(y), Double(z)) * cell, cmax = cmin + cell
+                let q = simd_clamp(c, cmin, cmax)
+                if simd_length(c - q) <= rr { seen.insert(idx(x, y, z)) }
+            } } }
+        }
+        for ci in seen { lists[ci].append(UInt32(row) | (r.obj << 10)); objCells[Int(r.obj)].append(ci) }
+    }
+    for (row, r) in reach.enumerated() where r.op == "intersect" {
+        for ci in Set(objCells[Int(r.obj)]) { lists[ci].append(UInt32(row) | (r.obj << 10)) }
+    }
+    g.cells.reserveCapacity(n)
+    for i in 0..<n {
+        lists[i].sort { ($0 & 1023) < ($1 & 1023) }
+        g.cells.append(SIMD2(UInt32(g.list.count), UInt32(lists[i].count)))
+        g.list += lists[i]
+    }
+    g.origin = SIMD3<Float>(lo); g.cell = Float(cell); g.margin = Float(margin); g.dims = dims
+    return g
+}
+
 func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], into out: inout [SIMD4<Float>]) -> [Int] {
     var rows: [Int] = []
     out.removeAll(keepingCapacity: true)

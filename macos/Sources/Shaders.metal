@@ -24,6 +24,9 @@ struct Uniforms {
   float4 magic;       // x = 1234.5
   float4 sunCol;      // rgb: the sun's colour (linear); w: cloud cover 0..1 (the open-sky world)
   float4 sky;         // x cloud size, y cloud pattern seed
+  float4 gridO;       // the part grid (Renderer.swift buildPartGrid): corner xyz, w one cell
+  float4 gridX;       // x the margin every left-out part is at least that far beyond its cell
+  int4 gridN;         // cells along x, y, z; w = 1 when the grid is in use
 };
 
 constant float PI = 3.14159265358979;
@@ -122,7 +125,8 @@ struct MeshInfo {
   ulong pad;
 };
 
-struct Ctx { constant Uniforms& U; device const float4* parts; device const MeshInfo* meshes; };
+// cells: per grid cell (first entry, count) into list; list entries are part row | object number << 10
+struct Ctx { constant Uniforms& U; device const float4* parts; device const MeshInfo* meshes; device const uint2* cells; device const uint* list; };
 
 inline float4 T(Ctx c, int i, int k) { return c.parts[i * 8 + k]; }
 
@@ -241,25 +245,55 @@ float partDist(Ctx c, int i, float3 v, int code) {
   return sdPrim(code & 7, q, s.xyz, r0.w);
 }
 
+// one part's step of the distance loop (add, subtract or intersect; paint never changes the distance)
+inline void partStep(Ctx c, int i, float3 p, float4 t1, int code, thread float& d) {
+  int op = (code >> 3) & 7;
+  if (op == 3) return;
+  float4 t0 = T(c, i, 0);
+  float3 v = mirrorP(p, t0.xyz, int(t0.w + 0.5)) - t0.xyz;
+  float lb = length(v) - t1.z;
+  if (op == 0 && lb >= max(d, 0.0) + t1.y) return;
+  if (op == 1 && lb >= max(-d, 0.0) + t1.y) return;
+  float b = partDist(c, i, v, code);
+  int st = (code >> 6) & 7;
+  if (op == 0) d = smin2(d, b, t1.w, st);
+  else if (op == 1) d = -smin2(-d, b, t1.w, st);
+  else d = -smin2(-d, -b, t1.w, st);
+}
+
+// The distance to the scene. With the part grid on, only the parts listed for p's cell are visited (the list keeps their
+// order and their objects); every part left out is, by construction, at least (the way out of the cell + the margin)
+// away, so the answer is capped there and can never overstate the distance. Outside the grid, every part.
+float mapDAll(Ctx c, float3 p);
 float mapD(Ctx c, float3 p) {
+  if (c.U.gridN.w == 0) return mapDAll(c, p);
+  float3 g = (p - c.U.gridO.xyz) / c.U.gridO.w;
+  int3 ci = int3(floor(g));
+  if (any(ci < 0) || any(ci >= c.U.gridN.xyz)) return mapDAll(c, p);
+  uint2 cell = c.cells[(ci.z * c.U.gridN.y + ci.y) * c.U.gridN.x + ci.x];
+  float3 f = g - float3(ci);
+  float exitD = min(min(min(f.x, f.y), f.z), min(min(1.0 - f.x, 1.0 - f.y), 1.0 - f.z)) * c.U.gridO.w;
+  float d = 1e9, dAll = 1e9;
+  uint cur = 0xFFFFFFFFu;
+  for (uint k = 0; k < cell.y; k++) {
+    uint e = c.list[cell.x + k];
+    int i = int(e & 1023u);
+    uint obj = e >> 10;
+    if (obj != cur) { dAll = min(dAll, d); d = 1e9; cur = obj; }
+    float4 t1 = T(c, i, 1);
+    partStep(c, i, p, t1, int(t1.x + 0.5), d);
+  }
+  return min(min(dAll, d), exitD + c.U.gridX.x);
+}
+
+float mapDAll(Ctx c, float3 p) {
   float d = 1e9, dAll = 1e9;     // d: the object being built; dAll: the finished objects, joined with a hard min
   int n = c.U.counts.x;
   for (int i = 0; i < n; i++) {
     float4 t1 = T(c, i, 1);
     int code = int(t1.x + 0.5);
     if ((code & 512) != 0) { dAll = min(dAll, d); d = 1e9; }   // a new object: nothing blends across objects
-    int op = (code >> 3) & 7;
-    if (op == 3) continue;
-    float4 t0 = T(c, i, 0);
-    float3 v = mirrorP(p, t0.xyz, int(t0.w + 0.5)) - t0.xyz;
-    float lb = length(v) - t1.z;
-    if (op == 0 && lb >= max(d, 0.0) + t1.y) continue;
-    if (op == 1 && lb >= max(-d, 0.0) + t1.y) continue;
-    float b = partDist(c, i, v, code);
-    int st = (code >> 6) & 7;
-    if (op == 0) d = smin2(d, b, t1.w, st);
-    else if (op == 1) d = -smin2(-d, b, t1.w, st);
-    else d = -smin2(-d, -b, t1.w, st);
+    partStep(c, i, p, t1, code, d);
   }
   return min(dAll, d);
 }
@@ -591,8 +625,9 @@ vertex VOut fullscreenVertex(uint vid [[vertex_id]]) {
 fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]],
                                constant PTParams& P [[buffer(2)]], device const float* caus [[buffer(3)]],
                                device const MeshInfo* meshes [[buffer(4)]], device const uint* hkeys [[buffer(5)]],
-                               device const float* hflux [[buffer(6)]]) {
-  Ctx c{U, parts, meshes};
+                               device const float* hflux [[buffer(6)]], device const uint2* gcells [[buffer(7)]],
+                               device const uint* glist [[buffer(8)]]) {
+  Ctx c{U, parts, meshes, gcells, glist};
   if (abs(U.magic.x - 1234.5) > 0.01) return float4(1.0, 0.0, 1.0, 1.0);   // Swift and Metal disagree about Uniforms
   float2 ndc = float2(in.position.x / U.res.x * 2.0 - 1.0, 1.0 - in.position.y / U.res.y * 2.0);
   float3 ro, rd;
@@ -624,9 +659,10 @@ fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buff
 
 // picking: one ray, answer (part row | -1 nothing | -2 floor, hit x, y, z)
 kernel void pickKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], device float4* out [[buffer(2)]],
-                       device const MeshInfo* meshes [[buffer(4)]], uint gid [[thread_position_in_grid]]) {
+                       device const MeshInfo* meshes [[buffer(4)]], device const uint2* gcells [[buffer(7)]],
+                       device const uint* glist [[buffer(8)]], uint gid [[thread_position_in_grid]]) {
   if (gid != 0) return;
-  Ctx c{U, parts, meshes};
+  Ctx c{U, parts, meshes, gcells, glist};
   float3 ro, rd;
   if (U.flags.w == 2) { ro = U.pickRo.xyz; rd = normalize(U.pickRd.xyz); }
   else cameraRay(c, U.pickNdc.xy, ro, rd);
@@ -743,9 +779,12 @@ bool occluded(Ctx c, float3 ro, float3 rd) {
   return marchS(c, ro, rd, max(tb.x, 0.0), tb.y, 1.0) > 0.0;
 }
 
+// gA, gB: the denoiser's guide, taken at the first surface that isn't glass or a mirror (what the pixel really shows,
+// through any water or reflection): its colour (gA.rgb, gA.w = 1 once set), its normal and the path's length so far (gB)
 float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const uint* hkeys, device const float* hflux,
-             float3 ro, float3 rd, thread uint& seed) {
+             float3 ro, float3 rd, thread uint& seed, thread float4& gA, thread float4& gB) {
   float3 L = float3(0.0), thr = float3(1.0);
+  float travelled = 0.0;
   // covered: the last diffuse bounce took its caustics from a photon map (the floor's, or the grid), so sunlight reached
   // from there through glass or a mirror is already counted and mustn't be counted again
   bool inside = false, lastSpec = true, covered = false;
@@ -766,6 +805,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       }
     }
     if (tH < 0.0 && tF < 0.0) {
+      if (gA.w == 0.0) { gA = float4(1.0, 1.0, 1.0, 1.0); gB = float4(-rd, 1e4); }   // the sky: nothing to divide out
       float3 e = envSky(c, rd);
       bool viaMap = covered;
       if (lastSpec && !viaMap && c.U.powers.x > 0.0 && env != 3 && dot(rd, sd) > c.U.lightDir.w) e += sunRad(c);
@@ -788,6 +828,11 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       n = waveNormal(calcNormal(c, p, clamp(0.5 * c.U.res.z * t, 2e-4, 5e-3)), p, m);
     }
     if (m.glow > 0.0 && !inside) L += thr * m.col * m.glow;
+    travelled += t;
+    if (gA.w == 0.0 && (isFloor || !(inside || m.glass > 0.5 || (m.metal > 0.5 && m.rough < 0.2)))) {
+      gA = float4(max(m.col, float3(0.02)), 1.0);
+      gB = float4(n, travelled);
+    }
     float3 wo = -rd;
     float eps = max(2e-3, c.U.res.z * t);
     if (!isFloor && (inside || (m.glass > 0.0 && rnd(seed) < m.glass))) {
@@ -872,11 +917,13 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
 kernel void ptKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], constant PTParams& P [[buffer(2)]],
                      device const float* caus [[buffer(3)]], device const MeshInfo* meshes [[buffer(4)]],
                      device const uint* hkeys [[buffer(5)]], device const float* hflux [[buffer(6)]],
-                     texture2d<float, access::read_write> acc [[texture(0)]], uint2 gid [[thread_position_in_grid]]) {
+                     device const uint2* gcells [[buffer(7)]], device const uint* glist [[buffer(8)]],
+                     texture2d<float, access::read_write> acc [[texture(0)]], texture2d<float, access::read_write> auxA [[texture(1)]],
+                     texture2d<float, access::read_write> auxB [[texture(2)]], uint2 gid [[thread_position_in_grid]]) {
   uint w = acc.get_width(), h = acc.get_height();
   uint x = gid.x, y = gid.y + uint(P.a.z);
   if (x >= w || y >= h || int(gid.y) >= P.a.w) return;
-  Ctx c{U, parts, meshes};
+  Ctx c{U, parts, meshes, gcells, glist};
   float4 prev = acc.read(uint2(x, y));
   uint seed = pcg(x + pcg(y + pcg(uint(prev.a) * 7919u + 13u)));
   float3 ro, rd;
@@ -893,11 +940,85 @@ kernel void ptKernel(constant Uniforms& U [[buffer(0)]], device const float4* pa
       rd = normalize(focusP - ro);
     }
   }
-  float3 L = trace(c, P, caus, hkeys, hflux, ro, rd, seed);
+  float4 gA = float4(0.0), gB = float4(0.0);
+  float3 L = trace(c, P, caus, hkeys, hflux, ro, rd, seed, gA, gB);
   if (any(isnan(L)) || any(isinf(L))) L = float3(0.0);
   float mx = max(L.r, max(L.g, L.b));
   if (mx > P.b.z) L *= P.b.z / mx;
   acc.write(prev + float4(L, 1.0), uint2(x, y));
+  if (P.a.x == 1) {                                        // the denoiser's sums: guide colour + brightness squared, normal + distance
+    float l = dot(L, float3(0.2126, 0.7152, 0.0722));
+    auxA.write(auxA.read(uint2(x, y)) + float4(gA.rgb, l * l), uint2(x, y));
+    auxB.write(auxB.read(uint2(x, y)) + gB, uint2(x, y));
+  }
+}
+
+// ======================================================================== the denoiser
+// Edge-avoiding a-trous wavelet filter (Dammertz et al. 2010), with the variance-guided brightness test of SVGF (Schied et
+// al. 2017), spatial only. The surface colour is divided out first so the filter blurs light, not texture, and put back at
+// the end. Weights: the 5x5 B3-spline kernel, spread 1, 2, 4, 8, 16 pixels; normals must agree; distances must agree up
+// to what the distance's own slope across the screen predicts; brightness must agree within the noise measured there.
+inline float lumOf(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+// illum: light with the colour divided out (rgb), and the noise of its mean (a: the variance of the pixel's mean);
+// guide: normal, distance; slope: the distance's change per pixel in x and y
+kernel void denoisePrep(texture2d<float, access::read> acc [[texture(0)]], texture2d<float, access::read> auxA [[texture(1)]],
+                        texture2d<float, access::read> auxB [[texture(2)]], texture2d<float, access::write> illum [[texture(3)]],
+                        texture2d<float, access::write> guide [[texture(4)]], texture2d<float, access::write> slope [[texture(5)]],
+                        uint2 gid [[thread_position_in_grid]]) {
+  uint w = acc.get_width(), h = acc.get_height();
+  if (gid.x >= w || gid.y >= h) return;
+  float4 a = acc.read(gid), x = auxA.read(gid), y = auxB.read(gid);
+  float n = max(a.a, 1.0);
+  float3 mean = a.rgb / n, alb = max(x.rgb / n, float3(0.02));
+  float l = lumOf(mean);
+  float varMean = max(x.a / n - l * l, 0.0) / n;
+  float la = max(lumOf(alb), 0.02);
+  illum.write(float4(mean / alb, varMean / (la * la)), gid);
+  float3 nn = length(y.xyz) > 1e-6 ? normalize(y.xyz) : float3(0.0, 0.0, 1.0);
+  float z = y.w / n;
+  guide.write(float4(nn, z), gid);
+  float zr = auxB.read(uint2(min(gid.x + 1, w - 1), gid.y)).w / max(acc.read(uint2(min(gid.x + 1, w - 1), gid.y)).a, 1.0);
+  float zl = auxB.read(uint2(gid.x > 0 ? gid.x - 1 : 0, gid.y)).w / max(acc.read(uint2(gid.x > 0 ? gid.x - 1 : 0, gid.y)).a, 1.0);
+  float zd = auxB.read(uint2(gid.x, min(gid.y + 1, h - 1))).w / max(acc.read(uint2(gid.x, min(gid.y + 1, h - 1))).a, 1.0);
+  float zu = auxB.read(uint2(gid.x, gid.y > 0 ? gid.y - 1 : 0)).w / max(acc.read(uint2(gid.x, gid.y > 0 ? gid.y - 1 : 0)).a, 1.0);
+  slope.write(float4(min(abs(zr - z), abs(z - zl)), min(abs(zd - z), abs(z - zu)), 0.0, 0.0), gid);
+}
+
+kernel void denoiseStep(texture2d<float, access::read> src [[texture(0)]], texture2d<float, access::read> guide [[texture(1)]],
+                        texture2d<float, access::read> slope [[texture(2)]], texture2d<float, access::write> dst [[texture(3)]],
+                        constant int4& step [[buffer(0)]], uint2 gid [[thread_position_in_grid]]) {
+  int w = int(src.get_width()), h = int(src.get_height());
+  if (int(gid.x) >= w || int(gid.y) >= h) return;
+  const float kern[5] = {1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0};
+  float4 cp = src.read(gid), gp = guide.read(gid);
+  float2 sp = slope.read(gid).xy;
+  float lp = lumOf(cp.rgb);
+  float sigL = 4.0 * sqrt(max(cp.a, 0.0)) + 1e-4;
+  float3 sum = float3(0.0); float wsum = 0.0, vsum = 0.0;
+  int s = step.x;
+  for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
+    int2 q = int2(gid) + int2(i, j) * s;
+    if (q.x < 0 || q.y < 0 || q.x >= w || q.y >= h) continue;
+    float4 cq = src.read(uint2(q)), gq = guide.read(uint2(q));
+    float wn = pow(max(dot(gp.xyz, gq.xyz), 0.0), 32.0);
+    float zTol = (abs(float(i * s)) * sp.x + abs(float(j * s)) * sp.y) * 1.5 + gp.w * 0.002 + 1e-4;
+    float wz = exp(-abs(gp.w - gq.w) / zTol);
+    float wl = exp(-abs(lp - lumOf(cq.rgb)) / sigL);
+    float wgt = kern[i + 2] * kern[j + 2] * wn * wz * wl;
+    sum += cq.rgb * wgt; wsum += wgt; vsum += cq.a * wgt * wgt;
+  }
+  dst.write(wsum > 1e-9 ? float4(sum / wsum, vsum / (wsum * wsum)) : cp, gid);
+}
+
+// back to colour, written like an accumulation (rgb, count 1) so the usual display shows it
+kernel void denoiseFinish(texture2d<float, access::read> illum [[texture(0)]], texture2d<float, access::read> acc [[texture(1)]],
+                          texture2d<float, access::read> auxA [[texture(2)]], texture2d<float, access::write> out [[texture(3)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+  if (gid.x >= out.get_width() || gid.y >= out.get_height()) return;
+  float n = max(acc.read(gid).a, 1.0);
+  float3 alb = max(auxA.read(gid).rgb / n, float3(0.02));
+  out.write(float4(illum.read(gid).rgb * alb, 1.0), gid);
 }
 
 fragment float4 ptDisplayFragment(VOut in [[stage_in]], constant Uniforms& U [[buffer(0)]], texture2d<float> acc [[texture(0)]]) {
@@ -909,9 +1030,10 @@ fragment float4 ptDisplayFragment(VOut in [[stage_in]], constant Uniforms& U [[b
 kernel void photonKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], constant PTParams& P [[buffer(2)]],
                          device atomic_float* caus [[buffer(3)]], device const MeshInfo* meshes [[buffer(4)]],
                          device atomic_uint* hkeys [[buffer(5)]], device atomic_float* hflux [[buffer(6)]],
+                         device const uint2* gcells [[buffer(7)]], device const uint* glist [[buffer(8)]],
                          uint gid [[thread_position_in_grid]]) {
   if (int(gid) >= P.a.w) return;
-  Ctx c{U, parts, meshes};
+  Ctx c{U, parts, meshes, gcells, glist};
   int grid = P.a.x;
   int id = int(gid) + P.a.z;
   uint seed = pcg(uint(id) * 9781u + pcg(uint(P.a.y) * 6271u + 17u));

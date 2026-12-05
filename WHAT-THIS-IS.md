@@ -103,6 +103,12 @@ version for any computer.
   grid's area estimate). `Plant.swift`: presets palm, bush (ABOP fig. 1.25), fern, reeds, cypress; leaves and blossoms are
   thin closed slabs so they bake cleanly. Roman Daydream remake: a fluted Ionic column and a brass urn generated as meshes
   (examples/roman/architecture.py), 34 parts, 12 meshes.
+- 2026-12-04 23:00-23:20: **the speed-ups.** (1) The part grid (Model.swift `buildPartGrid`, Shaders.metal `mapD`): each
+  cell lists the parts that reach it; mapD visits only those and caps its answer at (way out of the cell + margin), which
+  is exact. 61/61, grid on vs off agree to 0.00007. Measured: orrery 17% faster, atelier and Roman Daydream no change
+  (their cost is the mesh lookups, not the part loop). (2) The denoiser (`denoisePrep` / `denoiseStep` x5 /
+  `denoiseFinish`): Roman Daydream at 32 samples denoised looks clean (docs/denoise-32-samples.png); that frame took 93 s
+  at 960x720 flat out. Next real speed-up for mesh scenes: bricks in a 3D texture (one filtered fetch instead of eight reads).
 - Known risk, not yet seen: inside the grid, bricks far from the surface use the coarse corner values, which can overstate
   the distance by up to about 7 cells; a part thinner than that, seen edge-on, could be stepped over. Fix if it shows:
   keep more bricks, or step by the coarse value minus its error bound.

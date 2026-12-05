@@ -68,6 +68,7 @@ final class AppState: ObservableObject {
     private(set) var docVersion = 0                    // the scene itself changed (not just the camera): caustics start again
     @Published var renderMode: RenderMode = .studio { didSet { touch() } }
     @Published var flatOut = false { didSet { touch() } }   // path tracing may use most of the GPU
+    @Published var denoise = true { didSet { touch() } }    // show the path-traced view cleaned up (Renderer encodeDenoise)
     @Published var selId: String? { didSet { touch() } }
     @Published var gizmoMode: GizmoMode = .move { didSet { touch() } }
     @Published var localAxes = false { didSet { touch() } }

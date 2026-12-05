@@ -80,11 +80,16 @@ panels, the path tracer and caustics (press P), and two things only it can do so
   fronds, and the result is a mesh part. Every seed is a different plant of the same kind.
 - **Caustics on any surface.** Photons that pass through glass or water, or bounce off a mirror, land in a 3D hash grid
   as well as on the floor, so a pool throws rippled light up a wall and onto columns.
+- **A denoiser.** An edge-avoiding filter (Dammertz 2010, with SVGF's noise-guided brightness test) cleans the
+  path-traced picture: it smooths the light but stops at edges, normals and real changes in brightness, and puts the
+  surface colours back after, so 32 samples look like a few hundred. On in the app by default; `--denoise` headless.
+
+  ![32 samples as traced, and denoised](docs/denoise-32-samples.png)
 - **Golden hour and clouds.** A sun colour, and in the open-sky world procedural clouds and a sky that warms toward
   the horizon as the sun gets low.
 
-Headless: `"Chimera Modeler" --selftest out.txt` (60 checks), `--capture out.png --scene file.json --size 1600x1000
-[--path samples] [--gentle]`, `--bake mesh.stl --res 2048`, `--plant palm --seed 7 --out folder`.
+Headless: `"Chimera Modeler" --selftest out.txt` (61 checks), `--capture out.png --scene file.json --size 1600x1000
+[--path samples] [--gentle] [--denoise]`, `--bake mesh.stl --res 2048`, `--plant palm --seed 7 --out folder`.
 
 ## Driving it from scripts and AI agents
 

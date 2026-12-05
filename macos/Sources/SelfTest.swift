@@ -72,10 +72,18 @@ enum Headless {
             if let j = args.firstIndex(of: "--path"), j + 1 < args.count { samples = Int(args[j + 1]) ?? 256 }
             // --gentle: shorter GPU jobs with an equal rest after each, so a long render leaves the Mac usable (about 2x slower)
             let gentle = args.contains("--gentle")
+            // --denoise: write the cleaned picture to out.png and the picture as traced to out-noisy.png
+            let denoise = args.contains("--denoise")
             let budget = gentle ? 30.0 : 60.0, duty = gentle ? 0.5 : 1.0
             let t0 = Date()
-            guard let r = makeRenderer(state),
-                  let img = samples > 0 ? r.renderPath(width: w, height: h, samples: samples, budgetMs: budget, duty: duty, progress: { done in
+            guard let r = makeRenderer(state).map({ r -> Renderer in
+                      if ProcessInfo.processInfo.environment["CHIMERA_NOGRID"] != nil { r.partGridEnabled = false }   // for timing comparisons
+                      return r }),
+                  let img = samples > 0 ? r.renderPath(width: w, height: h, samples: samples, budgetMs: budget, duty: duty, denoise: denoise, raw: { img in
+                      if let data = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) {
+                          try? data.write(to: URL(fileURLWithPath: (out as NSString).deletingPathExtension + "-noisy.png"))
+                      }
+                  }, progress: { done in
                       if done % 64 == 0 { print(String(format: "  %d of %d samples, %.0f s", done, samples, Date().timeIntervalSince(t0))); fflush(stdout) }
                       return true
                   }) : r.capture(width: w, height: h),
@@ -301,6 +309,39 @@ enum Headless {
             try? FileManager.default.removeItem(at: dir)
             allOK = allOK && readOK
             lines.append("\(readOK ? "ok  " : "FAIL") mesh readers: binary STL, text STL, OBJ, text PLY, binary PLY (\(report.joined(separator: ", ")))")
+        }
+        // the part grid: a scene big enough to use it (blends, a cut, an object clipped by an intersect, a huge slab), forty
+        // rays cast with the grid on and with it off must land on the same points
+        do {
+            var ps: [Part] = [P("box") { $0.size = [60, 0.2, 60]; $0.pos = [0, -0.4, 0]; $0.group = "slab" }]
+            var rng = SystemRandomNumberGenerator()
+            func r(_ a: Double, _ b: Double) -> Double { Double.random(in: a...b, using: &rng) }
+            for k in 0..<18 {
+                ps.append(P(k % 3 == 0 ? "box" : "sphere") { p in
+                    p.size = [0.25, 0.2, 0.15].map { $0 * (0.6 + 0.6 * Double(k % 4) / 3) }
+                    p.pos = [r(-2.5, 2.5), r(0, 1.2), r(-2.5, 2.5)]; p.rot = [r(0, 90), r(0, 90), 0]
+                    p.blend = k % 2 == 0 ? 0.08 : 0; p.group = "g\(k / 3)"
+                })
+            }
+            ps.append(P("sphere") { $0.op = "subtract"; $0.size = [0.3, 0.3, 0.3]; $0.pos = ps[2].pos; $0.group = ps[2].group })
+            ps.append(P("box") { $0.op = "intersect"; $0.size = [0.18, 2, 0.18]; $0.pos = ps[4].pos; $0.group = ps[4].group })
+            state.doc.parts = ps
+            var worst = 0.0, misses = 0
+            for k in 0..<40 {
+                let ro = SIMD3<Double>(r(-4, 4), r(2, 4), r(3, 6)), target = SIMD3<Double>(r(-2.5, 2.5), r(0, 1), r(-2.5, 2.5))
+                let rd = simd_normalize(target - ro)
+                renderer.partGridEnabled = true; state.touch()
+                let a = renderer.pick(ro: ro, rd: rd)
+                renderer.partGridEnabled = false; state.touch()
+                let b = renderer.pick(ro: ro, rd: rd)
+                if a.kind != b.kind || a.index != b.index { misses += 1; continue }
+                if let pa = a.point, let pb = b.point { worst = max(worst, simd_length(pa - pb)) }
+                _ = k
+            }
+            renderer.partGridEnabled = true; state.touch()
+            let ok = misses == 0 && worst < 2e-3
+            allOK = allOK && ok
+            lines.append(String(format: "%@ part grid: 40 rays through 21 parts, grid on vs off: %d disagree, worst %.5f  want 0, < 0.002", ok ? "ok  " : "FAIL", misses, worst))
         }
         // the scene file format: decode a scene written by the web version's format rules, including a bad part
         let json = #"{"format":"chimera-sdf","version":1,"parts":[{"type":"sphere","pos":[0,1,0],"mat":{"rough":0.2,"glass":1}},{"type":"blob"},{"type":"box","size":[1,2,3],"op":"subtract"}]}"#
