@@ -361,6 +361,15 @@ enum Headless {
             allOK = allOK && ok
             lines.append(String(format: "%@ part grid: 40 rays through 21 parts, grid on vs off: %d disagree, worst %.5f  want 0, < 0.002", ok ? "ok  " : "FAIL", misses, worst))
         }
+        // undo compares encoded snapshots: they must be the same bytes every time (they were not, 2026-12-05)
+        do {
+            state.doc = demoScene()
+            state.doc.materials = starterMaterials()
+            state.doc.lights = [Light("area", name: "panel", pos: [0, 2.5, 0], power: 100)]
+            let ok = state.snapshotIsStable()
+            allOK = allOK && ok
+            lines.append("\(ok ? "ok  " : "FAIL") undo snapshot: the same scene encodes to the same bytes 20 times (17 materials, a light)")
+        }
         // the SpaceMouse, driven by a virtual SpacePilot (SpaceMouseTests.swift)
         let smh = runSpaceMouseHarness()
         allOK = allOK && smh.ok
@@ -412,6 +421,47 @@ enum Headless {
         furnace("furnace: clear glass ball ~1", env: 3, mat: Mat(rough: 0, glass: 1, ior: 1.5), color: "#ffffff", 0.95, 1.03)
         furnace("furnace: rough metal ball <= 1", env: 3, mat: Mat(rough: 0.6, metal: 1), color: "#ffffff", 0.8, 1.03)
         furnace("glowing ball gives its glow (dark world)", env: 2, mat: Mat(rough: 1, glow: 2), color: "#ffffff", 1.95, 2.1)
+        // lights, against physics: a white matte slab whose top is at y = 0, lit only by the scene's lights (dark world, no
+        // sun). The surface's reflectance: diffuse (1 - F0) / pi plus a rough GGX lobe at normal incidence F0 / (4 pi), F0 = 0.04
+        do {
+            let f = (1 - 0.04) / Double.pi + 0.04 / (4 * Double.pi)
+            func probe(_ lights: [Light], ro: SIMD3<Double> = SIMD3(0, 1, 0), rd: SIMD3<Double> = SIMD3(0, -1, 0), samples: Int = 1024) -> Double {
+                state.doc.parts = [P("box") { $0.size = [3, 0.5, 3]; $0.pos = [0, -0.5, 0]; $0.mat = Mat(rough: 1); $0.color = "#ffffff" }]
+                state.doc.lights = lights
+                let v = renderer.ptProbe(ro: ro, rd: rd, samples: samples) { u in u.flags.z = 2; u.flags.x = 0; u.powers.x = 0; u.powers.y = 0 }
+                return Double(v.x + v.y + v.z) / 3
+            }
+            var bulb = Light("point", name: "bulb", pos: [0, 2, 0], power: 100); bulb.radius = 0
+            let E = 100 / (4 * Double.pi) / 4
+            let got = probe([bulb]), want = f * E
+            var ok = abs(got / want - 1) < 0.02
+            lines.append(String(format: "%@ lights: a 100 W bulb 2 m above white matte gives E = P/(4 pi d^2): radiance got %.4f want %.4f", ok ? "ok  " : "FAIL", got, want))
+            allOK = allOK && ok
+            // a 1 m square panel of 100 W, 2 m up, facing down: its irradiance at the point below, integrated numerically
+            var panel = Light("area", name: "panel", pos: [0, 2, 0], power: 100); panel.size = [1, 1]; panel.visible = false
+            let Le = 100 / Double.pi, h = 2.0, n = 400
+            var Ea = 0.0
+            for i in 0..<n { for j in 0..<n {
+                let x = (Double(i) + 0.5) / Double(n) - 0.5, z = (Double(j) + 0.5) / Double(n) - 0.5, d2 = x * x + z * z + h * h
+                Ea += Le * (h * h / d2) / d2 / Double(n * n)          // cos at the panel x cos at the floor = h^2 / d^2
+            } }
+            let gotA = probe([panel], samples: 4096), wantA = f * Ea
+            ok = abs(gotA / wantA - 1) < 0.03
+            lines.append(String(format: "%@ lights: a 1 m square 100 W panel 2 m up, integrated: radiance got %.4f want %.4f", ok ? "ok  " : "FAIL", gotA, wantA))
+            allOK = allOK && ok
+            var spot = Light("spot", name: "spot", pos: [0, 2, 0], power: 100); spot.radius = 0; spot.cone = 20; spot.softEdge = 4
+            let inBeam = probe([spot]), outBeam = probe([spot], ro: SIMD3(1.5, 1, 0))
+            ok = abs(inBeam / want - 1) < 0.02 && outBeam < 1e-4
+            lines.append(String(format: "%@ lights: a 20-degree spot lights the spot below like the bulb (%.4f) and nothing 37 degrees out (%.5f)", ok ? "ok  " : "FAIL", inBeam, outBeam))
+            allOK = allOK && ok
+            // (10 W: a sample is capped at the firefly limit, 20, and a 100 W panel seen head-on is 31.8; both are pure white)
+            panel.visible = true; panel.power = 10
+            let seen = probe([panel], ro: SIMD3(0, 1, 0), rd: SIMD3(0, 1, 0), samples: 64)
+            ok = abs(seen / (Le / 10) - 1) < 0.01
+            lines.append(String(format: "%@ lights: a 10 W panel seen straight on glows with its radiance P/(pi area): got %.3f want %.3f", ok ? "ok  " : "FAIL", seen, Le / 10))
+            allOK = allOK && ok
+            state.doc.lights = []
+        }
         // the caustic map's energy: a sheet of IOR-1 'glass' under an overhead sun lands as plain sunlight, 3 x (1, 0.93, 0.84)
         state.doc.settings.floor = true; state.doc.settings.lightEl = 90; state.doc.settings.sunPower = 1; state.doc.settings.sunSize = 0.5
         state.doc.parts = [P("box") { $0.size = [0.6, 0.04, 0.6]; $0.pos = [0, 0.6, 0]; $0.color = "#ffffff"; $0.mat = Mat(rough: 0, glass: 1, ior: 1) }]

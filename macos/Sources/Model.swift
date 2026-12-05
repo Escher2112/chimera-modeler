@@ -45,6 +45,7 @@ func newId() -> String { "p" + String(UUID().uuidString.lowercased().replacingOc
 
 private extension KeyedDecodingContainer {
     func num(_ k: Key) -> Double? { (try? decodeIfPresent(Double.self, forKey: k)) ?? nil }
+    func nums(_ k: Key) -> [Double]? { ((try? decodeIfPresent([Double].self, forKey: k)) ?? nil).map { $0.map { $0.isFinite ? $0 : 0 } } }
     func str(_ k: Key) -> String? { (try? decodeIfPresent(String.self, forKey: k)) ?? nil }
     func bool(_ k: Key) -> Bool? { (try? decodeIfPresent(Bool.self, forKey: k)) ?? nil }
     func vec3(_ k: Key) -> [Double]? {
@@ -133,6 +134,106 @@ struct MaterialDef: Codable, Equatable, Identifiable {
         bump = clampD(c.num(.bump) ?? 0, -5, 5); sheen = clampD(c.num(.sheen) ?? 0, 0, 1); subsurface = clampD(c.num(.subsurface) ?? 0, 0, 100)
         layers = Array((((try? c.decodeIfPresent([MaterialLayer].self, forKey: .layers)) ?? nil) ?? []).prefix(4))
     }
+}
+
+// ------------------------------------------------------------ lights (POV-Ray style: point, spot, area)
+// Power is in watts, all of it turned into light. A point or spot light of P watts sends P / 4pi watts per steradian; an
+// area light (a one-sided rectangle, a perfect diffuser) has radiance P / (pi * area). A spot or area light shines along its
+// own -Y (straight down at rotation 0,0,0). A light attached to a part (`part`) has pos and rot relative to that part.
+let lightTypes = ["point", "spot", "area"]
+struct Light: Codable, Equatable, Identifiable {
+    var id = newId()
+    var name = "Light"
+    var type = "point"
+    var pos: [Double] = [0, 2.5, 0]
+    var rot: [Double] = [0, 0, 0]
+    var color = "#ffffff"
+    var kelvin = 0.0                    // > 0: the colour comes from this temperature (2700 warm bulb, 4000 neutral, 6500 daylight)
+    var power = 100.0
+    var radius = 0.04                   // point and spot: the bulb's radius (soft shadows; 0 = sharp)
+    var cone = 30.0                     // spot: half angle of the beam, degrees
+    var softEdge = 8.0                  // spot: the degrees over which the beam fades at its edge
+    var size: [Double] = [0.6, 0.6]     // area: width (its X) and depth (its Z), metres
+    var cells: [Int] = [4, 4]           // area: sampling cells across and along (stratified light samples)
+    var visible = true                  // the camera sees the glowing bulb or panel
+    var hidden = false                  // switched off
+    var part = ""
+    init() {}
+    init(_ type: String, name: String, pos: [Double], power: Double) { self.type = type; self.name = name; self.pos = pos; self.power = power }
+    enum CodingKeys: String, CodingKey { case id, name, type, pos, rot, color, kelvin, power, radius, cone, softEdge, size, cells, visible, hidden, part }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = String((c.str(.id) ?? newId()).prefix(32)); name = String((c.str(.name) ?? "Light").prefix(48))
+        if let v = c.str(.type), lightTypes.contains(v) { type = v }
+        if let v = c.nums(.pos), v.count == 3 { pos = v }
+        if let v = c.nums(.rot), v.count == 3 { rot = v }
+        if let v = c.str(.color), v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { color = v.lowercased() }
+        kelvin = clampD(c.num(.kelvin) ?? 0, 0, 40000); power = clampD(c.num(.power) ?? 100, 0, 1e7)
+        radius = clampD(c.num(.radius) ?? 0.04, 0, 100); cone = clampD(c.num(.cone) ?? 30, 0.5, 89); softEdge = clampD(c.num(.softEdge) ?? 8, 0, 89)
+        if let v = c.nums(.size), v.count == 2 { size = v.map { clampD($0, 0.001, 1000) } }
+        if let v = ((try? c.decodeIfPresent([Int].self, forKey: .cells)) ?? nil), v.count == 2 { cells = v.map { max(1, min(16, $0)) } }
+        visible = c.bool(.visible) ?? true; hidden = c.bool(.hidden) ?? false; part = String((c.str(.part) ?? "").prefix(32))
+    }
+}
+// A black body's colour at a temperature, as sRGB 0...1, brightest channel 1. Tanner Helland's curve fit (2012), from
+// recall: an approximation, good to a few percent, which is all a light's tint needs.
+func kelvinRGB(_ k: Double) -> SIMD3<Double> {
+    let t = max(1000, min(40000, k)) / 100
+    let r = t <= 66 ? 255 : 329.698727446 * pow(t - 60, -0.1332047592)
+    let g = t <= 66 ? 99.4708025861 * log(t) - 161.1195681661 : 288.1221695283 * pow(t - 60, -0.0755148492)
+    let b = t >= 66 ? 255 : (t <= 19 ? 0 : 138.5177312231 * log(t - 10) - 305.0447927307)
+    let v = SIMD3(r, g, b).clamped(lowerBound: .zero, upperBound: SIMD3(repeating: 255)) / 255
+    return v / max(v.max(), 1e-6)
+}
+func lightLinearColor(_ l: Light) -> SIMD3<Float> {
+    if l.kelvin > 0 {
+        let s = kelvinRGB(l.kelvin)
+        func lin(_ c: Double) -> Float { Float(c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)) }
+        return SIMD3(lin(s.x), lin(s.y), lin(s.z))
+    }
+    return hexToLinear(l.color)
+}
+// Where a light really is: attached lights follow their part's position and turn.
+func lightWorld(_ l: Light, parts: [Part]) -> (pos: SIMD3<Double>, R: [[Double]]) {
+    let Rl = rotationXYZ(l.rot)
+    let lp = SIMD3(l.pos[0], l.pos[1], l.pos[2])
+    guard !l.part.isEmpty, let p = parts.first(where: { $0.id == l.part }) else { return (lp, Rl) }
+    let Rp = rotationXYZ(p.rot)
+    func mul(_ A: [[Double]], _ v: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(A[0][0] * v.x + A[0][1] * v.y + A[0][2] * v.z, A[1][0] * v.x + A[1][1] * v.y + A[1][2] * v.z, A[2][0] * v.x + A[2][1] * v.y + A[2][2] * v.z)
+    }
+    let R = (0..<3).map { i in (0..<3).map { j in (0..<3).reduce(0.0) { $0 + Rp[i][$1] * Rl[$1][j] } } }
+    return (SIMD3(p.pos[0], p.pos[1], p.pos[2]) + mul(Rp, lp), R)
+}
+// The GPU light table, after everything else in the parts buffer: 5 float4 per light (Shaders.metal lightAt).
+//  0 position, type (0 point 1 spot 2 area)   1 direction it shines (unit), bulb radius
+//  2 emitted: point/spot intensity (W/sr) or area radiance, per colour channel; w = 1 visible to the camera
+//  3 spot: cos of the outer and inner edge; area: its X axis times half the width, half the depth
+//  4 area: cells across, cells along
+func appendLights(_ lights: [Light], parts: [Part], to out: inout [SIMD4<Float>]) -> (first: Int, count: Int) {
+    let first = out.count
+    var n = 0
+    for l in lights where !l.hidden && l.power > 0 && (l.part.isEmpty || parts.contains { $0.id == l.part && !$0.hidden }) {
+        let (p, R) = lightWorld(l, parts: parts)
+        let down = SIMD3(-R[0][1], -R[1][1], -R[2][1]), xAxis = SIMD3(R[0][0], R[1][0], R[2][0])
+        let col = lightLinearColor(l)
+        let f = { (v: Double) in Float(v) }
+        let t = Float(lightTypes.firstIndex(of: l.type) ?? 0)
+        let area = l.size[0] * l.size[1]
+        let e = l.type == "area" ? l.power / (.pi * max(area, 1e-6)) : l.power / (4 * .pi)
+        out.append(SIMD4(f(p.x), f(p.y), f(p.z), t))
+        out.append(SIMD4(SIMD3<Float>(simd_normalize(down)), f(l.radius)))
+        out.append(SIMD4(col * f(e), l.visible ? 1 : 0))
+        if l.type == "spot" {
+            let outer = l.cone * .pi / 180, inner = max(l.cone - l.softEdge, 0) * .pi / 180
+            out.append(SIMD4(f(cos(outer)), f(cos(inner)), 0, 0))
+        } else {
+            out.append(SIMD4(SIMD3<Float>(simd_normalize(xAxis)) * f(l.size[0] / 2), f(l.size[1] / 2)))
+        }
+        out.append(SIMD4(Float(l.cells[0]), Float(l.cells[1]), 0, 0))
+        n += 1
+    }
+    return (first, n)
 }
 
 struct MatPreset { let key: String; let label: String; let mat: Mat; let color: String? }
@@ -268,8 +369,9 @@ struct SceneDoc: Codable, Equatable {
     var parts: [Part] = []
     var meshes: [MeshRef] = []            // the mesh files the scene's mesh parts use
     var materials: [MaterialDef] = []     // the scene's material library
+    var lights: [Light] = []              // point, spot and area lights
     init() {}
-    enum CodingKeys: String, CodingKey { case format, version, name, settings, camera, parts, meshes, materials }
+    enum CodingKeys: String, CodingKey { case format, version, name, settings, camera, parts, meshes, materials, lights }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         name = String((c.str(.name) ?? "").prefix(64))
@@ -292,6 +394,7 @@ struct SceneDoc: Codable, Equatable {
         parts = out
         meshes = ((try? c.decodeIfPresent([MeshRef].self, forKey: .meshes)) ?? nil) ?? []
         materials = ((try? c.decodeIfPresent([MaterialDef].self, forKey: .materials)) ?? nil) ?? []
+        lights = Array((((try? c.decodeIfPresent([Light].self, forKey: .lights)) ?? nil) ?? []).prefix(512))
     }
     // what a part really looks like: its library material if it has one, else its own
     func look(_ p: Part) -> (color: String, mat: Mat) {

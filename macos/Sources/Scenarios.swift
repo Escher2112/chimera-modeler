@@ -31,9 +31,9 @@ final class ScenarioRunner {
             if a != b { fail("\(what): the scene changed after save + open (\(firstDifference(a, b)))") }
         } else { fail("\(what): the saved scene would not open") }
         if state.canUndo {
-            let sel = state.selectedPart?.id      // undo + redo drops the selection (the redone part comes back unselected)
+            let sel = state.selectedPart?.id, selL = state.selLight   // undo + redo drops the selection
             state.undo(); state.redo()
-            state.select(sel)
+            state.select(sel); state.selLight = selL
             if (try? state.encoded(state.doc)) != a { fail("\(what): undo then redo did not give back the same scene") }
         }
         if render {
@@ -87,7 +87,7 @@ final class ScenarioRunner {
         guard let i = state.selectedIndex else { fail("\(what): nothing selected"); return }
         f(&state.doc.parts[i]); state.commit(); verify(what)
     }
-    func settings(_ what: String, _ f: (inout Settings) -> Void) { f(&state.doc.settings); state.commit(); verify(what) }
+    func settings(_ what: String, render: Bool = true, _ f: (inout Settings) -> Void) { f(&state.doc.settings); state.commit(); verify(what, render: render) }
     func act(_ what: String, render: Bool = true, _ f: () -> Void) { f(); verify(what, render: render) }
     func starter(_ id: String) -> MaterialDef { starterMaterials().first { $0.id == id }! }
     func use(_ material: String) {
@@ -100,8 +100,10 @@ final class ScenarioRunner {
     }
 
     // ---- the end of a scenario: save, render both ways
+    var keepCamera = false
     func finish(_ n: Int, to dir: URL) -> CGImage? {
-        state.frameAll()
+        if !keepCamera { state.frameAll() }
+        keepCamera = false
         if !state.doc.meshes.isEmpty { state.meshes.syncNow(state.doc.meshes) }
         let base = dir.appendingPathComponent(String(format: "%02d-%@", n, scenario.replacingOccurrences(of: " ", with: "-")))
         try? state.encoded(state.doc).write(to: base.appendingPathExtension("json"))
@@ -131,7 +133,9 @@ func runScenarios(outDir: URL) -> Bool {
     guard let R = ScenarioRunner() else { print("FAIL no Metal device"); return false }
     var sheet: [(String, CGImage)] = []
     let t0 = Date()
+    let only = ProcessInfo.processInfo.environment["CHIMERA_SCENARIO"]   // run just the scenes whose name contains this
     func scene(_ name: String, _ build: () -> Void) {
+        if let only, !only.split(separator: ",").contains(where: { name.contains($0) }) { return }
         R.begin(name)
         let f0 = R.failures.count, s0 = R.steps
         build()
@@ -327,6 +331,33 @@ func runScenarios(outDir: URL) -> Bool {
         R.act("open the pool") { R.state.loadBuiltIn(poolScene()) }
         R.act("open the demo") { R.state.loadBuiltIn(demoScene()) }
         R.act("pool again") { R.state.loadBuiltIn(poolScene()) }
+    }
+    scene("a room lit by a ceiling grid") {
+        R.add("box", [0, 2.85, 0], [3.2, 0.1, 2.4], newObject: true) { $0.color = "#e8e4dc"; $0.name = "ceiling" }
+        R.add("box", [0, 1.4, -2.4], [3.2, 1.5, 0.1], newObject: true) { $0.color = "#c9b9a0"; $0.name = "back wall" }
+        R.add("box", [-3.2, 1.4, 0], [0.1, 1.5, 2.4], newObject: true) { $0.color = "#b8c4c9"; $0.name = "left wall" }
+        R.add("sphere", [-0.9, 0.45, 0.2], [0.45, 0.45, 0.45], newObject: true) { $0.color = "#c03a2b"; $0.mat.rough = 0.3 }
+        R.add("cylinder", [1.2, 1.0, -1.2], [0.22, 1.0, 0.22], newObject: true) { $0.color = "#eeeae2" }
+        R.act("add a ceiling panel") { R.state.addLight("area") }
+        if let id = R.state.selLight, let i = R.state.doc.lights.firstIndex(where: { $0.id == id }) {
+            R.state.doc.lights[i].pos = [0, 2.74, 0]; R.state.doc.lights[i].size = [0.6, 0.6]
+            R.state.commit(); R.verify("set the panel under the ceiling")
+            R.act("repeat it 3 x 4, every 3 feet") { R.state.repeatLight(id, rows: 3, cols: 4, spacingX: 3 * 0.3048, spacingZ: 3 * 0.3048) }
+            if R.state.doc.lights.filter({ $0.type == "area" }).count != 12 { R.fail("the grid did not make 12 panels") }
+        } else { R.fail("adding a light selected nothing") }
+        R.act("a warm bulb by the ball") { R.state.addLight("point") }
+        if let i = R.state.doc.lights.firstIndex(where: { $0.id == R.state.selLight }) {
+            R.state.doc.lights[i].pos = [-0.2, 1.1, 0.9]; R.state.commit(); R.verify("place the bulb")
+        }
+        R.act("a spot on the column") { R.state.addLight("spot") }
+        if let i = R.state.doc.lights.firstIndex(where: { $0.id == R.state.selLight }) {
+            R.state.doc.lights[i].pos = [1.2, 2.7, 0.6]; R.state.doc.lights[i].rot = [-25, 0, 0]; R.state.doc.lights[i].cone = 18
+            R.state.commit(); R.verify("aim the spot")
+            R.act("switch the spot off and on") { R.state.doc.lights[i].hidden = true; R.state.commit(); R.state.doc.lights[i].hidden = false; R.state.commit() }
+            R.act("duplicate and delete a light") { R.state.duplicateLight(R.state.doc.lights[i].id); R.state.deleteLight(R.state.selLight ?? "") }
+        }
+        R.settings("night: no sun, a dim world") { $0.env = "dark"; $0.sunPower = 0; $0.skyPower = 0.05; $0.floorColor = "#8a8378"; $0.grid = false }
+        R.state.camera.set(pos: [2.6, 1.5, 3.6], target: [-0.3, 1.0, -0.6]); R.keepCamera = true
     }
     scene("a big random scene") {
         var g = SystemRandomNumberGenerator()

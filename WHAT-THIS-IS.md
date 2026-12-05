@@ -59,6 +59,23 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-05 08:30: LIGHTS (core) + an undo bug that was there all along.**
+- **Lights** (Model.swift Light/appendLights, LightsUI.swift, Shaders.metal lightAt/lightFrom/sampleLights/emitterHit/
+  studioLights/shadowTo): point (bulb radius = soft shadows), spot (beam + soft edge), area (width x depth, cells). Power
+  is LIGHT watts (a ceiling panel ~30, a household bulb ~10-15); colour by temperature (Tanner Helland fit) or custom.
+  Path tracer: light sampling at every diffuse/glossy bounce (one light picked at random, weighted by the count; area
+  lights sampled per cell), emitters seen by the camera and mirrors only (no double count). Studio: every light, shadows
+  for the first eight. Attached lights (`part`) follow their part. Repeat as a grid (rows x cols, feet or metres).
+  Physics checks: bulb E = P/(4 pi d^2) and an integrated 1 m panel, both within 1.2%; spot cone; visible panel radiance.
+  GPU: 5 rows per light after the layers in the parts buffer; Uniforms gained `lights` (x first row, y count).
+- **Undo bug (real, older than tonight):** macOS's JSONEncoder does not promise a key order; the undo snapshot compared
+  unsorted encodings, so now and then undo saw a phantom edit and seemed to do nothing. Sorted keys now (also the
+  architecture designer's cache key, which re-baked identical designs). Self-test checks 20 encodings are identical.
+- **Studio light shadows:** the min(k h / t) penumbra drew rings and scallops for lights mounted against a surface; it
+  now runs over the first 60% of the way only, with a true hit test by the fixture (isolated by toggling shadows).
+- Self-test 89/89; scenarios 21 scenes, 671 steps, 0 problems (CHIMERA_SCENARIO="a,b" runs a subset).
+- Next: grouping (multi-select, group, move as one), then designed fixtures, then ocean/haze/tiles/goblets, blob David.
+
 **2026-12-05 07:35: the app was "dead" for him; fixed.** (1) His autosave held a camera 4e74 m away (flown off by the held
 SpaceMouse value the night before), so every launch showed only the studio strip light in a black void. The camera is now
 checked on load and on every SpaceMouse frame (OrbitCamera.isSane; absurd -> frame the scene). (2) The "listen to one

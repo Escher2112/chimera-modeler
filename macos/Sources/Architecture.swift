@@ -56,7 +56,8 @@ struct ArchSpec: Equatable, Codable {
     }
 
     var key: String {                 // the same design gives the same file (and the same baked field)
-        let data = (try? JSONEncoder().encode(self)) ?? Data()
+        let e = JSONEncoder(); e.outputFormatting = [.sortedKeys]   // sorted: an unsorted encoding is not the same bytes twice
+        let data = (try? e.encode(self)) ?? Data()
         var h: UInt64 = 1469598103934665603
         for b in data { h = (h ^ UInt64(b)) &* 1099511628211 }
         return "\(kind)-" + String(h % 0xFFFFFFFF, radix: 36)

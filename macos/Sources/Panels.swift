@@ -89,6 +89,18 @@ struct Toolbox: View {
                         Text("Plant…").font(.caption2)
                     }.frame(width: 64, height: 44)
                 }.buttonStyle(.bordered).help("Grow a plant from an L-system: palm, flowering bush, fern, reeds (⇧⌘G)")
+                Menu {
+                    Button("Point light (a bulb)") { state.addLight("point") }
+                    Button("Spotlight") { state.addLight("spot") }
+                    Button("Area light (a panel)") { state.addLight("area") }
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "lightbulb").font(.system(size: 18))
+                        Text("Light").font(.caption2)
+                    }.frame(width: 64, height: 44)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 76, height: 52)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.12)))
+                    .help("Add a light: a bulb, a spotlight or a glowing panel. They show in the Lights list under the parts.")
                 Button { state.showArchitecture = true } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "building.columns").font(.system(size: 18))
@@ -136,11 +148,14 @@ struct Inspector: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
-                    if let p = state.selectedPart { PartInspector(state: state, id: p.id) } else { SceneInspector(state: state) }
+                    if let lid = state.selLight, state.doc.lights.contains(where: { $0.id == lid }) { LightInspector(state: state, id: lid) }
+                    else if let p = state.selectedPart { PartInspector(state: state, id: p.id) } else { SceneInspector(state: state) }
                 }.padding(10)
             }.frame(maxHeight: .infinity)
             Divider()
             Outliner(state: state).frame(height: 240)
+            Divider()
+            LightsList(state: state).padding(.horizontal, 8).padding(.vertical, 4)
         }
     }
 }

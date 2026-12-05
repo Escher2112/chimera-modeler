@@ -27,6 +27,7 @@ struct Uniforms {
   float4 gridO;       // the part grid (Renderer.swift buildPartGrid): corner xyz, w one cell
   float4 gridX;       // x the margin every left-out part is at least that far beyond its cell
   int4 gridN;         // cells along x, y, z; w = 1 when the grid is in use
+  float4 lights;      // x first light row in the parts buffer, y light count (Model.swift appendLights)
 };
 
 constant float PI = 3.14159265358979;
@@ -628,6 +629,98 @@ float softShadow(Ctx c, float3 ro, float3 rd, float k) {
   return res * res * (3.0 - 2.0 * res);
 }
 
+// ---------- lights (Model.swift appendLights: 5 rows each, after everything else in the parts buffer) ----------
+struct LightG { float3 pos; int type; float3 dir; float radius; float3 emit; bool visible; float4 r3; float2 cells; };
+LightG lightAt(Ctx c, int k) {
+  int r = int(c.U.lights.x + 0.5) + 5 * k;
+  float4 a = c.parts[r], b = c.parts[r + 1], e = c.parts[r + 2], f = c.parts[r + 3], g = c.parts[r + 4];
+  LightG L;
+  L.pos = a.xyz; L.type = int(a.w + 0.5); L.dir = b.xyz; L.radius = b.w; L.emit = e.rgb; L.visible = e.w > 0.5; L.r3 = f; L.cells = g.xy;
+  return L;
+}
+inline float3 areaDepthAxis(LightG L) { return normalize(cross(normalize(L.r3.xyz), L.dir)); }
+// The light reaching p from the point q on L, per unit of cos at the receiver (unshadowed): a point or spot light gives
+// I / d^2 (inside the spot's beam); an area light, sampled uniformly, gives radiance * cos at the light * area / d^2.
+float3 lightFrom(LightG L, float3 p, float3 q, thread float3& wi, thread float& dist) {
+  float3 d = q - p;
+  dist = length(d);
+  wi = d / max(dist, 1e-6);
+  float inv2 = 1.0 / max(dist * dist, 1e-6);
+  if (L.type == 2) return L.emit * max(dot(L.dir, -wi), 0.0) * (4.0 * length(L.r3.xyz) * L.r3.w) * inv2;
+  float3 E = L.emit * inv2;
+  if (L.type == 1) E *= smoothstep(L.r3.x, max(L.r3.y, L.r3.x + 1e-4), dot(L.dir, -wi));
+  return E;
+}
+// A shadow toward a light for the studio view. The quick penumbra estimate min(k h / t) darkens a ray for passing NEAR
+// anything, and a ceiling or wall light is mounted right against a surface, so every ray toward it ends skimming that
+// surface: rings and scallops (2026-12-05, isolated by switching shadows off). So the estimate only runs over the first 60%
+// of the way; the last stretch, by the fixture, only asks whether the ray really hits something.
+float shadowTo(Ctx c, float3 ro, float3 rd, float dist, float k) {
+  if (c.U.counts.z <= 0 || c.U.bound.w <= 0.0) return 1.0;
+  float2 tb = sphIntersect(ro, rd, c.U.bound.xyz, c.U.bound.w);
+  float tmax = min(tb.y, dist - 0.01), soft = 0.6 * dist;
+  if (tmax <= 0.0) return 1.0;
+  float t = max(tb.x, 0.01), res = 1.0;
+  for (int i = 0; i < 2 * c.U.counts.z && t < tmax; i++) {
+    float h = mapD(c, ro + rd * t);
+    if (h < 5e-4) return 0.0;
+    if (t < soft) res = min(res, k * h / t);
+    t += max(h, 0.004);
+  }
+  res = clamp(res, 0.0, 1.0);
+  return res * res * (3.0 - 2.0 * res);
+}
+// the nearest glowing light a ray meets before tMax (the camera and mirrors see bulbs and panels): its radiance, and where
+float3 emitterHit(Ctx c, float3 ro, float3 rd, float tMax, thread float& tE) {
+  tE = tMax;
+  float3 Le = float3(0.0);
+  int n = int(c.U.lights.y + 0.5);
+  for (int k = 0; k < n; k++) {
+    LightG L = lightAt(c, k);
+    if (!L.visible) continue;
+    if (L.type == 2) {
+      float dn = dot(rd, L.dir);
+      if (dn >= 0.0) continue;                        // a panel shines one way: from behind it is dark (the fixture hides it)
+      float t = dot(L.pos - ro, L.dir) / dn;
+      if (t <= 1e-4 || t >= tE) continue;
+      float3 h = ro + rd * t - L.pos;
+      float hw = length(L.r3.xyz);
+      if (abs(dot(h, L.r3.xyz / max(hw, 1e-6))) > hw || abs(dot(h, areaDepthAxis(L))) > L.r3.w) continue;
+      tE = t; Le = L.emit;
+    } else if (L.radius > 0.0) {
+      float2 ts = sphIntersect(ro, rd, L.pos, L.radius);
+      if (ts.y <= 0.0) continue;
+      float t = ts.x > 1e-4 ? ts.x : ts.y;
+      if (t >= tE) continue;
+      tE = t; Le = L.emit / (PI * L.radius * L.radius);   // a ball sending I per steradian has radiance I / (pi r^2)
+    }
+  }
+  return Le;
+}
+// the studio view's share of every light: diffuse and highlight, shadowed for the first eight that matter here
+float3 studioLights(Ctx c, float3 p, float3 n, float3 v, float3 diff, float3 F0, float a2, bool spec) {
+  int nl = int(c.U.lights.y + 0.5);
+  float3 col = float3(0.0);
+  int shadowed = 0;
+  for (int k = 0; k < nl; k++) {
+    LightG L = lightAt(c, k);
+    float3 wi; float dist;
+    float3 E = lightFrom(L, p, L.pos, wi, dist) / PI;
+    float NoL = dot(n, wi);
+    if (NoL <= 0.0 || max(E.r, max(E.g, E.b)) < 1e-4) continue;
+    float sh = 1.0;
+    if (shadowed < 8) { sh = shadowTo(c, p + n * 0.003, wi, dist, 10.0); shadowed++; }
+    float3 add = diff * NoL;
+    if (spec) {
+      float3 h = normalize(wi + v);
+      float NoH = max(dot(n, h), 0.0), dd = NoH * NoH * (a2 - 1.0) + 1.0;
+      add += min(a2 / (PI * dd * dd) * 0.25, 30.0) * (F0 + (1.0 - F0) * pow(1.0 - max(dot(h, v), 0.0), 5.0)) * NoL;
+    }
+    col += add * sh * E;
+  }
+  return col;
+}
+
 float calcAO(Ctx c, float3 p, float3 n) {
   int ns = c.U.counts.w;
   if (ns <= 0) return 1.0;
@@ -670,6 +763,7 @@ float3 shadePart(Ctx c, float3 p, float3 n, float3 rd, Mat m) {
     col = mix(col, through + env * Fv, m.glass);
   }
   col += m.col * m.glow;
+  if (c.U.lights.y > 0.5) col += studioLights(c, p, n, v, diff, F0, a2, true);
   return col;
 }
 
@@ -689,6 +783,7 @@ float3 shadeFloor(Ctx c, float3 p, float3 rd, float t, float fwv) {
   }
   float3 lin = float3(0.30, 0.33, 0.40) * ao * c.U.powers.y + max(L.y, 0.0) * sh * keyCol(c) * c.U.powers.x;
   float3 col = alb * lin;
+  if (c.U.lights.y > 0.5) col += studioLights(c, p, float3(0.0, 1.0, 0.0), -rd, alb, float3(0.04), 1.0, false);
   float fog = 1.0 - exp(-0.035 * t);
   return mix(col, envSky(c, rd) * c.U.powers.w, clamp(fog, 0.0, 1.0));
 }
@@ -739,6 +834,11 @@ fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buff
   float3 ro, rd;
   cameraRay(c, ndc, ro, rd);
   Hit h = castRay(c, ro, rd);
+  if (U.lights.y > 0.5) {                                 // a bulb or panel in front of everything else
+    float tE;
+    float3 Le = emitterHit(c, ro, rd, h.tHit > 0.0 ? h.tHit : (h.tFloor > 0.0 ? h.tFloor : 1e9), tE);
+    if (any(Le > 0.0)) return float4(finish(c, Le), 1.0);
+  }
   float3 col;
   if (h.tHit > 0.0) {
     float3 p = ro + rd * h.tHit;
@@ -886,6 +986,35 @@ bool occluded(Ctx c, float3 ro, float3 rd) {
   return marchS(c, ro, rd, max(tb.x, 0.0), tb.y, 1.0) > 0.0;
 }
 
+// a shadow ray that stops at the light it is aimed at
+bool occludedTo(Ctx c, float3 ro, float3 rd, float dist) {
+  if (c.U.counts.x == 0 || c.U.bound.w <= 0.0) return false;
+  float2 tb = sphIntersect(ro, rd, c.U.bound.xyz, c.U.bound.w);
+  float t0 = max(tb.x, 0.0), t1 = min(tb.y, dist - 1e-3);
+  if (t1 <= t0) return false;
+  return marchS(c, ro, rd, t0, t1, 1.0) > 0.0;
+}
+// light sampling: one light picked at random (weighted back by the count), at a random point on it: a random cell of an
+// area light, jittered inside it; anywhere inside a bulb with a radius (soft shadows). Returns light per unit cos, or 0.
+float3 sampleLights(Ctx c, float3 p, thread uint& seed, thread float3& wi) {
+  int n = int(c.U.lights.y + 0.5);
+  int k = min(int(rnd(seed) * float(n)), n - 1);
+  LightG L = lightAt(c, k);
+  float3 q = L.pos;
+  if (L.type == 2) {
+    float cu = max(L.cells.x, 1.0), cv = max(L.cells.y, 1.0);
+    float su = (floor(rnd(seed) * cu) + rnd(seed)) / cu, sv = (floor(rnd(seed) * cv) + rnd(seed)) / cv;
+    q += (2.0 * su - 1.0) * L.r3.xyz + (2.0 * sv - 1.0) * L.r3.w * areaDepthAxis(L);
+  } else if (L.radius > 0.0) {
+    float z = 2.0 * rnd(seed) - 1.0, ph = 2.0 * PI * rnd(seed), s = sqrt(max(1.0 - z * z, 0.0));
+    q += L.radius * pow(rnd(seed), 1.0 / 3.0) * float3(s * cos(ph), s * sin(ph), z);
+  }
+  float dist;
+  float3 E = lightFrom(L, p, q, wi, dist);
+  if (max(E.r, max(E.g, E.b)) <= 0.0 || occludedTo(c, p, wi, dist)) return float3(0.0);
+  return E * float(n);
+}
+
 // gA, gB: the denoiser's guide, taken at the first surface that isn't glass or a mirror (what the pixel really shows,
 // through any water or reflection): its colour (gA.rgb, gA.w = 1 once set), its normal and the path's length so far (gB)
 float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const uint* hkeys, device const float* hflux,
@@ -909,6 +1038,15 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
         float t0 = max(tb.x, 0.0), t1 = tb.y;
         if (tF > 0.0) t1 = min(t1, tF);
         if (t1 > t0) tH = marchS(c, ro, rd, t0, t1, inside ? -1.0 : 1.0);
+      }
+    }
+    if (lastSpec && c.U.lights.y > 0.5) {                 // the camera and mirrors see bulbs and panels (light sampling covers the rest)
+      float tE;
+      float3 Le = emitterHit(c, ro, rd, tH > 0.0 ? tH : (tF > 0.0 ? tF : 1e9), tE);
+      if (any(Le > 0.0)) {
+        if (gA.w == 0.0) { gA = float4(1.0, 1.0, 1.0, 1.0); gB = float4(-rd, travelled + tE); }
+        L += thr * Le;
+        break;
       }
     }
     if (tH < 0.0 && tF < 0.0) {
@@ -993,6 +1131,21 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
           f += Fh * (a2 / (PI * dd * dd)) * smithG1(NoV, a) * smithG1(cw, a) / (4.0 * NoV * cw);
         }
         L += thr * f * cw * sunIrr(c);
+      }
+    }
+    if (c.U.lights.y > 0.5 && (pSpec < 1.0 || !sharp)) {   // the scene's lights, the same way as the sun
+      float3 wl;
+      float3 El = sampleLights(c, p + nf * eps, seed, wl);
+      float cw = dot(nf, wl);
+      if (cw > 0.0 && any(El > 0.0)) {
+        float3 f = diffAlb / PI;
+        if (!sharp) {
+          float3 hh = normalize(wl + wo);
+          float NoH = max(dot(nf, hh), 0.0), a2 = a * a, dd = NoH * NoH * (a2 - 1.0) + 1.0;
+          float3 Fh = F0 + (1.0 - F0) * pow(1.0 - clamp(dot(wl, hh), 0.0, 1.0), 5.0);
+          f += Fh * (a2 / (PI * dd * dd)) * smithG1(NoV, a) * smithG1(cw, a) / (4.0 * NoV * cw);
+        }
+        L += thr * f * cw * El;
       }
     }
     if (rnd(seed) < pSpec) {

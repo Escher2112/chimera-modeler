@@ -61,7 +61,7 @@ struct OrbitCamera: Equatable {
 }
 
 // the material library is part of every undo step (it was left out until 2026-12-05: material edits could not be undone)
-private struct Snap: Codable { var parts: [Part]; var settings: Settings; var meshes: [MeshRef]?; var materials: [MaterialDef]? }
+private struct Snap: Codable { var parts: [Part]; var settings: Settings; var meshes: [MeshRef]?; var materials: [MaterialDef]?; var lights: [Light]? }
 
 final class AppState: ObservableObject {
     // Not @Published on purpose: during a drag the scene changes on every mouse event, and redrawing the whole panel each
@@ -85,6 +85,7 @@ final class AppState: ObservableObject {
     private var smLast: CFTimeInterval = 0
     private var smWasActive = false
     @Published var selId: String? { didSet { touch() } }
+    @Published var selLight: String? { didSet { touch() } }   // a selected light (LightsUI.swift); a part selection clears it
     @Published var gizmoMode: GizmoMode = .move { didSet { touch() } }
     @Published var localAxes = false { didSet { touch() } }
     @Published var snap = false
@@ -136,7 +137,11 @@ final class AppState: ObservableObject {
     func touch() { version &+= 1; lastTouch = CACurrentMediaTime() }
 
     // ------------------------------------------------------------ undo
-    private func snapshot() -> Data { (try? JSONEncoder().encode(Snap(parts: doc.parts, settings: doc.settings, meshes: doc.meshes, materials: doc.materials))) ?? Data() }
+    // SORTED keys: macOS's JSONEncoder does not promise a key order, and two encodings of the same scene came out in
+    // different orders (2026-12-05), so undo saw phantom edits and now and then seemed to do nothing
+    private static let snapEncoder: JSONEncoder = { let e = JSONEncoder(); e.outputFormatting = [.sortedKeys]; return e }()
+    func snapshotIsStable() -> Bool { let a = snapshot(); return (0..<20).allSatisfy { _ in snapshot() == a } }
+    private func snapshot() -> Data { (try? Self.snapEncoder.encode(Snap(parts: doc.parts, settings: doc.settings, meshes: doc.meshes, materials: doc.materials, lights: doc.lights))) ?? Data() }
     func commit() {
         let s = snapshot()
         guard s != committed else { return }
@@ -149,11 +154,14 @@ final class AppState: ObservableObject {
         scheduleAutosave()
     }
     private func restore(_ data: Data) {
-        guard let s = try? JSONDecoder().decode(Snap.self, from: data) else { return }
+        let s: Snap
+        do { s = try JSONDecoder().decode(Snap.self, from: data) }
+        catch { FileHandle.standardError.write("undo: a snapshot would not decode: \(error)\n".data(using: .utf8)!); return }
         doc.parts = s.parts
         doc.settings = s.settings
         if let m = s.meshes { doc.meshes = m }
         if let m = s.materials { doc.materials = m }
+        if let l = s.lights { doc.lights = l }
         committed = snapshot()               // the scene as it really is now, so only a real edit differs from it
         if let id = selId, !doc.parts.contains(where: { $0.id == id }) { selId = nil }
         dirty = true
@@ -164,7 +172,15 @@ final class AppState: ObservableObject {
         guard !interacting else { return }
         // an edit not yet committed (a value set without a slider release, a colour inside the picker's pause) is the step
         // to undo; without this, undo silently dropped it AND went one step further back (found by the scenario harness)
-        if snapshot() != committed { commit() }
+        if snapshot() != committed {
+            if ProcessInfo.processInfo.environment["CHIMERA_DEBUG_UNDO"] != nil {
+                let x = [UInt8](snapshot()), y = [UInt8](committed), n = min(x.count, y.count)
+                let i = (0..<n).first { x[$0] != y[$0] } ?? n
+                let near = { (b: [UInt8]) in String(decoding: b[max(0, i - 60)..<min(b.count, i + 60)], as: UTF8.self) }
+                FileHandle.standardError.write("undo: pending edit found; now: \(near(x))\n   was: \(near(y))\n".data(using: .utf8)!)
+            }
+            commit()
+        }
         guard let prev = undoStack.popLast() else { return }
         redoStack.append(committed); committed = prev; restore(prev)
     }
@@ -189,7 +205,7 @@ final class AppState: ObservableObject {
     var selectedIndex: Int? { selId.flatMap { id in doc.parts.firstIndex { $0.id == id } } }
     var selectedPart: Part? { selectedIndex.map { doc.parts[$0] } }
 
-    func select(_ id: String?) { selId = id.flatMap { i in doc.parts.contains { $0.id == i } ? i : nil } }
+    func select(_ id: String?) { selLight = nil; selId = id.flatMap { i in doc.parts.contains { $0.id == i } ? i : nil } }
 
     private func uniqueName(_ base: String) -> String {
         let names = Set(doc.parts.map(\.name))

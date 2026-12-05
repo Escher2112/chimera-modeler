@@ -30,6 +30,7 @@ struct Uniforms {
     var gridO = SIMD4<Float>.zero                      // the part grid: corner, cell size
     var gridX = SIMD4<Float>.zero                      // x margin
     var gridN = SIMD4<Int32>.zero                      // cells per axis, w = 1 when on
+    var lights = SIMD4<Float>.zero         // x first light row in the parts buffer, y light count (appendLights)
 }
 // Must match `struct PTParams` in Shaders.metal (6 x 16 bytes).
 struct PTParams {
@@ -70,6 +71,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var gridCells: MTLBuffer, gridList: MTLBuffer
     var partGridEnabled = true                            // the self-test turns it off to compare
     private var packed: [SIMD4<Float>] = []
+    private var lightInfo = (first: 0, count: 0)
     private(set) var rows: [Int] = []
     private var bound = SIMD4<Float>.zero
     private var sceneTex: MTLTexture?
@@ -154,7 +156,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         dd.usage = [.shaderRead, .shaderWrite]
         guard let dt = dev.makeTexture(descriptor: dd) else { return nil }
         dummyAux = dt
-        precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 17 * 16, "Uniforms layout changed: update Shaders.metal too")
+        precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 18 * 16, "Uniforms layout changed: update Shaders.metal too")
         precondition(MemoryLayout<PTParams>.stride == 6 * 16, "PTParams layout changed: update Shaders.metal too")
         precondition(MemoryLayout<MeshInfoGPU>.stride == 112, "MeshInfoGPU layout changed: update MeshInfo in Shaders.metal too")
         super.init()
@@ -189,6 +191,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         refreshMeshes()
         guard packedVersion != state.version else { return }
         rows = packScene(state.doc.parts, library: state.doc.materials, meshSlots: meshSlots, into: &packed)
+        lightInfo = appendLights(state.doc.lights, parts: state.doc.parts, to: &packed)
         grid = partGridEnabled ? buildPartGrid(state.doc.parts, rows: rows) : PartGrid()
         if grid.on {
             if let b = device.makeBuffer(bytes: grid.cells, length: grid.cells.count * 8, options: .storageModeShared) { gridCells = b }
@@ -232,6 +235,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             u.gridO = SIMD4(grid.origin, grid.cell); u.gridX = SIMD4(grid.margin, 0, 0, 0)
             u.gridN = SIMD4(grid.dims.x, grid.dims.y, grid.dims.z, 1)
         }
+        u.lights = SIMD4(Float(lightInfo.first), Float(lightInfo.count), 0, 0)
         return u
     }
 
