@@ -307,18 +307,18 @@ final class AppState: ObservableObject {
     // and tilt to orbit, push and pull to zoom), or, with "moves the part" on, the selected part along and around the
     // camera's axes. A part's motion becomes one undo step when the cap comes back to rest.
     private func startSpaceMouse() {
-        let sm = SpaceMouse.shared
         sm.onButton = { [weak self] in self?.spaceMouseAction($0) }
         if sm.buttonMap.isEmpty { sm.buttonMap = [1: "Frame all", 2: "Toggle camera / part"] }
         sm.start()
         smLast = CACurrentMediaTime()
         smTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.spaceMouseTick() }
     }
-    private func spaceMouseTick() {
-        let now = CACurrentMediaTime()
+    var sm: SpaceMouse = .shared             // the harness swaps in a virtual one (SpaceMouseTests.swift)
+    func spaceMouseTick(now tNow: Double? = nil) {
+        let now = tNow ?? CACurrentMediaTime()
         let dt = min(now - smLast, 0.05)
         smLast = now
-        let sm = SpaceMouse.shared
+        sm.tick()
         let raw = sm.axes
         guard sm.active else {
             if smWasActive { smWasActive = false; interacting = false; if sm.movesPart && selectedIndex != nil { commit() } }
@@ -360,7 +360,7 @@ final class AppState: ObservableObject {
         case "Back view": camera.yaw = .pi; camera.pitch = 0.08
         case "Right view": camera.yaw = .pi / 2; camera.pitch = 0.08
         case "Top view": camera.pitch = 1.55
-        case "Toggle camera / part": SpaceMouse.shared.movesPart.toggle()
+        case "Toggle camera / part": sm.movesPart.toggle()
         case "Toggle path-traced": renderMode = renderMode == .path ? .studio : .path
         case "Move handles": gizmoMode = .move
         case "Rotate handles": gizmoMode = .rotate

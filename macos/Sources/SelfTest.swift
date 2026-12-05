@@ -355,6 +355,10 @@ enum Headless {
             allOK = allOK && ok
             lines.append(String(format: "%@ part grid: 40 rays through 21 parts, grid on vs off: %d disagree, worst %.5f  want 0, < 0.002", ok ? "ok  " : "FAIL", misses, worst))
         }
+        // the SpaceMouse, driven by a virtual SpacePilot (SpaceMouseTests.swift)
+        let smh = runSpaceMouseHarness()
+        allOK = allOK && smh.ok
+        lines += smh.lines
         // the material table: every part's row 6 points at a material whose colour is what the part should look like, and a
         // layer points at its material (absolute rows; a silent error here would just paint the wrong colour)
         do {

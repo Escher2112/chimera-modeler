@@ -43,7 +43,7 @@ final class SpaceMouse: ObservableObject {
     @Published private(set) var exclusive = false              // the app holds the device: macOS doesn't also move the cursor
     // opt-in (off by default): grab the device while the app is in front. The first try (2026-12-04) reopened without
     // closing after a refused grab and lost the device entirely; this one always closes first and re-scans after.
-    @Published var grab = UserDefaults.standard.bool(forKey: "sm.grab") { didSet { UserDefaults.standard.set(grab, forKey: "sm.grab"); reopen() } }
+    @Published var grab = UserDefaults.standard.bool(forKey: "sm.grab") { didSet { if persist { UserDefaults.standard.set(grab, forKey: "sm.grab") }; reopen() } }
     @Published private(set) var lastOpen = ""
     @Published private(set) var needsPermission = false        // macOS wants Input Monitoring before it lets the app grab it
     @Published private(set) var calLive = ""                   // what calibration hears right now
@@ -51,10 +51,36 @@ final class SpaceMouse: ObservableObject {
     private var dev6: IOHIDDevice?
     private var rawScale = 1.0                                 // device units -> about +-350 (the HP SpacePilot reports +-500)
     private var lastLog = 0.0
+    // A relative-axis device (his SpacePilot HP declares its axes relative, as a mouse does) may never send a zero when the
+    // cap comes back to rest; the last value would then be held forever (the camera keeps flying, calibration waits for a
+    // release that never comes). No report for this long = the cap is at rest. Real caps stream ~60 reports a second.
+    static var staleAfter = 0.25              // a var only so the harness can show what happens without it
+    private var lastValueTime = 0.0
+    // the harness (SpaceMouseTests.swift) sets these: its own clock, and whether the app is in front
+    private var persist = true
+    var now: () -> Double = { CACurrentMediaTime() }
+    var appIsActive: () -> Bool = { NSApp?.isActive ?? true }
+    init(testing: Bool = false) {
+        guard testing else { return }
+        persist = false          // a test device never touches the saved settings or the log
+        speed = 1; invert = [Bool](repeating: false, count: 6); movesPart = false; dominant = false; buttonMap = [:]
+        calMap = []; calSign = []; grab = false
+    }
+    func simulateDevice(known: Bool, logicalMax: Int) {
+        swapInvertYZ = known; rawScale = 350 / Double(max(logicalMax, 1)); markConnected("virtual SpacePilot", via: "test")
+    }
+    func inject(page: UInt32, usage: UInt32, value: Int) { handle(page: page, usage: usage, value: value) }
+    // every frame (AppState's 60 Hz tick): let go of stale values, and keep a calibration hold timing even between reports
+    func tick() {
+        if raw.contains(where: { $0 != 0 }) && now() - lastValueTime > Self.staleAfter {
+            log("no report for \(Int(Self.staleAfter * 1000)) ms: the cap is taken as at rest")
+            raw = [Double](repeating: 0, count: 6); publish()
+        } else if calStep >= 0 { calibrationStep() }
+    }
     // calibration: for each app axis (x right, y up, z toward you, then rotations about them, right-handed), which raw axis
     // it is and which way it runs. Recorded from the user's own hands (Calibrate in the panel); empty = the built-in guess.
-    @Published var calMap: [Int] = (UserDefaults.standard.array(forKey: "sm.calMap") as? [Int]) ?? [] { didSet { UserDefaults.standard.set(calMap, forKey: "sm.calMap") } }
-    @Published var calSign: [Double] = (UserDefaults.standard.array(forKey: "sm.calSign") as? [Double]) ?? [] { didSet { UserDefaults.standard.set(calSign, forKey: "sm.calSign") } }
+    @Published var calMap: [Int] = (UserDefaults.standard.array(forKey: "sm.calMap") as? [Int]) ?? [] { didSet { if persist { UserDefaults.standard.set(calMap, forKey: "sm.calMap") } } }
+    @Published var calSign: [Double] = (UserDefaults.standard.array(forKey: "sm.calSign") as? [Double]) ?? [] { didSet { if persist { UserDefaults.standard.set(calSign, forKey: "sm.calSign") } } }
     @Published private(set) var calStep = -1                   // -1 not calibrating; 0...5 the motion being asked for
     private var calHeld: (Int, Double, CFTimeInterval)?
     private var calNewMap: [Int] = [], calNewSign: [Double] = []
@@ -67,6 +93,7 @@ final class SpaceMouse: ObservableObject {
     func clearCalibration() { calMap = []; calSign = [] }
 
     private func save() {
+        guard persist else { return }
         let d = UserDefaults.standard
         d.set(speed, forKey: "sm.speed"); d.set(invert, forKey: "sm.invert"); d.set(movesPart, forKey: "sm.movesPart")
         d.set(dominant, forKey: "sm.dominant")
@@ -109,6 +136,7 @@ final class SpaceMouse: ObservableObject {
         log("open seize=\(seize) grab=\(String(format: "0x%08x", UInt32(bitPattern: rs))) open=\(String(format: "0x%08x", UInt32(bitPattern: r))) devices=\(devs.count) connected=\(connected)")
     }
     private func log(_ s: String) {
+        guard persist else { return }
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Chimera Modeler")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("spacemouse.log")
@@ -210,8 +238,9 @@ final class SpaceMouse: ObservableObject {
     private func hidValue(_ value: IOHIDValue) {
         let el = IOHIDValueGetElement(value)
         if let d6 = dev6, !CFEqual(IOHIDElementGetDevice(el), d6) { return }   // the same device's other listing
-        let page = IOHIDElementGetUsagePage(el), usage = IOHIDElementGetUsage(el)
-        let v = IOHIDValueGetIntegerValue(value)
+        handle(page: IOHIDElementGetUsagePage(el), usage: IOHIDElementGetUsage(el), value: IOHIDValueGetIntegerValue(value))
+    }
+    private func handle(page: UInt32, usage: UInt32, value v: Int) {
         if page == UInt32(kHIDPage_GenericDesktop), usage >= 0x30, usage <= 0x35 {
             var a = raw
             a[Int(usage - 0x30)] = Double(v) * rawScale
@@ -227,9 +256,10 @@ final class SpaceMouse: ObservableObject {
     private func markConnected(_ name: String, via: String) { connected = true; deviceName = name; self.via = via }
     // raw device values (about +-350 on current models, +-512 on some older ones)
     private func setRaw(_ a: [Double], normalise: Bool) {
-        raw = (NSApp?.isActive ?? true) ? a : [Double](repeating: 0, count: 6)   // another app is in front: it's theirs
+        raw = appIsActive() ? a : [Double](repeating: 0, count: 6)   // another app is in front: it's theirs
         if calStep >= 0 { raw = a }
-        let now = CACurrentMediaTime()
+        let now = now()
+        lastValueTime = now
         if now - lastLog > 0.2, a.contains(where: { abs($0) > 40 }) {
             lastLog = now
             log("raw " + a.map { String(format: "%.0f", $0) }.joined(separator: " ") + (calStep >= 0 ? " (calibrating step \(calStep + 1))" : ""))
@@ -273,7 +303,7 @@ final class SpaceMouse: ObservableObject {
     // old rule could fasten on the wrong one or on a taken one and never advance)
     private func calibrationStep() {
         guard calStep >= 0 else { return }
-        let now = CACurrentMediaTime()
+        let now = now()
         if waitRelease {
             calLive = "got it: let go of the cap"
             if raw.allSatisfy({ abs($0) < 40 }) { waitRelease = false; calLive = "" }
