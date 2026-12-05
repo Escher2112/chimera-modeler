@@ -7,7 +7,7 @@ def P(parts, name, type, pos, size, color, mat=None, op='add', rot=(0,0,0), blen
     parts.append(dict(name=name, type=type, op=op, pos=list(pos), rot=list(rot), size=list(size), round=round, blend=blend, style=style,
                       color=color, mirror=list(mirror), hidden=False, mat=mat or M(), group=OBJ[0]))
 GLASS = M(rough=0, glass=1, ior=1.5); CHROME = M(rough=0.03, metal=1); WHITE = '#e8e5df'
-ORANGE, BLUE = '#d9772b', '#2f63c8'          # radiosity colours without a red/green pair (he's red-green colour-blind)
+ORANGE, BLUE = '#d9772b', '#2f63c8'          # radiosity colours without a red/green pair (colour-blind safe)
 
 # ---------------------------------------------------------------- the Cornell box, lit by the sun through a skylight
 c = []

@@ -76,9 +76,9 @@ version for any computer.
 - 2026-12-04 15:20-16:10: **examples/** (orrery 65 parts, Cornell box 12, atelier 55), rendered headless in the app:
   orrery 1600x1000 1024 spp 500 s; Cornell 1000x1000 1536 spp 942 s. The orrery is on the README.
 - 2026-12-04 19:15-19:35: **objects** (part field `group`): parts blend, cut and paint only inside their own object; objects
-  meet with a hard min. Both versions. Chris's three nitpicks fixed (Bird into its plinth, planets into their rings, the
+  meet with a hard min. Both versions. Fixes three reported problems (Bird into its plinth, planets into their rings, the
   Cornell sculpture into its block).
-- 2026-12-04 19:40-21:00: **meshes (macOS)**, Chris: "Could you make it 2048, 4096?... build the mesh importer." `Mesh.swift`
+- 2026-12-04 19:40-21:00: **meshes (macOS)**, up to 4096 cells a side. `Mesh.swift`
   reads STL/OBJ/PLY/GLB, builds a BVH, bakes a sparse brick distance field on the GPU (`meshBakeKernel`), caches it on disk.
   Part type 7 = mesh (code >> 10 = its slot in the mesh table, which is buffer 4 of every pass, read through GPU addresses,
   so every encoder must `useResources` the mesh buffers). Michelangelo's David (Wikimedia Commons, Scan the World, CC BY-SA
@@ -89,7 +89,7 @@ version for any computer.
   65,536 pixels; `--gentle` = 30 ms jobs with an equal rest (2.2x slower than flat out, was 10x). The app's own path tracer
   had the same spiral at its 8 ms budget (now 16 ms, never below 65,536 pixels).
 - IN FLIGHT: agent commands inside the app (same as API.md); per-ray part lists for big scenes; meshes in the web version;
-  sculpting a mesh's field directly (Chris's "move the little blobbies").
+  sculpting a mesh's field directly (moving its blobs by hand).
 
 ## Meshes: the numbers that must not drift (`Mesh.swift`, `meshDist` and `meshBakeKernel` in Shaders.metal)
 - Grid: `resolution` cells along the mesh's longest side INCLUDING padding of max(8, resolution/32) cells per side; every
