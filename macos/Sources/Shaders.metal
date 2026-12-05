@@ -22,6 +22,8 @@ struct Uniforms {
   float4 pickRo;      // xyz
   float4 pickRd;      // xyz
   float4 magic;       // x = 1234.5
+  float4 sunCol;      // rgb: the sun's colour (linear); w: cloud cover 0..1 (the open-sky world)
+  float4 sky;         // x cloud size, y cloud pattern seed
 };
 
 constant float PI = 3.14159265358979;
@@ -32,7 +34,59 @@ struct PTParams {
   float4 recv; // the floor patch the caustic map covers: centre x, centre z, half size; w = 1 when the map holds anything
   float4 c;    // x 1 / photon passes, y map resolution, z map texel size in world units, w splat radius in texels
   float4 launch; // photons start over a square facing the sun: centre xyz, half size w
+  float4 hash;   // caustics on any surface: x the hash grid's cell size (world units), y = 1 when it holds anything
 };
+
+// ---------- caustics on any surface ----------
+// Photons that reach a diffuse surface (other than the floor, which has its own map) after bouncing off glass, water or a
+// mirror add their power to the cell of a 3D grid they land in. The grid is a hash table (only cells that receive light
+// take space), keyed so two cells can never mix: a slot holds its cell's key, and a full slot sends the cell onwards.
+constant uint HASH_N = 1u << 21;              // slots; must match `hashSlots` in Renderer.swift
+// Keys and slots come from a full avalanche mix (lowbias32, C. Wellons, nullprogram.com), chained over x, y and z, two different ways.
+// (XOR-ed products were tried first and collided: on a flat 393 x 393 patch of cells 16% of them shared a key.)
+inline uint mix32(uint h) { h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16; return h; }
+inline uint cellKey(int3 c) { uint k = mix32(uint(c.x) + mix32(uint(c.y) + mix32(uint(c.z) + 0x9e3779b9u))); return k == 0u ? 1u : k; }
+inline uint cellSlot(int3 c) { return mix32(uint(c.z) ^ mix32(uint(c.y) ^ mix32(uint(c.x) ^ 0x85ebca6bu))) & (HASH_N - 1u); }
+float3 hashFlux(device const uint* keys, device const float* flux, int3 c) {
+  uint key = cellKey(c), s = cellSlot(c);
+  for (int i = 0; i < 16; i++) {
+    uint k = keys[s];
+    if (k == key) return float3(flux[s * 3u], flux[s * 3u + 1u], flux[s * 3u + 2u]);
+    if (k == 0u) break;
+    s = (s + 1u) & (HASH_N - 1u);
+  }
+  return float3(0.0);
+}
+// Irradiance from caustic photons at p on a surface facing n. The cell is jittered across the surface by j (cells, each
+// in -0.5..0.5) so the grid's squares blur away over samples. A plane through a grid crosses cells with an average area of
+// cell^2 / (|nx| + |ny| + |nz|), which turns the cell's power into irradiance.
+float3 causticHashAt(constant PTParams& P, device const uint* keys, device const float* flux, float3 p, float3 n, float2 j) {
+  if (P.hash.y <= 0.0) return float3(0.0);
+  float r = P.hash.x;
+  float3 t1 = normalize(abs(n.y) < 0.9 ? cross(n, float3(0.0, 1.0, 0.0)) : cross(n, float3(1.0, 0.0, 0.0)));
+  float3 t2 = cross(n, t1);
+  float3 q = p + (t1 * j.x + t2 * j.y) * r;
+  float area = r * r / max(abs(n.x) + abs(n.y) + abs(n.z), 1.0);
+  return hashFlux(keys, flux, int3(floor(q / r))) * P.c.x / area;
+}
+void hashDeposit(device atomic_uint* keys, device atomic_float* flux, int3 c, float3 v) {
+  uint key = cellKey(c), s = cellSlot(c);
+  for (int i = 0; i < 16; i++) {
+    uint k = atomic_load_explicit(&keys[s], memory_order_relaxed);
+    for (int t = 0; t < 4 && k == 0u; t++) {
+      uint e = 0u;
+      if (atomic_compare_exchange_weak_explicit(&keys[s], &e, key, memory_order_relaxed, memory_order_relaxed)) k = key;
+      else k = e;                                          // someone else took it (or a spurious failure: e is still 0)
+    }
+    if (k == key) {
+      atomic_fetch_add_explicit(&flux[s * 3u], v.x, memory_order_relaxed);
+      atomic_fetch_add_explicit(&flux[s * 3u + 1u], v.y, memory_order_relaxed);
+      atomic_fetch_add_explicit(&flux[s * 3u + 2u], v.z, memory_order_relaxed);
+      return;
+    }
+    s = (s + 1u) & (HASH_N - 1u);
+  }
+}
 
 float3 causticAt(constant PTParams& P, device const float* caus, float2 xz) {
   if (P.recv.w <= 0.0) return float3(0.0);
@@ -312,7 +366,22 @@ float3 calcNormal(Ctx c, float3 p, float e) {
 }
 
 // ---------- lights and the world ----------
-constant float3 SUN_COL = float3(1.0, 0.93, 0.84);
+// the studio's key light: the sun's colour, a touch cooler (with the default sun it is the (1, 0.96, 0.90) it always was)
+float3 keyCol(Ctx c) { return c.U.sunCol.rgb * float3(1.0, 1.032, 1.071); }
+
+// value noise and its octaves, for clouds
+float hash31(float3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+float vnoise(float3 p) {
+  float3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash31(i), hash31(i + float3(1, 0, 0)), f.x), mix(hash31(i + float3(0, 1, 0)), hash31(i + float3(1, 1, 0)), f.x), f.y),
+             mix(mix(hash31(i + float3(0, 0, 1)), hash31(i + float3(1, 0, 1)), f.x), mix(hash31(i + float3(0, 1, 1)), hash31(i + float3(1, 1, 1)), f.x), f.y), f.z);
+}
+float fbm(float3 p) {
+  float s = 0.0, a = 0.5;
+  for (int i = 0; i < 5; i++) { s += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+  return s / 0.96875;
+}
 float softbox(float3 rd, float3 dir, float2 halfSize, float soft) {
   float cd = dot(rd, dir);
   if (cd <= 0.0) return 0.0;
@@ -329,9 +398,31 @@ float3 envSky(Ctx c, float3 rd) {
   if (env == 3) return float3(1.0);
   float3 col;
   if (env == 1) {
-    float3 zen = float3(0.16, 0.32, 0.75), hor = float3(0.62, 0.74, 0.92), gnd = float3(0.20, 0.18, 0.16);
+    // golden hour: as the sun nears the horizon the zenith deepens and the horizon warms, most on the sun's side
+    float gold = 1.0 - smoothstep(0.02, 0.45, sd.y);
+    float sunSide = pow(clamp(dot(normalize(float2(rd.x, rd.z) + 1e-6), normalize(float2(sd.x, sd.z) + 1e-6)) * 0.5 + 0.5, 0.0, 1.0), 2.0);
+    float3 zen = mix(float3(0.16, 0.32, 0.75), float3(0.09, 0.17, 0.46), gold * 0.6);
+    float3 hor = mix(float3(0.62, 0.74, 0.92), float3(1.0, 0.60, 0.32), gold * (0.25 + 0.75 * sunSide));
+    float3 gnd = float3(0.20, 0.18, 0.16);
     col = rd.y > 0.0 ? mix(hor, zen, pow(rd.y, 0.6)) : mix(hor * 0.8, gnd, smoothstep(0.0, 0.25, -rd.y));
-    col += SUN_COL * 0.35 * pow(max(dot(rd, sd), 0.0), 12.0) * c.U.powers.x;
+    float cs = max(dot(rd, sd), 0.0);
+    col += c.U.sunCol.rgb * (0.35 * pow(cs, 12.0) + gold * 0.5 * pow(cs, 4.0)) * c.U.powers.x;
+    // clouds: a deck of noise seen in perspective, lit from the sun's side (brighter, silver-edged toward the sun, greyer
+    // underneath), thinning out toward the horizon
+    float cover = c.U.sunCol.w;
+    if (cover > 0.0 && rd.y > 0.0) {
+      float2 uv = float2(rd.x, rd.z) / (rd.y + 0.06) * (0.55 / max(c.U.sky.x, 0.05));
+      float3 q = float3(uv, c.U.sky.y * 7.31);
+      float n = fbm(q);
+      float dens = smoothstep(1.0 - cover, 1.0 - cover + 0.28, n) * smoothstep(0.0, 0.12, rd.y);
+      if (dens > 0.0) {
+        float toward = fbm(q + float3(sd.x, sd.z, 0.0) * 0.12);      // denser toward the sun = this side is in shade
+        float lit = clamp(0.62 + (n - toward) * 4.0, 0.15, 1.0);
+        float3 shade = mix(float3(0.42, 0.45, 0.52), float3(0.62, 0.52, 0.50), gold) * (0.5 + 0.5 * rd.y);
+        float3 cloud = mix(shade, c.U.sunCol.rgb * (1.15 + 0.6 * gold), lit) + c.U.sunCol.rgb * 0.9 * pow(cs, 8.0) * (1.0 - dens);
+        col = mix(col, cloud * max(c.U.powers.x, 0.25), dens);
+      }
+    }
   } else if (env == 2) {
     col = float3(0.004, 0.0045, 0.006);
   } else {
@@ -424,7 +515,7 @@ float3 shadePart(Ctx c, float3 p, float3 n, float3 rd, Mat m) {
   float3 F0 = mix(float3(0.04), m.col, m.metal);
   float3 Fl = F0 + (1.0 - F0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
   float3 Fv = F0 + (1.0 - F0) * pow(1.0 - NoV, 5.0);
-  float3 key = float3(1.0, 0.96, 0.90) * 1.15 * c.U.powers.x;
+  float3 key = keyCol(c) * 1.15 * c.U.powers.x;
   float3 diff = m.col * (1.0 - m.metal) * (1.0 - m.glass);
   float3 col = diff * (NoL * sh * key + (0.55 + 0.45 * n.y) * float3(0.22, 0.25, 0.32) * ao * c.U.powers.y
                        + clamp(-n.y, 0.0, 1.0) * float3(0.15, 0.14, 0.13) * ao);
@@ -456,7 +547,7 @@ float3 shadeFloor(Ctx c, float3 p, float3 rd, float t, float fwv) {
       ao = clamp(1.0 - o, 0.0, 1.0);
     }
   }
-  float3 lin = float3(0.30, 0.33, 0.40) * ao * c.U.powers.y + max(L.y, 0.0) * sh * float3(1.0, 0.96, 0.90) * c.U.powers.x;
+  float3 lin = float3(0.30, 0.33, 0.40) * ao * c.U.powers.y + max(L.y, 0.0) * sh * keyCol(c) * c.U.powers.x;
   float3 col = alb * lin;
   float fog = 1.0 - exp(-0.035 * t);
   return mix(col, envSky(c, rd) * c.U.powers.w, clamp(fog, 0.0, 1.0));
@@ -499,7 +590,8 @@ vertex VOut fullscreenVertex(uint vid [[vertex_id]]) {
 
 fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]],
                                constant PTParams& P [[buffer(2)]], device const float* caus [[buffer(3)]],
-                               device const MeshInfo* meshes [[buffer(4)]]) {
+                               device const MeshInfo* meshes [[buffer(4)]], device const uint* hkeys [[buffer(5)]],
+                               device const float* hflux [[buffer(6)]]) {
   Ctx c{U, parts, meshes};
   if (abs(U.magic.x - 1234.5) > 0.01) return float4(1.0, 0.0, 1.0, 1.0);   // Swift and Metal disagree about Uniforms
   float2 ndc = float2(in.position.x / U.res.x * 2.0 - 1.0, 1.0 - in.position.y / U.res.y * 2.0);
@@ -513,6 +605,12 @@ fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buff
     mapM(c, p, m, idx);
     float3 n = waveNormal(calcNormal(c, p, clamp(0.5 * U.res.z * h.tHit, 2e-4, 5e-3)), p, m);
     col = shadePart(c, p, n, rd, m);
+    if (P.hash.y > 0.0) {                                 // caustics on the part: four taps across the surface
+      p -= n * max(mapD(c, p), 0.0);
+      float3 e = causticHashAt(P, hkeys, hflux, p, n, float2(-0.25, -0.25)) + causticHashAt(P, hkeys, hflux, p, n, float2(0.25, -0.25))
+               + causticHashAt(P, hkeys, hflux, p, n, float2(-0.25, 0.25)) + causticHashAt(P, hkeys, hflux, p, n, float2(0.25, 0.25));
+      col += m.col * (1.0 - m.metal) * (1.0 - m.glass) * e * 0.25 * (1.0 / 3.0);
+    }
   } else if (h.tFloor > 0.0) {
     float3 p = ro + rd * h.tFloor;
     float2 fwv = fwidth(p.xz);
@@ -634,7 +732,7 @@ float fresnelDielectric(float cosi, float eta) {
   float rp = (cosi - eta * cost) / (cosi + eta * cost);
   return 0.5 * (rs * rs + rp * rp);
 }
-float3 sunIrr(Ctx c) { return SUN_COL * 3.0 * c.U.powers.x; }
+float3 sunIrr(Ctx c) { return c.U.sunCol.rgb * 3.0 * c.U.powers.x; }
 float3 sunRad(Ctx c) { return sunIrr(c) / (2.0 * PI * max(1.0 - c.U.lightDir.w, 1e-7)); }
 
 
@@ -645,9 +743,12 @@ bool occluded(Ctx c, float3 ro, float3 rd) {
   return marchS(c, ro, rd, max(tb.x, 0.0), tb.y, 1.0) > 0.0;
 }
 
-float3 trace(Ctx c, constant PTParams& P, device const float* caus, float3 ro, float3 rd, thread uint& seed) {
+float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const uint* hkeys, device const float* hflux,
+             float3 ro, float3 rd, thread uint& seed) {
   float3 L = float3(0.0), thr = float3(1.0);
-  bool inside = false, lastSpec = true, floorBounce = false;
+  // covered: the last diffuse bounce took its caustics from a photon map (the floor's, or the grid), so sunlight reached
+  // from there through glass or a mirror is already counted and mustn't be counted again
+  bool inside = false, lastSpec = true, covered = false;
   float3 sd = normalize(c.U.lightDir.xyz);
   float floorY = c.U.floorCol.w;
   int env = c.U.flags.z;
@@ -666,7 +767,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, float3 ro, f
     }
     if (tH < 0.0 && tF < 0.0) {
       float3 e = envSky(c, rd);
-      bool viaMap = floorBounce && P.recv.w > 0.0;
+      bool viaMap = covered;
       if (lastSpec && !viaMap && c.U.powers.x > 0.0 && env != 3 && dot(rd, sd) > c.U.lightDir.w) e += sunRad(c);
       if (b == 0) e *= c.U.powers.w;
       L += thr * e;
@@ -713,6 +814,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, float3 ro, f
         if (dot(rd, nf) <= 0.0) break;
         ro = p + nf * eps;
         lastSpec = true;
+        covered = false;                                 // photons don't bounce off clear coat
         continue;
       }
     }
@@ -720,6 +822,10 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, float3 ro, f
     float3 Fv = F0 + (1.0 - F0) * pow(1.0 - NoV, 5.0);
     float pSpec = m.metal > 0.999 ? 1.0 : clamp(max(Fv.r, max(Fv.g, Fv.b)) * (1.0 - m.metal) + m.metal, 0.06, 0.94);
     float3 diffAlb = m.col * (1.0 - m.metal) * (1.0 - Fv);
+    if (!isFloor && P.hash.y > 0.0) {                    // the hit is up to a pixel's width off the surface: step back onto it first
+      float3 ps = p - nf * max(mapD(c, p), 0.0);
+      L += thr * diffAlb / PI * causticHashAt(P, hkeys, hflux, ps, nf, float2(rnd(seed), rnd(seed)) - 0.5);
+    }
     float a = max(m.rough * m.rough, 0.002);
     bool sharp = a < 0.04;
     if (c.U.powers.x > 0.0 && env != 3 && (pSpec < 1.0 || !sharp)) {
@@ -746,11 +852,12 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, float3 ro, f
       thr *= F * smithG1(NoL, a) / pSpec;
       rd = wi;
       lastSpec = sharp;
+      if (!(m.metal > 0.5 && m.rough < 0.2)) covered = false;   // the photons' mirrors are smooth metals only
     } else {
       rd = cosineSample(nf, seed);
       thr *= diffAlb / (1.0 - pSpec);
       lastSpec = false;
-      if (isFloor) floorBounce = true;
+      covered = isFloor ? P.recv.w > 0.0 : P.hash.y > 0.0;
     }
     ro = p + nf * eps;
     if (b >= 3) {
@@ -764,6 +871,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, float3 ro, f
 
 kernel void ptKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], constant PTParams& P [[buffer(2)]],
                      device const float* caus [[buffer(3)]], device const MeshInfo* meshes [[buffer(4)]],
+                     device const uint* hkeys [[buffer(5)]], device const float* hflux [[buffer(6)]],
                      texture2d<float, access::read_write> acc [[texture(0)]], uint2 gid [[thread_position_in_grid]]) {
   uint w = acc.get_width(), h = acc.get_height();
   uint x = gid.x, y = gid.y + uint(P.a.z);
@@ -785,7 +893,7 @@ kernel void ptKernel(constant Uniforms& U [[buffer(0)]], device const float4* pa
       rd = normalize(focusP - ro);
     }
   }
-  float3 L = trace(c, P, caus, ro, rd, seed);
+  float3 L = trace(c, P, caus, hkeys, hflux, ro, rd, seed);
   if (any(isnan(L)) || any(isinf(L))) L = float3(0.0);
   float mx = max(L.r, max(L.g, L.b));
   if (mx > P.b.z) L *= P.b.z / mx;
@@ -800,6 +908,7 @@ fragment float4 ptDisplayFragment(VOut in [[stage_in]], constant Uniforms& U [[b
 
 kernel void photonKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], constant PTParams& P [[buffer(2)]],
                          device atomic_float* caus [[buffer(3)]], device const MeshInfo* meshes [[buffer(4)]],
+                         device atomic_uint* hkeys [[buffer(5)]], device atomic_float* hflux [[buffer(6)]],
                          uint gid [[thread_position_in_grid]]) {
   if (int(gid) >= P.a.w) return;
   Ctx c{U, parts, meshes};
@@ -888,6 +997,8 @@ kernel void photonKernel(constant Uniforms& U [[buffer(0)]], device const float4
       bounces++;
       continue;
     }
+    // a diffuse surface: after glass, water or a mirror, the photon's power goes into the grid there
+    if (bounces > 0 && P.hash.x > 0.0) hashDeposit(hkeys, hflux, int3(floor(p / P.hash.x)), thr);
     return;
   }
 }

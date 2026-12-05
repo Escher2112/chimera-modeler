@@ -25,14 +25,17 @@ struct Uniforms {
     var pickRo = SIMD4<Float>.zero
     var pickRd = SIMD4<Float>.zero
     var magic = SIMD4<Float>(1234.5, 0, 0, 0)
+    var sunCol = SIMD4<Float>(1, 0.93, 0.84, 0)        // rgb sun colour (linear), w cloud cover
+    var sky = SIMD4<Float>(1, 0, 0, 0)                 // x cloud size, y cloud seed
 }
-// Must match `struct PTParams` in Shaders.metal (5 x 16 bytes).
+// Must match `struct PTParams` in Shaders.metal (6 x 16 bytes).
 struct PTParams {
     var a = SIMD4<Int32>.zero
     var b = SIMD4<Float>.zero
     var recv = SIMD4<Float>.zero
     var c = SIMD4<Float>.zero
     var launch = SIMD4<Float>.zero
+    var hash = SIMD4<Float>.zero                        // x grid cell size, y 1 when the grid holds anything
 }
 
 struct Segment { var a: SIMD4<Float>; var b: SIMD4<Float>; var color: SIMD4<Float> }   // a.w = width in pixels
@@ -92,6 +95,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var photonsDone = 0
     private var recv = SIMD4<Float>.zero, launch = SIMD4<Float>.zero
     private var texelW: Float = 0.01
+    // caustics on any surface: a hash grid of photon power (keys + rgb), see Shaders.metal
+    static let hashSlots = 1 << 21
+    private let hashKeys: MTLBuffer, hashFlux: MTLBuffer
+    private var hashCell: Float = 0.01
 
     init?(view: MTKView, state: AppState) {
         guard let dev = view.device ?? MTLCreateSystemDefaultDevice(), let q = dev.makeCommandQueue(),
@@ -122,12 +129,14 @@ final class Renderer: NSObject, MTKViewDelegate {
               let pkp = compute("pickKernel"), let ptp = compute("ptKernel"), let php = compute("photonKernel"),
               let pb = dev.makeBuffer(length: 1024 * 8 * 16, options: .storageModeShared),
               let cb = dev.makeBuffer(length: 1024 * 1024 * 3 * 4, options: .storageModePrivate),
-              let mt = dev.makeBuffer(length: MemoryLayout<MeshInfoGPU>.stride, options: .storageModeShared) else { return nil }
-        meshTable = mt
+              let mt = dev.makeBuffer(length: MemoryLayout<MeshInfoGPU>.stride, options: .storageModeShared),
+              let hk = dev.makeBuffer(length: Renderer.hashSlots * 4, options: .storageModeShared),
+              let hf = dev.makeBuffer(length: Renderer.hashSlots * 12, options: .storageModeShared) else { return nil }
+        meshTable = mt; hashKeys = hk; hashFlux = hf
         studioPipe = sp; presentPipe = pp; present8Pipe = p8; linePipe = lp; displayPipe = dp; display8Pipe = d8
         pickPipe = pkp; ptPipe = ptp; photonPipe = php; partsBuf = pb; causBuf = cb
-        precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 12 * 16, "Uniforms layout changed: update Shaders.metal too")
-        precondition(MemoryLayout<PTParams>.stride == 5 * 16, "PTParams layout changed: update Shaders.metal too")
+        precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 14 * 16, "Uniforms layout changed: update Shaders.metal too")
+        precondition(MemoryLayout<PTParams>.stride == 6 * 16, "PTParams layout changed: update Shaders.metal too")
         precondition(MemoryLayout<MeshInfoGPU>.stride == 112, "MeshInfoGPU layout changed: update MeshInfo in Shaders.metal too")
         super.init()
     }
@@ -189,6 +198,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         u.counts = SIMD4(Int32(rows.count), quality.steps, s.shadows ? quality.shadow : 0, s.ao ? quality.ao : 0)
         u.flags = SIMD4(s.floor ? 1 : 0, s.grid ? 1 : 0, Int32(max(0, worlds.firstIndex(of: s.env) ?? 0)), 0)
         u.powers = SIMD4(Float(s.sunPower), Float(s.skyPower), Float(s.exposure), Float(s.bg))
+        let sc = hexToLinear(s.sunColor)
+        u.sunCol = SIMD4(sc.x, sc.y, sc.z, Float(s.clouds))
+        u.sky = SIMD4(Float(s.cloudSize), Float(s.cloudSeed), 0, 0)
         return u
     }
 
@@ -197,7 +209,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         var p = PTParams()
         p.a = SIMD4(0, Int32(s.bounces), Int32(rowStart), Int32(rowCount))
         p.b = SIMD4(Float(s.aperture), Float(state.camera.distance), 20, 1)
-        p.recv = SIMD4(recv.x, recv.y, recv.z, causticOn && photonsDone > 0 ? 1 : 0)
+        p.recv = SIMD4(recv.x, recv.y, recv.z, causticOn && photonsDone > 0 && s.floor ? 1 : 0)
+        p.hash = SIMD4(hashCell, causticOn && photonsDone > 0 ? 1 : 0, 0, 0)
         let passes = Float(photonsDone) / Float(photonGrid * photonGrid)
         p.c = SIMD4(passes > 0 ? 1 / passes : 0, Float(causticRes), texelW, splat)
         p.launch = launch
@@ -205,24 +218,36 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     // ------------------------------------------------------------ caustics
-    // Only worth doing when something can focus sunlight: glass, or a mirror-like metal.
+    // Only worth doing when something can focus sunlight: glass, or a mirror-like metal. Photons are aimed at those parts
+    // alone (their bounding sphere, not the whole scene's), so none are wasted on plain surfaces. They land on the floor's
+    // map, or in the hash grid on any other surface (cells 1/450 of the scene's radius).
     private func causticSetup() {
         causticVersion = state.docVersion
         let s = state.doc.settings
-        let focuses = state.doc.parts.contains { !$0.hidden && $0.op != "subtract" && ($0.mat.glass > 0 || ($0.mat.metal > 0.5 && $0.mat.rough < 0.2)) }
-        causticOn = focuses && bound.w > 0 && s.floor && s.sunPower > 0
+        let focusing = state.doc.parts.filter { !$0.hidden && $0.op == "add" && ($0.mat.glass > 0 || ($0.mat.metal > 0.5 && $0.mat.rough < 0.2)) }
+        let fb = sceneBound(focusing)
+        causticOn = !focusing.isEmpty && fb.w > 0 && bound.w > 0 && s.sunPower > 0
+        // the floor's map covers where light focused by those parts can land: their sphere, pushed out by how far light
+        // travels from their top down to the floor at this sun height (a low sun throws it far)
         let el = s.lightEl * .pi / 180
-        let reach = 1 / max(tan(el), 0.3)                 // light lands further away when the sun is low
-        let half = max(0.5, Double(bound.w) * (1 + reach))
-        recv = SIMD4(bound.x, bound.z, Float(half), 0)
-        launch = SIMD4(bound.x, bound.y, bound.z, bound.w * 1.05)
+        let drop = max(0, Double(fb.y + fb.w) - s.floorY)
+        let half = max(0.5, Double(fb.w) + drop / max(tan(el), 0.15))
+        recv = SIMD4(fb.x, fb.z, Float(half), 0)
+        launch = SIMD4(fb.x, fb.y, fb.z, fb.w * 1.05)
         texelW = Float(2 * half) / Float(causticRes)
+        hashCell = max(fb.w / 400, 1e-4)                  // caustics land near what focuses them: size the grid by that
         photonsDone = 0
         if let cmd = queue.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder() {
             blit.fill(buffer: causBuf, range: 0..<causBuf.length, value: 0)
+            blit.fill(buffer: hashKeys, range: 0..<hashKeys.length, value: 0)
+            blit.fill(buffer: hashFlux, range: 0..<hashFlux.length, value: 0)
             blit.endEncoding()
             cmd.commit()
         }
+    }
+    private func bindHash(_ enc: MTLComputeCommandEncoder) {
+        enc.setBuffer(hashKeys, offset: 0, index: 5)
+        enc.setBuffer(hashFlux, offset: 0, index: 6)
     }
     private func encodePhotons(_ cmd: MTLCommandBuffer, count: Int, splat: Float, uniforms u: Uniforms) {
         guard causticOn, let enc = cmd.makeComputeCommandEncoder() else { return }
@@ -230,6 +255,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let start = photonsDone % total
         let n = min(count, total - start)
         var uu = u
+        uu.res.z = 1e-5                                   // photons land on the surface itself (to 1e-4), not a pixel's width off it:
+        uu.counts.y = 400                                 // the hash grid's cells are smaller than a pixel's footprint
         var p = ptParams(rowStart: 0, rowCount: 0, splat: splat)
         p.a = SIMD4(Int32(photonGrid), Int32(photonsDone / total), Int32(start), Int32(n))
         enc.setComputePipelineState(photonPipe)
@@ -238,6 +265,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.setBytes(&p, length: MemoryLayout<PTParams>.stride, index: 2)
         enc.setBuffer(causBuf, offset: 0, index: 3)
         bindMeshes(enc)
+        bindHash(enc)
         enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
         enc.endEncoding()
         photonsDone += n
@@ -300,6 +328,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.setBytes(&p, length: MemoryLayout<PTParams>.stride, index: 2)
         enc.setBuffer(causBuf, offset: 0, index: 3)
         bindMeshes(enc)
+        bindHash(enc)
         enc.setTexture(acc, index: 0)
         enc.dispatchThreads(MTLSize(width: acc.width, height: rowCount, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
         enc.endEncoding()
@@ -411,6 +440,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentBytes(&p, length: MemoryLayout<PTParams>.stride, index: 2)
             enc.setFragmentBuffer(causBuf, offset: 0, index: 3)
             enc.setFragmentBuffer(meshTable, offset: 0, index: 4)
+            enc.setFragmentBuffer(hashKeys, offset: 0, index: 5)
+            enc.setFragmentBuffer(hashFlux, offset: 0, index: 6)
             if !meshResources.isEmpty { enc.useResources(meshResources, usage: .read, stages: .fragment) }
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
@@ -537,9 +568,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         }
         while done < samples {
-            // one photon pass per sample pass, in jobs of their own (so the time per row below is the rows' alone)
+            // two photon passes per sample pass (caustics need more photons than the picture needs samples), in jobs of their
+            // own (so the time per row below is the rows' alone)
             if row == 0 && causticOn && causticPasses < 600 {
-                for _ in 0..<(photonGrid * photonGrid / photonChunk) {
+                for _ in 0..<(2 * photonGrid * photonGrid / photonChunk) {
                     guard let pc = queue.makeCommandBuffer() else { break }
                     encodePhotons(pc, count: photonChunk, splat: 1.5, uniforms: u)
                     pc.commit(); pc.waitUntilCompleted()
@@ -623,6 +655,39 @@ final class Renderer: NSObject, MTKViewDelegate {
         } }
         let passes = causticPasses
         return passes > 0 ? sum / cnt / passes : .zero
+    }
+    // the same key and slot as cellKey / cellSlot in Shaders.metal
+    private static func mix32(_ x: UInt32) -> UInt32 { var h = x; h ^= h >> 16; h = h &* 0x7feb352d; h ^= h >> 15; h = h &* 0x846ca68b; h ^= h >> 16; return h }
+    static func cellKey(_ c: SIMD3<Int32>) -> UInt32 {
+        let k = mix32(UInt32(bitPattern: c.x) &+ mix32(UInt32(bitPattern: c.y) &+ mix32(UInt32(bitPattern: c.z) &+ 0x9e3779b9)))
+        return k == 0 ? 1 : k
+    }
+    static func cellSlot(_ c: SIMD3<Int32>) -> Int {
+        Int(mix32(UInt32(bitPattern: c.z) ^ mix32(UInt32(bitPattern: c.y) ^ mix32(UInt32(bitPattern: c.x) ^ 0x85ebca6b))) & UInt32(hashSlots - 1))
+    }
+    // the hash grid's irradiance on a surface facing n, averaged over a square of (2 half + 1)^2 cells around p
+    func causticHashProbe(_ p: SIMD3<Double>, normal n: SIMD3<Double>, half: Int = 6) -> SIMD3<Double> {
+        guard causticOn, photonsDone > 0 else { return .zero }
+        let keys = hashKeys.contents().bindMemory(to: UInt32.self, capacity: Renderer.hashSlots)
+        let flux = hashFlux.contents().bindMemory(to: Float.self, capacity: Renderer.hashSlots * 3)
+        let key = Renderer.cellKey, slot = Renderer.cellSlot
+        let r = Double(hashCell)
+        let t1 = simd_normalize(abs(n.y) < 0.9 ? simd_cross(n, SIMD3(0, 1, 0)) : simd_cross(n, SIMD3(1, 0, 0))), t2 = simd_cross(n, t1)
+        var sum = SIMD3<Double>.zero, cnt = 0.0
+        for j in -half...half { for i in -half...half {
+            let q = p + (t1 * Double(i) + t2 * Double(j)) * r
+            let c = SIMD3<Int32>(Int32((q.x / r).rounded(.down)), Int32((q.y / r).rounded(.down)), Int32((q.z / r).rounded(.down)))
+            var s = slot(c)
+            let k = key(c)
+            for _ in 0..<16 {
+                if keys[s] == k { sum += SIMD3(Double(flux[s * 3]), Double(flux[s * 3 + 1]), Double(flux[s * 3 + 2])); break }
+                if keys[s] == 0 { break }
+                s = (s + 1) & (Renderer.hashSlots - 1)
+            }
+            cnt += 1
+        } }
+        let area = r * r / max(abs(n.x) + abs(n.y) + abs(n.z), 1)
+        return sum / cnt / area / causticPasses
     }
     func runPhotonPasses(_ passes: Int) {
         repackIfNeeded()

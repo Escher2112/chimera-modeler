@@ -75,6 +75,12 @@ struct Toolbox: View {
                         Text("Mesh…").font(.caption2)
                     }.frame(width: 64, height: 44)
                 }.buttonStyle(.bordered).help("Import a mesh: STL, OBJ, PLY or GLB (⌘I). It becomes a part you can cut, blend and paint.")
+                Button { state.addPlantDialog() } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "leaf").font(.system(size: 18))
+                        Text("Plant…").font(.caption2)
+                    }.frame(width: 64, height: 44)
+                }.buttonStyle(.bordered).help("Grow a plant from an L-system: palm, flowering bush, fern, reeds (⇧⌘G)")
                 Text("NEW PARTS").font(.caption2).foregroundStyle(.secondary).padding(.top, 8)
                 ForEach(partOps, id: \.self) { op in
                     Button { state.newOp = op } label: {
@@ -284,6 +290,13 @@ struct SceneInspector: View {
         NumberRow(label: "Exposure", value: sb(\.exposure), range: 0.1...4, hard: 0.01...100, digits: 2, commit: state.commit)
         NumberRow(label: "Sun strength", value: sb(\.sunPower), range: 0...5, hard: 0...100, digits: 2, commit: state.commit)
         NumberRow(label: "World light", value: sb(\.skyPower), range: 0...4, hard: 0...100, digits: 2, commit: state.commit)
+        ColorPicker("Sun colour", selection: Binding(get: { Color(hex: state.doc.settings.sunColor) }, set: { state.doc.settings.sunColor = $0.hex }),
+                    supportsOpacity: false).help("warm it toward orange for golden hour")
+        if state.doc.settings.env == "sky" {
+            NumberRow(label: "Clouds", value: sb(\.clouds), range: 0...1, hard: 0...1, digits: 2, tip: "how much of the sky is cloud", commit: state.commit)
+            NumberRow(label: "Cloud size", value: sb(\.cloudSize), range: 0.2...4, hard: 0.05...20, digits: 2, commit: state.commit)
+            NumberRow(label: "Cloud pattern", value: sb(\.cloudSeed), range: 0...20, hard: -1000...1000, digits: 0, tip: "a different sky", commit: state.commit)
+        }
         NumberRow(label: "Background", value: sb(\.bg), range: 0.2...3, hard: 0...10, digits: 2, commit: state.commit)
         Picker("Sharpness", selection: Binding(get: { state.doc.settings.res }, set: { state.doc.settings.res = $0; state.commit() })) {
             Text("Fast (0.75×)").tag(0.75); Text("Normal (1×)").tag(1.0); Text("Sharp (1.5×)").tag(1.5); Text("Retina (2×)").tag(2.0)

@@ -295,6 +295,58 @@ final class AppState: ObservableObject {
         selId = p.id
         commit()
     }
+    // ------------------------------------------------------------ plants (Plant.swift)
+    static var plantsFolder: URL { folder.appendingPathComponent("plants") }
+    func addPlantDialog() {
+        let a = NSAlert()
+        a.messageText = "Grow a plant"
+        a.informativeText = "An L-system grows it; every seed is a different plant of the same kind."
+        let kind = NSPopUpButton(frame: NSRect(x: 0, y: 60, width: 300, height: 26))
+        for p in plantPresets { kind.addItem(withTitle: "\(p.label): \(p.note)") }
+        let seed = NSTextField(frame: NSRect(x: 0, y: 30, width: 120, height: 24))
+        seed.stringValue = String(Int.random(in: 1...9999))
+        seed.placeholderString = "seed"
+        let res = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 300, height: 26))
+        for r in [512, 1024, 2048] { res.addItem(withTitle: "\(r) cells"); res.lastItem?.tag = r }
+        res.selectItem(withTag: 1024)
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 88))
+        box.addSubview(kind); box.addSubview(seed); box.addSubview(res)
+        a.accessoryView = box
+        a.addButton(withTitle: "Grow")
+        a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        addPlant(plantPresets[kind.indexOfSelectedItem].key, seed: Int(seed.stringValue) ?? 1, resolution: res.selectedItem?.tag ?? 1024)
+    }
+    // Grows the plant, writes its meshes, and stands it on the floor where the camera looks: stems and leaves (green) and
+    // blossoms (pink), one object. Units are metres, like the rest of a scene.
+    func addPlant(_ key: String, seed: Int, resolution: Int) {
+        guard let preset = plantPresets.first(where: { $0.key == key }) else { return }
+        do {
+            let (bodyURL, blossomURL, _) = try PlantGrower.write(preset, seed: seed, to: Self.plantsFolder)
+            var d = doc
+            let group = newObjectName()
+            let t = camera.target
+            var newSel: String?
+            for (url, color, mat, name) in [(bodyURL, "#5f8a3a", Mat(rough: 0.55), preset.label), (blossomURL, "#e889b5", Mat(rough: 0.5), preset.label + " blossoms")] {
+                guard let url, let parts = try? MeshFile.loadParts(url) else { continue }
+                let (lo, hi) = MeshFile.bounds(parts.flatMap { $0 })
+                let c = (lo + hi) / 2, h = simd_max((hi - lo) / 2, SIMD3(repeating: 1e-4))
+                let ref = MeshRef(id: "m" + String(newId().dropFirst()), name: url.deletingPathExtension().lastPathComponent, file: url.path, resolution: resolution)
+                meshes.remember(parts, for: url.path)
+                var p = Part(type: "mesh")
+                p.mesh = ref.id; p.name = uniqueName(name); p.group = group; p.blend = 0; p.color = color; p.mat = mat
+                p.size = [r4(Double(h.x)), r4(Double(h.y)), r4(Double(h.z))]
+                p.pos = [r4(t.x + Double(c.x)), r4(doc.settings.floorY + Double(c.y)), r4(t.z + Double(c.z))]
+                d.meshes.append(ref)
+                d.parts.append(p)
+                if newSel == nil { newSel = p.id }
+            }
+            doc = d
+            selId = newSel
+            commit()
+        } catch { alert("Couldn't grow the plant", error.localizedDescription) }
+    }
+
     func meshRef(_ id: String) -> MeshRef? { doc.meshes.first { $0.id == id } }
     func setMeshResolution(_ id: String, _ r: Int) {
         guard let i = doc.meshes.firstIndex(where: { $0.id == id }), doc.meshes[i].resolution != r else { return }

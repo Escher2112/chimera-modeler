@@ -95,6 +95,14 @@ version for any computer.
   2000-era statue: past the grid's edge the shader used (edge value + way to the edge), an UPPER bound, so rays entering the
   grid near a thin part jumped over it. Now max(distance to the mesh's own box, edge value - way to the edge), both lower
   bounds, continuous at the edge. Self-test 58/58 (new: a rod through an inside-out open box stays solid).
+- 2026-12-04 22:00-23:00: **caustics on any surface, sun colour, clouds, L-system plants** (macOS). Photons that hit a
+  diffuse surface other than the floor after glass, water or a smooth metal add their power to a 3D hash grid (2^21 slots,
+  keyed, linear probing up to 16); the path tracer and the studio view read it back. Photons are aimed only at the parts
+  that focus light, and both the grid's cell (their radius / 400) and the floor map's patch are sized by those parts.
+  Self-test 60/60, including caustics landing on a block (2.965 vs a true 3.0) and on a 45-degree face (within 25%, the
+  grid's area estimate). `Plant.swift`: presets palm, bush (ABOP fig. 1.25), fern, reeds, cypress; leaves and blossoms are
+  thin closed slabs so they bake cleanly. Roman Daydream remake: a fluted Ionic column and a brass urn generated as meshes
+  (examples/roman/architecture.py), 34 parts, 12 meshes.
 - Known risk, not yet seen: inside the grid, bricks far from the surface use the coarse corner values, which can overstate
   the distance by up to about 7 cells; a part thinner than that, seen edge-on, could be stepped over. Fix if it shows:
   keep more bricks, or step by the coarse value minus its error bound.
@@ -112,6 +120,14 @@ version for any computer.
 - `MeshInfoGPU` (Swift) = `MeshInfo` (Metal) = 112 bytes, checked by a precondition. Code bits: type 0-2, op 3-5, style 6-8,
   new object 512, mesh slot from bit 10.
 
+## Caustics everywhere: the numbers that must not drift (Shaders.metal `cellKey` / `cellSlot` / `causticHashAt`, Renderer.swift)
+- `HASH_N` (Metal) = `Renderer.hashSlots` = 2^21. Keys and slots: lowbias32 chained over x, y, z, two different ways; the
+  CPU copies in Renderer.swift must match bit for bit (the self-test reads the grid on the CPU).
+- Irradiance = cell power x (1 / photon passes) / (cell^2 / (|nx| + |ny| + |nz|)); lookups snap the hit onto the surface
+  first (p - n d) and jitter across it by up to half a cell.
+- Photons march with a 1e-4 hit tolerance (`res.z = 1e-5`), not a pixel's width: the cells are smaller than a pixel.
+- A path whose last diffuse bounce read a photon map must not also count the sun through the same glass (`covered`).
+
 ## DON'T DO THIS AGAIN
 - An ACES curve over strong lights washed every colour toward pastel (orange read as yellow). Keep lights moderate and the
   1 − e^(−x) curve, or judge any new curve against the colour swatch.
@@ -123,5 +139,8 @@ version for any computer.
   parts near the edge. Use lower bounds (see CURRENT STATE 21:45).
 - When a thin part goes missing, read the baked numbers first (sample the cache along the part): the first guess
   (winding numbers) was wrong; the numbers said the bake was right and the renderer was stepping over it.
+- XOR-ed products as a hash key (x*A ^ y*B ^ z*C) collided on a flat patch of cells: 16% of cells shared a key and the
+  caustics read 30% bright. Use a real avalanche mix, and check a hash with a cell-by-cell scan, not only a total.
+- Photons that stop a pixel's width off the surface land in the wrong cells of a fine grid: march them to the surface.
 - A Z-up mesh turned with rot (-90, twist, 0) tips over: in XYZ order the Y turn happens first, about the mesh's own Y.
   Turn a Z-up mesh about its own vertical with rot (-90, 0, twist).

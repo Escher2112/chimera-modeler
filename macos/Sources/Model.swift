@@ -164,9 +164,12 @@ struct Settings: Codable, Equatable {
     var floor = true, floorY = 0.0, floorColor = "#54565a", grid = true, shadows = true, ao = true
     var lightAz = 35.0, lightEl = 55.0, bg = 1.0, res = 1.0
     var env = "studio", sunSize = 2.5, sunPower = 1.0, skyPower = 1.0, exposure = 1.0, bounces = 6.0, aperture = 0.0, maxSamples = 512.0
+    var sunColor = "#fff7ec"                     // the sun's colour (#fff7ec is the white-gold it always was); warm it for golden hour
+    var clouds = 0.0, cloudSize = 1.0, cloudSeed = 0.0   // clouds in the open-sky world: cover 0..1, size, which pattern
     init() {}
     enum CodingKeys: String, CodingKey {
         case floor, floorY, floorColor, grid, shadows, ao, lightAz, lightEl, bg, res, env, sunSize, sunPower, skyPower, exposure, bounces, aperture, maxSamples
+        case sunColor, clouds, cloudSize, cloudSeed
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -179,6 +182,8 @@ struct Settings: Codable, Equatable {
         sunSize = c.num(.sunSize) ?? z.sunSize; sunPower = c.num(.sunPower) ?? z.sunPower; skyPower = c.num(.skyPower) ?? z.skyPower
         exposure = c.num(.exposure) ?? z.exposure; bounces = clampD((c.num(.bounces) ?? z.bounces).rounded(), 1, 16)
         aperture = c.num(.aperture) ?? z.aperture; maxSamples = clampD((c.num(.maxSamples) ?? z.maxSamples).rounded(), 1, 100000)
+        if let v = c.str(.sunColor), v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { sunColor = v.lowercased() }
+        clouds = clampD(c.num(.clouds) ?? 0, 0, 1); cloudSize = clampD(c.num(.cloudSize) ?? 1, 0.05, 20); cloudSeed = c.num(.cloudSeed) ?? 0
     }
 }
 

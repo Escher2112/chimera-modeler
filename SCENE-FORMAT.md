@@ -68,6 +68,10 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 | ellipsoid | radius x | radius y | radius z | pos.y = size[1] |
 | mesh | half width (x) | half height (y) | half depth (z) of the mesh's own box, in its own axes | pos.y = size[1] (unturned) |
 
+Settings for the macOS app's light and sky (the web version ignores them): `sunColor` (`#rrggbb`, default `#fff7ec`; warm
+it toward `#ffb46c` for golden hour), and for `env: "sky"` the clouds: `clouds` (cover, 0 to 1), `cloudSize`, `cloudSeed`
+(which pattern).
+
 A mesh part's box is stretched onto its `size`, so sizes in the mesh's own proportions keep its shape. Other proportions
 stretch it, and then the distance is scaled by the smallest stretch, which keeps rendering safe.
 

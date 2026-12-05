@@ -75,9 +75,16 @@ panels, the path tracer and caustics (press P), and two things only it can do so
   objects, GLB primitives) are each their own solid. A bake is kept on disk and loads in a moment after that.
 - **Objects.** Every part belongs to an object. Parts blend only within their own object, so a vase sits on a table
   without melting into it.
+- **Plants from L-systems.** Grow a Plant (⇧⌘G): palm, flowering bush, fern, reeds, cypress. A bracketed L-system
+  (the symbols of *The Algorithmic Beauty of Plants*) is rewritten, a 3D turtle draws it with gravity bending the
+  fronds, and the result is a mesh part. Every seed is a different plant of the same kind.
+- **Caustics on any surface.** Photons that pass through glass or water, or bounce off a mirror, land in a 3D hash grid
+  as well as on the floor, so a pool throws rippled light up a wall and onto columns.
+- **Golden hour and clouds.** A sun colour, and in the open-sky world procedural clouds and a sky that warms toward
+  the horizon as the sun gets low.
 
-Headless: `"Chimera Modeler" --selftest out.txt` (58 checks), `--capture out.png --scene file.json --size 1600x1000
-[--path samples] [--gentle]`, `--bake mesh.stl --res 2048`.
+Headless: `"Chimera Modeler" --selftest out.txt` (60 checks), `--capture out.png --scene file.json --size 1600x1000
+[--path samples] [--gentle]`, `--bake mesh.stl --res 2048`, `--plant palm --seed 7 --out folder`.
 
 ## Driving it from scripts and AI agents
 

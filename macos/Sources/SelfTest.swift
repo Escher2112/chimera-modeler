@@ -15,7 +15,7 @@ enum Headless {
     static func run(_ args: [String]) -> Bool {
         // A windowless app is a candidate for App Nap, which stretches short sleeps a lot: the gentle renders (which pause
         // between GPU jobs) and the bakes crawled because of it. Say this is work the user asked for.
-        let headless = ["--selftest", "--capture", "--bake"].contains { args.contains($0) }
+        let headless = ["--selftest", "--capture", "--bake", "--plant"].contains { args.contains($0) }
         let activity = headless ? ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Chimera Modeler headless run") : nil
         defer { if let a = activity { ProcessInfo.processInfo.endActivity(a) } }
         if let i = args.firstIndex(of: "--selftest") {
@@ -24,6 +24,21 @@ enum Headless {
             guard let r = makeRenderer(state) else { write("no Metal", to: out); return true }
             let (ok, lines) = selftest(state: state, renderer: r)
             write((ok ? "PASS" : "FAIL") + "\n" + lines.joined(separator: "\n") + "\n", to: out)
+            return true
+        }
+        // --plant palm --seed 3 [--out folder]: grow a plant and write its OBJ files (for scripted scenes)
+        if let i = args.firstIndex(of: "--plant"), i + 1 < args.count {
+            guard let p = plantPresets.first(where: { $0.key == args[i + 1] }) else { print("presets: " + plantPresets.map(\.key).joined(separator: ", ")); return true }
+            var seed = 1
+            if let j = args.firstIndex(of: "--seed"), j + 1 < args.count { seed = Int(args[j + 1]) ?? 1 }
+            var folder = AppState.plantsFolder
+            if let j = args.firstIndex(of: "--out"), j + 1 < args.count { folder = URL(fileURLWithPath: args[j + 1]) }
+            let t0 = Date()
+            do {
+                let (b, f, n) = try PlantGrower.write(p, seed: seed, to: folder)
+                print(String(format: "grew %@ (seed %d): %d triangles, %.2f s", p.label, seed, n, Date().timeIntervalSince(t0)))
+                print(b.path); if let f { print(f.path) }
+            } catch { print("couldn't: \(error.localizedDescription)") }
             return true
         }
         if let i = args.firstIndex(of: "--bake"), i + 1 < args.count {
@@ -320,6 +335,26 @@ enum Headless {
         let cok = renderer.causticOn && abs(e.x / want.x - 1) < 0.08 && abs(e.y / want.y - 1) < 0.08 && abs(e.z / want.z - 1) < 0.08
         allOK = allOK && cok
         lines.append(String(format: "%@ caustic map: light through a flat sheet = plain sunlight  got %.3f %.3f %.3f  want 3 2.79 2.52", cok ? "ok  " : "FAIL", e.x, e.y, e.z))
+        // caustics on any surface: the same sheet over a white block; the light through it lands on the block's top in the
+        // hash grid, and must also add up to plain sunlight
+        state.doc.parts = [P("box") { $0.size = [0.6, 0.04, 0.6]; $0.pos = [0, 0.9, 0]; $0.color = "#ffffff"; $0.mat = Mat(rough: 0, glass: 1, ior: 1); $0.group = "sheet" },
+                           P("box") { $0.size = [0.5, 0.2, 0.5]; $0.pos = [0, 0.2, 0]; $0.color = "#ffffff"; $0.mat = Mat(rough: 1); $0.group = "block" }]
+        renderer.runPhotonPasses(24)
+        let eh = renderer.causticHashProbe(SIMD3(0, 0.4, 0), normal: SIMD3(0, 1, 0), half: 12)
+        let hok = abs(eh.x / want.x - 1) < 0.08 && abs(eh.y / want.y - 1) < 0.08 && abs(eh.z / want.z - 1) < 0.08
+        allOK = allOK && hok
+        lines.append(String(format: "%@ caustics on a part: light through the sheet onto a block = plain sunlight  got %.3f %.3f %.3f  want 3 2.79 2.52", hok ? "ok  " : "FAIL", eh.x, eh.y, eh.z))
+        // a tilted receiver: the area per cell is cell^2 / (|nx| + |ny| + |nz|); a 45-degree block top under the same sun gets
+        // cos 45 of the sunlight
+        state.doc.parts[1].rot = [0, 0, 45]
+        renderer.runPhotonPasses(24)
+        let n45 = SIMD3<Double>(-0.5.squareRoot(), 0.5.squareRoot(), 0)
+        let top45 = n45 * 0.2
+        let et = renderer.causticHashProbe(SIMD3(0, 0.2, 0) + top45, normal: n45, half: 8)
+        let tw = want * 0.5.squareRoot()
+        let tok = abs(et.x / tw.x - 1) < 0.25
+        allOK = allOK && tok
+        lines.append(String(format: "%@ caustics on a 45-degree face = sunlight x cos 45 (within 25%%: the grid's area estimate)  got %.3f  want %.3f", tok ? "ok  " : "FAIL", et.x, tw.x))
         let n = lines.count, bad = lines.filter { $0.hasPrefix("FAIL") }.count
         lines.insert("\(n - bad) of \(n) passed", at: 0)
         return (allOK, lines)
