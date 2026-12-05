@@ -15,7 +15,7 @@ enum Headless {
     static func run(_ args: [String]) -> Bool {
         // A windowless app is a candidate for App Nap, which stretches short sleeps a lot: the gentle renders (which pause
         // between GPU jobs) and the bakes crawled because of it. Say this is work the user asked for.
-        let headless = ["--selftest", "--capture", "--bake", "--plant"].contains { args.contains($0) }
+        let headless = ["--selftest", "--capture", "--bake", "--plant", "--arch"].contains { args.contains($0) }
         let activity = headless ? ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Chimera Modeler headless run") : nil
         defer { if let a = activity { ProcessInfo.processInfo.endActivity(a) } }
         if let i = args.firstIndex(of: "--selftest") {
@@ -39,6 +39,18 @@ enum Headless {
                 print(String(format: "grew %@ (seed %d): %d triangles, %.2f s", p.label, seed, n, Date().timeIntervalSince(t0)))
                 print(b.path); if let f { print(f.path) }
             } catch { print("couldn't: \(error.localizedDescription)") }
+            return true
+        }
+        // --arch column|vase|balustrade [--order tuscan|doric|ionic|corinthian] [--shape urn|amphora|krater] --out file.obj
+        if let i = args.firstIndex(of: "--arch"), i + 1 < args.count {
+            var s = ArchSpec()
+            s.kind = args[i + 1]
+            if let j = args.firstIndex(of: "--order"), j + 1 < args.count { s.setOrder(args[j + 1]) }
+            if let j = args.firstIndex(of: "--shape"), j + 1 < args.count { s.setShape(args[j + 1]) }
+            let out = args.firstIndex(of: "--out").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "arch.obj"
+            let parts = ArchBuilder.build(s)
+            try? PlantGrower.obj(parts).write(toFile: out, atomically: true, encoding: .utf8)
+            print("\(s.kind) \(s.kind == "vase" ? s.shape : s.order): \(parts.count) pieces, \(parts.reduce(0) { $0 + $1.1.count } / 3) triangles -> \(out)")
             return true
         }
         if let i = args.firstIndex(of: "--bake"), i + 1 < args.count {

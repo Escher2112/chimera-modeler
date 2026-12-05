@@ -49,6 +49,8 @@ struct ContentView: View {
                 Button { state.exportPNG() } label: { Image(systemName: "camera") }.help("Export the picture as a PNG")
             }
         }
+        .sheet(isPresented: $state.showArchitecture) { ArchitectureView(state: state) }
+        .onAppear { if CommandLine.arguments.contains("--show-architecture") { state.showArchitecture = true } }   // for screenshots of the designer
         .navigationTitle((state.fileURL?.deletingPathExtension().lastPathComponent ?? (state.doc.name.isEmpty ? "untitled" : state.doc.name)) + (state.dirty ? " •" : ""))
     }
 }
@@ -81,6 +83,12 @@ struct Toolbox: View {
                         Text("Plant…").font(.caption2)
                     }.frame(width: 64, height: 44)
                 }.buttonStyle(.bordered).help("Grow a plant from an L-system: palm, flowering bush, fern, reeds (⇧⌘G)")
+                Button { state.showArchitecture = true } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "building.columns").font(.system(size: 18))
+                        Text("Column…").font(.caption2)
+                    }.frame(width: 64, height: 44)
+                }.buttonStyle(.bordered).help("Design a column, a vase or a balustrade and add it (⇧⌘A)")
                 Text("NEW PARTS").font(.caption2).foregroundStyle(.secondary).padding(.top, 8)
                 ForEach(partOps, id: \.self) { op in
                     Button { state.newOp = op } label: {

@@ -109,6 +109,11 @@ version for any computer.
   (their cost is the mesh lookups, not the part loop). (2) The denoiser (`denoisePrep` / `denoiseStep` x5 /
   `denoiseFinish`): Roman Daydream at 32 samples denoised looks clean (docs/denoise-32-samples.png); that frame took 93 s
   at 960x720 flat out. Next real speed-up for mesh scenes: bricks in a 3D texture (one filtered fetch instead of eight reads).
+- 2026-12-04 23:20-23:30: **architecture designer** (Architecture.swift generators, ArchitectureView.swift SwiftUI +
+  SceneKit preview): column orders with their own defaults (Doric: sharp flutes, no base; Tuscan: smooth; Ionic: volutes;
+  Corinthian: a bell, rows of acanthus made with the plant leaf shape, corner volutes), vases (urn / amphora / krater, each
+  with its own proportions), balustrades. Same design = same file name = same bake. `--show-architecture` opens it at
+  launch (for screenshots).
 - Known risk, not yet seen: inside the grid, bricks far from the surface use the coarse corner values, which can overstate
   the distance by up to about 7 cells; a part thinner than that, seen edge-on, could be stepped over. Fix if it shows:
   keep more bricks, or step by the coarse value minus its error bound.

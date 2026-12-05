@@ -69,6 +69,7 @@ final class AppState: ObservableObject {
     @Published var renderMode: RenderMode = .studio { didSet { touch() } }
     @Published var flatOut = false { didSet { touch() } }   // path tracing may use most of the GPU
     @Published var denoise = true { didSet { touch() } }    // show the path-traced view cleaned up (Renderer encodeDenoise)
+    @Published var showArchitecture = false                // the architecture designer (ArchitectureView)
     @Published var selId: String? { didSet { touch() } }
     @Published var gizmoMode: GizmoMode = .move { didSet { touch() } }
     @Published var localAxes = false { didSet { touch() } }
@@ -346,6 +347,40 @@ final class AppState: ObservableObject {
             selId = newSel
             commit()
         } catch { alert("Couldn't grow the plant", error.localizedDescription) }
+    }
+
+    // ------------------------------------------------------------ architecture (Architecture.swift)
+    static var architectureFolder: URL { folder.appendingPathComponent("architecture") }
+    func addArchitecture(_ spec: ArchSpec, material: String, resolution: Int) {
+        do {
+            let url = try ArchBuilder.write(spec, to: Self.architectureFolder)
+            let parts = try MeshFile.loadParts(url)
+            let (lo, hi) = MeshFile.bounds(parts.flatMap { $0 })
+            let c = (lo + hi) / 2, h = simd_max((hi - lo) / 2, SIMD3(repeating: 1e-4))
+            let looks: [String: (String, Mat)] = ["Marble": ("#ece6dc", Mat(rough: 0.32, coat: 0.2)), "Stone": ("#e2d6bc", Mat(rough: 0.8)),
+                                                  "Brass": ("#dcae58", Mat(rough: 0.24, metal: 1)), "Bronze": ("#a8743f", Mat(rough: 0.35, metal: 1)),
+                                                  "Terracotta": ("#b8643c", Mat(rough: 0.85))]
+            let (color, mat) = looks[material] ?? looks["Marble"]!
+            let label: String
+            switch ArchKind(rawValue: spec.kind) ?? .column {
+            case .column: label = spec.order.capitalized + " column"
+            case .vase: label = spec.shape.capitalized
+            case .balustrade: label = "Balustrade"
+            }
+            let ref = MeshRef(id: "m" + String(newId().dropFirst()), name: url.deletingPathExtension().lastPathComponent, file: url.path, resolution: resolution)
+            meshes.remember(parts, for: url.path)
+            var p = Part(type: "mesh")
+            p.mesh = ref.id; p.name = uniqueName(label); p.group = newObjectName(); p.blend = 0; p.color = color; p.mat = mat
+            p.size = [r4(Double(h.x)), r4(Double(h.y)), r4(Double(h.z))]
+            let t = camera.target
+            p.pos = [r4(t.x + Double(c.x)), r4(doc.settings.floorY + Double(c.y)), r4(t.z + Double(c.z))]
+            var d = doc
+            d.meshes.append(ref)
+            d.parts.append(p)
+            doc = d
+            selId = p.id
+            commit()
+        } catch { alert("Couldn't build it", error.localizedDescription) }
     }
 
     func meshRef(_ id: String) -> MeshRef? { doc.meshes.first { $0.id == id } }

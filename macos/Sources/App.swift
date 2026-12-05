@@ -30,6 +30,7 @@ struct ChimeraModelerApp: App {
                 Button("Open…") { state.open() }.keyboardShortcut("o")
                 Button("Import Mesh…") { state.importMesh() }.keyboardShortcut("i")
                 Button("Grow a Plant…") { state.addPlantDialog() }.keyboardShortcut("g", modifiers: [.command, .shift])
+                Button("Architecture…") { state.showArchitecture = true }.keyboardShortcut("a", modifiers: [.command, .shift])
                 Divider()
                 Button("Open the Demo") { state.loadBuiltIn(demoScene()) }
                 Button("Open the Pool") { state.loadBuiltIn(poolScene()) }

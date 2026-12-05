@@ -78,6 +78,12 @@ panels, the path tracer and caustics (press P), and two things only it can do so
 - **Plants from L-systems.** Grow a Plant (⇧⌘G): palm, flowering bush, fern, reeds, cypress. A bracketed L-system
   (the symbols of *The Algorithmic Beauty of Plants*) is rewritten, a 3D turtle draws it with gravity bending the
   fronds, and the result is a mesh part. Every seed is a different plant of the same kind.
+- **Architecture designer.** Architecture… (⇧⌘A): columns of the four orders (Tuscan, Doric, Ionic with volutes,
+  Corinthian with acanthus leaves), vases turned on a lathe (urn, amphora, krater) and balustrades. Sliders for height,
+  radius, taper, flutes, base, plinth; a live 3D preview; Add to Scene makes it a mesh part. `--arch column --order
+  corinthian --out c.obj` headless.
+
+  ![The four orders, three vases and a balustrade](docs/architecture.png)
 - **Caustics on any surface.** Photons that pass through glass or water, or bounce off a mirror, land in a 3D hash grid
   as well as on the floor, so a pool throws rippled light up a wall and onto columns.
 - **A denoiser.** An edge-avoiding filter (Dammertz 2010, with SVGF's noise-guided brightness test) cleans the
