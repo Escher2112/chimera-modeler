@@ -58,6 +58,29 @@ version for any computer.
   clicking the cut surface selects the cutter.
 
 ## CURRENT STATE
+
+**2026-12-05 00:05: materials (stage 1 + patterns + layers) and the SpaceMouse rework.**
+- **Material library** (macos/Sources/MaterialsUI.swift, Model.swift `MaterialDef`/`MaterialLayer`/`packScene`, Shaders.metal
+  `matAt`/`patternT`/`surfaceDetail`): a scene has `materials`; a part points at one with `material` (or keeps its own).
+  Patterns (marble, wood, granite, brushed, hammered, rust, concrete, checker, noise) are solid textures in the part's own
+  frame, with second colour, feature size, contrast and bump. Up to 4 masked layers per material (everywhere, edges,
+  cavity, facing up/down, height, noise; threshold, softness 0 = hard line, reach, invert, amount). `hardEdge` on a part:
+  its material meets the others in its object in a crisp line while the shapes still fillet. Inspector: Uses / Add
+  (17 starters, chosen by eye, NOT measured values; My Materials in ~/Documents/Chimera Modeler/materials.json) / Make it a
+  shared material / Hard material edge / the editor inline. Test scene: ~/Documents/Chimera Modeler/materials-test.json;
+  render docs/materials.png. Self-test 62/62 (new: the material table's absolute row indices).
+- **GPU layout:** the material table rides at the END of the parts buffer (no new bindings): 6 float4 per material, 2 per
+  layer; part row 6 .x = its material's absolute first row. The buffer now grows past 1024 parts' worth when needed.
+  Layers and bump use the material of the part that owns the surface (mapM's idx); in a soft blend zone they switch at
+  the halfway line. Sheen and subsurface are stored in the file but NOT rendered yet.
+- **SpaceMouse (his SpacePilot HP, USB 046d:c625):** it declares its six axes RELATIVE (logical -500..500), so macOS drives
+  the cursor with it: no app setting stops that except grabbing the device (opt-in toggle, logs its result; asks for
+  Input Monitoring if refused for permission) or 3Dconnexion's driver. macOS lists it twice; the app now listens to one
+  copy. Calibration takes the strongest axis not yet taken (>100 of ~350, 0.4 s) and shows what it hears. Every open,
+  calibration step and moving value goes to ~/Library/Logs/Chimera Modeler/spacemouse.log. NOT yet verified with his
+  hands: the 23:59 report was "push right, the cursor goes left", calibration not finishing.
+- Next: verify the SpaceMouse with him (grab toggle, calibrate, read the log); then objects as movable groups, mesh
+  export, arrays (docs/ROADMAP.md).
 - 2026-12-04: v1 published as this public repo. Self-test 33/33 and interaction test 22/22 in Chrome on an M1 Max (2026-12-03).
   Speed there (1124×834): 20 parts 7 ms moving / 15 ms still; 100 parts 27 / 66 ms; 300 parts 83 / 195 ms.
 - 2026-12-04: path tracer, materials, studio/sky worlds, photon caustics, ripples, floor colour, the agent API (API.md),
@@ -146,6 +169,16 @@ version for any computer.
 - A path whose last diffuse bounce read a photon map must not also count the sun through the same glass (`covered`).
 
 ## DON'T DO THIS AGAIN
+
+- **SpaceMouse grab, 2026-12-04:** closing and reopening the HID manager with seize on every activation, and on refusal
+  reopening WITHOUT closing first, lost the device entirely (the app saw nothing). Close before every open, and re-scan
+  devices yourself after a reopen; never rely on the matching callback firing again.
+- **Reading a HID axis range:** the SpacePilot HP has a *collection* with usage X as well as the X axis; the first match
+  had logical max 0. Take the max over the matches (or filter by element type).
+- **Assuming a 6dof device's convention:** his SpacePilot HP is relative-axis and +-500; spacenavd's swap/invert table did
+  not give him the right directions. Calibrate from the hands, and log raw values before guessing again.
+- **Shipping half a change:** a build carried the model half of the material table (row 6 repacked) before the shader half
+  existed; colours would have been wrong. Install only builds where both halves are in.
 - An ACES curve over strong lights washed every colour toward pastel (orange read as yellow). Keep lights moderate and the
   1 − e^(−x) curve, or judge any new curve against the colour swatch.
 - Mixing colours across the whole blend zone (4k) smeared colours far onto the neighbour. Mix over the blend size itself.

@@ -482,8 +482,20 @@ func buildMaterialTable(_ library: [MaterialDef]) -> MaterialTable {
     return t
 }
 func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], into out: inout [SIMD4<Float>]) -> [Int] {
-    var t = MaterialTable()
-    return packParts(parts, meshSlots: meshSlots, table: &t, into: &out)
+    packScene(parts, library: [], meshSlots: meshSlots, into: &out)
+}
+// Everything the GPU reads from the parts buffer: the part rows, then the material table, then the layers, with every
+// material reference turned into an absolute row (Shaders.metal matAt / surfaceDetail).
+func packScene(_ parts: [Part], library: [MaterialDef], meshSlots: [String: Int] = [:], into out: inout [SIMD4<Float>]) -> [Int] {
+    var t = buildMaterialTable(library)
+    let rows = packParts(parts, meshSlots: meshSlots, table: &t, into: &out)
+    let base = out.count, layerBase = base + t.mats.count
+    for k in 0..<rows.count { out[k * 8 + 6].x = Float(base) + out[k * 8 + 6].x * 6 }
+    for j in stride(from: 5, to: t.mats.count, by: 6) { t.mats[j].x = Float(layerBase) + t.mats[j].x * 2 }
+    for j in stride(from: 0, to: t.layers.count, by: 2) { t.layers[j].x = Float(base) + t.layers[j].x * 6 }
+    out += t.mats
+    out += t.layers
+    return rows
 }
 // table: the scene's library materials (built with buildMaterialTable); a part with its own material gets an entry appended
 func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], table: inout MaterialTable, into out: inout [SIMD4<Float>]) -> [Int] {
@@ -509,7 +521,9 @@ func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], table: inout Mat
         out.append(SIMD4(col(1), f(p.mat.waves)))
         out.append(SIMD4(col(2), f(p.mat.waveSize)))
         out.append(SIMD4(f(p.size[0]), f(p.size[1]), f(p.size[2]), f(p.mat.coat)))
-        out.append(SIMD4(c, f(p.mat.rough)))
+        var mi = table.index[p.material] ?? -1
+        if p.material.isEmpty || mi < 0 { mi = table.mats.count / 6; table.mats += gpuMaterial(p.color, p.mat) }
+        out.append(SIMD4(Float(mi), c.x, c.y, c.z))         // the material's number in the table (packScene makes it a row)
         out.append(SIMD4(f(p.mat.metal), f(p.mat.glass), f(p.mat.ior), f(p.mat.glow)))
         rows.append(i)
     }

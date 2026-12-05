@@ -206,6 +206,8 @@ struct PartInspector: View {
             }), supportsOpacity: false)
 
             section("Material")
+            MaterialSlot(state: state, part: p)
+            if p.material.isEmpty {
             Picker("Preset", selection: Binding(get: { matPresets.first { $0.mat == p.mat && ($0.color == nil || $0.color == p.color) }?.key ?? "" },
                                                 set: { if !$0.isEmpty { state.applyPreset($0) } })) {
                 Text("Custom").tag("")
@@ -219,6 +221,7 @@ struct PartInspector: View {
             NumberRow(label: "Glow", value: matB(\.glow), range: 0...10, hard: 0...100, digits: 2, commit: state.commit)
             NumberRow(label: "Ripples", value: matB(\.waves), range: 0...2, hard: 0...3, digits: 2, commit: state.commit)
             NumberRow(label: "Ripple size", value: matB(\.waveSize), range: 0.1...4, hard: 0.05...20, digits: 2, commit: state.commit)
+            }
 
             section("Size")
             if p.type == "mesh", let v = state.meshes.volumes[p.mesh] {
@@ -441,10 +444,17 @@ struct SpaceMouseView: View {
             if sm.via == "USB HID" {
                 Toggle("Stop the cursor moving while Chimera is in front (experimental)", isOn: $sm.grab)
                 if !sm.lastOpen.isEmpty { Text("Device: \(sm.lastOpen)").font(.caption).foregroundStyle(.secondary) }
+                if sm.needsPermission {
+                    Text("macOS wants your OK first: System Settings, Privacy & Security, Input Monitoring: turn on Chimera Modeler, then switch this off and on.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
             }
             if sm.calStep >= 0 {
                 HStack {
-                    Text("Calibrating \(sm.calStep + 1) of 6: ").bold() + Text(SpaceMouse.calPrompts[sm.calStep])
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Calibrating \(sm.calStep + 1) of 6: ").bold() + Text(SpaceMouse.calPrompts[sm.calStep])
+                        Text(sm.calLive.isEmpty ? "push firmly and hold" : sm.calLive).font(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Button("Cancel") { sm.cancelCalibration() }
                 }.padding(8).background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.18)))

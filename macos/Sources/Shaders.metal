@@ -299,10 +299,70 @@ float mapDAll(Ctx c, float3 p) {
 }
 
 struct Mat { float3 col; float rough; float metal; float glass; float ior; float glow; float coat; float waves; float wsize; };
-Mat partMat(Ctx c, int i) {
-  float4 t5 = T(c, i, 5), t6 = T(c, i, 6), t7 = T(c, i, 7);
-  return Mat{t6.rgb, t6.w, t7.x, t7.y, t7.z, t7.w, t5.w, T(c, i, 3).w, T(c, i, 4).w};
+// ---------- materials ----------
+// The material table sits after the parts in the same buffer (Model.swift gpuMaterial / packScene), 6 rows per material,
+// rows addressed absolutely: 0 colour, rough  1 metal, glass, ior, coat  2 glow, waves, wave size, pattern
+// 3 second colour, pattern scale  4 contrast, bump, sheen, subsurface  5 first layer row, layer count.
+// A part's row 6 .x is its material's first row. Layers: 2 rows each: (material row, mask, threshold, softness),
+// (scale, invert, amount, -).
+float hash31(float3 p);
+float vnoise(float3 p);
+float fbmN(float3 x, int oct) {
+  float s = 0.0, a = 0.5, tot = 0.0;
+  for (int k = 0; k < oct; k++) { s += a * vnoise(x); tot += a; x = x * 2.03 + 17.1; a *= 0.5; }
+  return s / tot;
 }
+float cellF1(float3 x) {                       // distance to the nearest of one random point per cell
+  float3 i = floor(x), f = fract(x);
+  float d = 9.0;
+  for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int xx = -1; xx <= 1; xx++) {
+    float3 o = float3(xx, y, z);
+    float3 q = o + float3(hash31(i + o), hash31(i + o + 11.7), hash31(i + o + 27.3));
+    d = min(d, length(q - f));
+  }
+  return d;
+}
+// a solid pattern at x (the part's own frame divided by the feature size): how much of the second colour (t), and a
+// height for bump (h). Patterns: 1 marble 2 wood 3 granite 4 brushed 5 hammered 6 rust 7 concrete 8 checker 9 noise
+float patternT(int pat, float3 x, thread float& h) {
+  h = 0.0;
+  if (pat == 1) {                              // marble: a cloudy body, bold veins, and finer veins across them
+    float n = fbmN(x, 5), n2 = fbmN(x * 2.7 + 3.1, 4);
+    float v = abs(sin((x.x + 0.4 * x.y + 5.0 * n) * 3.14159)), v2 = abs(sin((1.7 * x.z - x.y + 6.0 * n2) * 3.14159));
+    float t = pow(1.0 - v, 10.0) * 0.8 + pow(1.0 - v2, 18.0) * 0.4 + (n - 0.5) * 0.3 + 0.1;
+    t = clamp(t, 0.0, 1.0); h = -t; return t; }
+  if (pat == 2) { float r = length(x.xz) * 6.0 + 2.0 * fbmN(x * float3(1.0, 0.15, 1.0), 3); float ring = fract(r);
+                  float t = smoothstep(0.0, 0.25, ring) * (1.0 - smoothstep(0.55, 1.0, ring));
+                  t = mix(t, vnoise(x * float3(40.0, 1.5, 40.0)), 0.25); h = 0.3 * t; return t; }
+  if (pat == 3) { float t = smoothstep(0.62, 0.68, vnoise(x * 9.0)) * 0.7 + smoothstep(0.7, 0.75, vnoise(x * 23.0 + 5.0)) * 0.6 + fbmN(x, 3) * 0.2;
+                  t = clamp(t, 0.0, 1.0); h = 0.2 * t; return t; }
+  if (pat == 4) { float t = vnoise(float3(x.x * 0.6, x.y * 90.0, x.z * 90.0)) * 0.7 + vnoise(float3(x.x * 0.2, x.y * 25.0, x.z * 25.0)) * 0.3;
+                  h = t; return t; }
+  if (pat == 5) { float d = cellF1(x * 3.0); h = d * d; return 1.0 - smoothstep(0.0, 0.7, d); }
+  if (pat == 6) { float n = fbmN(x, 5); float t = smoothstep(0.45, 0.6, n); h = t * (0.5 + 0.2 * vnoise(x * 30.0)); return t; }
+  if (pat == 7) { float n = fbmN(x, 4); float pits = smoothstep(0.75, 0.8, vnoise(x * 25.0)); h = 0.1 * n - 0.5 * pits; return clamp(0.6 * n + 0.4 * pits, 0.0, 1.0); }
+  if (pat == 8) { int3 f = int3(floor(x)); return float((f.x + f.y + f.z) & 1); }
+  if (pat == 9) { float t = fbmN(x, 5); h = t; return t; }
+  return 0.0;
+}
+Mat matAt(Ctx c, int r, float3 q) {
+  float4 a = c.parts[r], b = c.parts[r + 1], e = c.parts[r + 2];
+  Mat m = Mat{a.rgb, a.w, b.x, b.y, b.z, e.x, b.w, e.y, e.z};
+  int pat = int(e.w + 0.5);
+  if (pat > 0) {
+    float4 f = c.parts[r + 3], g = c.parts[r + 4];
+    float h;
+    float t = clamp(0.5 + (patternT(pat, q / max(f.w, 1e-4), h) - 0.5) * g.x, 0.0, 1.0);
+    m.col = mix(m.col, f.rgb, t);
+    if (pat == 6) { m.rough = mix(m.rough, 0.9, t); m.metal = mix(m.metal, 0.0, t); }   // rust is rough and not metal
+  }
+  return m;
+}
+inline float3 partLocal(Ctx c, int i, float3 v) {
+  float4 r0 = T(c, i, 2), r1 = T(c, i, 3), r2 = T(c, i, 4);
+  return float3(dot(r0.xyz, v), dot(r1.xyz, v), dot(r2.xyz, v));
+}
+Mat partMat(Ctx c, int i, float3 v) { return matAt(c, int(T(c, i, 6).x + 0.5), partLocal(c, i, v)); }
 Mat mixMat(Mat a, Mat b, float w) {
   return Mat{mix(a.col, b.col, w), mix(a.rough, b.rough, w), mix(a.metal, b.metal, w), mix(a.glass, b.glass, w),
              mix(a.ior, b.ior, w), mix(a.glow, b.glow, w), mix(a.coat, b.coat, w), mix(a.waves, b.waves, w), mix(a.wsize, b.wsize, w)};
@@ -348,7 +408,8 @@ float mapM(Ctx c, float3 p, thread Mat& m, thread int& idx) {
       if (lb >= max(t1.w, 1e-4)) continue;
       float bp = partDist(c, i, v, code);
       float w = 1.0 - smoothstep(0.0, max(t1.w, 1e-4), bp);
-      if (w > 0.0) m = mixMat(m, partMat(c, i), w);
+      if ((int(t0.w + 0.5) & 8) != 0) w = w > 0.5 ? 1.0 : 0.0;          // a hard material edge
+      if (w > 0.0) m = mixMat(m, partMat(c, i, v), w);
       if (w > 0.5) idx = i;
       continue;
     }
@@ -361,13 +422,58 @@ float mapM(Ctx c, float3 p, thread Mat& m, thread int& idx) {
     if (op == 0) { w = wt(d - b, cz); d = smin2(d, b, t1.w, st); }
     else if (op == 1) { w = wt(-b - d, cz); d = -smin2(-d, b, t1.w, st); }
     else { w = wt(b - d, cz); d = -smin2(-d, -b, t1.w, st); }
-    if (op != 1 && w > 0.0) m = mixMat(m, partMat(c, i), w);
+    if ((int(t0.w + 0.5) & 8) != 0) w = w > 0.5 ? 1.0 : 0.0;            // a hard material edge: the nearer one, no mixing
+    if (op != 1 && w > 0.0) m = mixMat(m, partMat(c, i, v), w);
     if (w > 0.5) idx = i;
   }
   if (d < dAll) { dAll = d; mAll = m; idxAll = idx; }
   m = mAll;
   idx = idxAll;
   return dAll;
+}
+
+// Layers and bump of the material of the part that owns the surface at p (idx from mapM). Masks: 0 everywhere 1 edges
+// (convex: the field's Laplacian over the layer's scale) 2 cavity (occlusion along the normal) 3 facing up 4 facing down
+// 5 height (world y) 6 noise. Softness 0 = a hard line.
+void surfaceDetail(Ctx c, float3 p, thread float3& n, int idx, thread Mat& m) {
+  if (idx < 0) return;
+  int r = int(T(c, idx, 6).x + 0.5);
+  float4 t0 = T(c, idx, 0);
+  float3 q = partLocal(c, idx, mirrorP(p, t0.xyz, int(t0.w + 0.5)) - t0.xyz);
+  float4 e5 = c.parts[r + 5];
+  int start = int(e5.x + 0.5), cnt = int(e5.y + 0.5);
+  for (int k = 0; k < cnt; k++) {
+    float4 L0 = c.parts[start + 2 * k], L1 = c.parts[start + 2 * k + 1];
+    int mask = int(L0.y + 0.5);
+    float s = max(L1.x, 1e-4), val = 1.0;
+    if (mask == 1) {
+      float d0 = mapD(c, p);
+      float lap = mapD(c, p + float3(s, 0, 0)) + mapD(c, p - float3(s, 0, 0)) + mapD(c, p + float3(0, s, 0)) + mapD(c, p - float3(0, s, 0))
+                + mapD(c, p + float3(0, 0, s)) + mapD(c, p - float3(0, 0, s)) - 6.0 * d0;
+      val = lap / s * 0.5;                     // a sphere of radius R reads s / R
+    } else if (mask == 2) {
+      float occ = 0.0;
+      for (int j = 1; j <= 3; j++) { float hh = s * float(j); occ += (hh - mapD(c, p + n * hh)) / hh; }
+      val = occ / 3.0;
+    } else if (mask == 3) val = n.y;
+    else if (mask == 4) val = -n.y;
+    else if (mask == 5) val = p.y;
+    else if (mask == 6) val = fbmN(p / s, 5);
+    float a = L0.w <= 1e-4 ? step(L0.z, val) : smoothstep(L0.z - 0.5 * L0.w, L0.z + 0.5 * L0.w, val);
+    if (L1.y > 0.5) a = 1.0 - a;
+    a *= L1.z;
+    if (a > 0.0) m = mixMat(m, matAt(c, int(L0.x + 0.5), q), a);
+  }
+  float4 e2 = c.parts[r + 2], e3 = c.parts[r + 3], e4 = c.parts[r + 4];
+  int pat = int(e2.w + 0.5);
+  if (pat > 0 && abs(e4.y) > 1e-5) {          // bump: the pattern's height, 5% of the feature size per unit
+    float sc = max(e3.w, 1e-4), eps = 0.01, h0, hx, hy, hz;
+    float3 x = q / sc;
+    patternT(pat, x, h0); patternT(pat, x + float3(eps, 0, 0), hx); patternT(pat, x + float3(0, eps, 0), hy); patternT(pat, x + float3(0, 0, eps), hz);
+    float3 g = float3(hx - h0, hy - h0, hz - h0) / eps * (0.05 * e4.y);
+    float3 G = T(c, idx, 2).xyz * g.x + T(c, idx, 3).xyz * g.y + T(c, idx, 4).xyz * g.z;
+    n = normalize(n - (G - dot(G, n) * n));
+  }
 }
 
 // ---------- marching ----------
@@ -639,6 +745,7 @@ fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buff
     Mat m; int idx;
     mapM(c, p, m, idx);
     float3 n = waveNormal(calcNormal(c, p, clamp(0.5 * U.res.z * h.tHit, 2e-4, 5e-3)), p, m);
+    surfaceDetail(c, p, n, idx, m);
     col = shadePart(c, p, n, rd, m);
     if (P.hash.y > 0.0) {                                 // caustics on the part: four taps across the surface
       p -= n * max(mapD(c, p), 0.0);
@@ -826,6 +933,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       int idx;
       mapM(c, p, m, idx);
       n = waveNormal(calcNormal(c, p, clamp(0.5 * c.U.res.z * t, 2e-4, 5e-3)), p, m);
+      surfaceDetail(c, p, n, idx, m);
     }
     if (m.glow > 0.0 && !inside) L += thr * m.col * m.glow;
     travelled += t;
@@ -1097,6 +1205,7 @@ kernel void photonKernel(constant Uniforms& U [[buffer(0)]], device const float4
     Mat m; int idx;
     mapM(c, p, m, idx);
     float3 n = waveNormal(calcNormal(c, p, 1e-3), p, m);
+    surfaceDetail(c, p, n, idx, m);
     float3 wo = -rd;
     float eps = 2e-3;
     if (inside || (m.glass > 0.0 && rnd(seed) < m.glass)) {

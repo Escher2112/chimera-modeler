@@ -188,12 +188,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func repackIfNeeded() {
         refreshMeshes()
         guard packedVersion != state.version else { return }
-        rows = packParts(state.doc.parts, meshSlots: meshSlots, into: &packed)
+        rows = packScene(state.doc.parts, library: state.doc.materials, meshSlots: meshSlots, into: &packed)
         grid = partGridEnabled ? buildPartGrid(state.doc.parts, rows: rows) : PartGrid()
         if grid.on {
             if let b = device.makeBuffer(bytes: grid.cells, length: grid.cells.count * 8, options: .storageModeShared) { gridCells = b }
             if !grid.list.isEmpty, let b = device.makeBuffer(bytes: grid.list, length: grid.list.count * 4, options: .storageModeShared) { gridList = b }
         }
+        if packed.count * 16 > partsBuf.length, let b = device.makeBuffer(length: packed.count * 16 * 2, options: .storageModeShared) { partsBuf = b }
         packed.withUnsafeBytes { raw in partsBuf.contents().copyMemory(from: raw.baseAddress!, byteCount: min(raw.count, partsBuf.length)) }
         bound = sceneBound(state.doc.parts)
         packedVersion = state.version
@@ -254,7 +255,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func causticSetup() {
         causticVersion = state.docVersion
         let s = state.doc.settings
-        let focusing = state.doc.parts.filter { !$0.hidden && $0.op == "add" && ($0.mat.glass > 0 || ($0.mat.metal > 0.5 && $0.mat.rough < 0.2)) }
+        let doc = state.doc
+        let focusing = doc.parts.filter { p in let m = doc.look(p).mat; return !p.hidden && p.op == "add" && (m.glass > 0 || (m.metal > 0.5 && m.rough < 0.2)) }
         let fb = sceneBound(focusing)
         causticOn = !focusing.isEmpty && fb.w > 0 && bound.w > 0 && s.sunPower > 0
         // the floor's map covers where light focused by those parts can land: their sphere, pushed out by how far light

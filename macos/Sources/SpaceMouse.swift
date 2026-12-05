@@ -45,6 +45,12 @@ final class SpaceMouse: ObservableObject {
     // closing after a refused grab and lost the device entirely; this one always closes first and re-scans after.
     @Published var grab = UserDefaults.standard.bool(forKey: "sm.grab") { didSet { UserDefaults.standard.set(grab, forKey: "sm.grab"); reopen() } }
     @Published private(set) var lastOpen = ""
+    @Published private(set) var needsPermission = false        // macOS wants Input Monitoring before it lets the app grab it
+    @Published private(set) var calLive = ""                   // what calibration hears right now
+    // macOS lists one physical device more than once (2026-12-04: the SpacePilot HP twice); only one copy is listened to
+    private var dev6: IOHIDDevice?
+    private var rawScale = 1.0                                 // device units -> about +-350 (the HP SpacePilot reports +-500)
+    private var lastLog = 0.0
     // calibration: for each app axis (x right, y up, z toward you, then rotations about them, right-handed), which raw axis
     // it is and which way it runs. Recorded from the user's own hands (Calibrate in the panel); empty = the built-in guess.
     @Published var calMap: [Int] = (UserDefaults.standard.array(forKey: "sm.calMap") as? [Int]) ?? [] { didSet { UserDefaults.standard.set(calMap, forKey: "sm.calMap") } }
@@ -94,8 +100,10 @@ final class SpaceMouse: ObservableObject {
         }
         // don't rely on the matching callback firing again after a reopen: look at what is there now
         let devs = (IOHIDManagerCopyDevices(m) as? Set<IOHIDDevice>) ?? []
-        connected = false
+        connected = false; dev6 = nil
         for d in devs { deviceArrived(d) }
+        needsPermission = seize && rs == kIOReturnNotPermitted
+        if needsPermission { _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent) }   // macOS shows its own prompt
         lastOpen = seize ? (exclusive ? "held by Chimera" : String(format: "macOS refused the grab (0x%08x); sharing", UInt32(bitPattern: rs)))
                          : (r == kIOReturnSuccess ? "shared with macOS" : String(format: "open failed (0x%08x)", UInt32(bitPattern: r)))
         log("open seize=\(seize) grab=\(String(format: "0x%08x", UInt32(bitPattern: rs))) open=\(String(format: "0x%08x", UInt32(bitPattern: r))) devices=\(devs.count) connected=\(connected)")
@@ -168,7 +176,7 @@ final class SpaceMouse: ObservableObject {
         IOHIDManagerRegisterDeviceRemovalCallback(m, { ctx, _, _, _ in
             guard let ctx else { return }
             let s = Unmanaged<SpaceMouse>.fromOpaque(ctx).takeUnretainedValue()
-            s.connected = false; s.raw = [Double](repeating: 0, count: 6); s.publish()
+            s.connected = false; s.dev6 = nil; s.raw = [Double](repeating: 0, count: 6); s.publish()
         }, ctx)
         IOHIDManagerRegisterInputValueCallback(m, { ctx, _, _, value in
             guard let ctx else { return }
@@ -190,15 +198,23 @@ final class SpaceMouse: ObservableObject {
         let usage = (IOHIDDeviceGetProperty(dev, kIOHIDPrimaryUsageKey as CFString) as? NSNumber)?.intValue ?? 0
         guard known != nil || (page == kHIDPage_GenericDesktop && usage == kHIDUsage_GD_MultiAxisController) else { return }
         swapInvertYZ = known != nil
+        if dev6 == nil {
+            dev6 = dev
+            let xs = IOHIDDeviceCopyMatchingElements(dev, [kIOHIDElementUsagePageKey: kHIDPage_GenericDesktop, kIOHIDElementUsageKey: 0x30] as CFDictionary, 0) as? [IOHIDElement]
+            let mx = xs?.map { IOHIDElementGetLogicalMax($0) }.max() ?? 350   // the device also has a *collection* with usage X (max 0)
+            rawScale = mx > 0 ? 350 / Double(mx) : 1
+            log("device \(known ?? product) logical max \(mx) scale \(rawScale)")
+        }
         markConnected(known ?? (product.isEmpty ? "6dof controller" : product), via: "USB HID")
     }
     private func hidValue(_ value: IOHIDValue) {
         let el = IOHIDValueGetElement(value)
+        if let d6 = dev6, !CFEqual(IOHIDElementGetDevice(el), d6) { return }   // the same device's other listing
         let page = IOHIDElementGetUsagePage(el), usage = IOHIDElementGetUsage(el)
         let v = IOHIDValueGetIntegerValue(value)
         if page == UInt32(kHIDPage_GenericDesktop), usage >= 0x30, usage <= 0x35 {
             var a = raw
-            a[Int(usage - 0x30)] = Double(v)
+            a[Int(usage - 0x30)] = Double(v) * rawScale
             setRaw(a, normalise: swapInvertYZ)
         } else if page == UInt32(kHIDPage_Button), usage >= 1, usage <= 32 {
             var b = buttons
@@ -213,6 +229,11 @@ final class SpaceMouse: ObservableObject {
     private func setRaw(_ a: [Double], normalise: Bool) {
         raw = (NSApp?.isActive ?? true) ? a : [Double](repeating: 0, count: 6)   // another app is in front: it's theirs
         if calStep >= 0 { raw = a }
+        let now = CACurrentMediaTime()
+        if now - lastLog > 0.2, a.contains(where: { abs($0) > 40 }) {
+            lastLog = now
+            log("raw " + a.map { String(format: "%.0f", $0) }.joined(separator: " ") + (calStep >= 0 ? " (calibrating step \(calStep + 1))" : ""))
+        }
         connected = true
         publish(normalise: normalise)
     }
@@ -248,19 +269,28 @@ final class SpaceMouse: ObservableObject {
 
     // one calibration motion: the strongest raw axis held past 40% for half a second is taken (with its sign), then the cap
     // must come back to rest before the next prompt. An axis already taken can't be taken twice.
+    // (2026-12-05: now the strongest axis NOT already taken, past ~30%, for 0.4 s; a push also tilts the cap a little, and the
+    // old rule could fasten on the wrong one or on a taken one and never advance)
     private func calibrationStep() {
         guard calStep >= 0 else { return }
         let now = CACurrentMediaTime()
-        let k = raw.indices.max { abs(raw[$0]) < abs(raw[$1]) } ?? 0
-        if waitRelease { if raw.allSatisfy({ abs($0) < 40 }) { waitRelease = false }; return }
-        guard abs(raw[k]) > 140, !calNewMap.contains(k) else { calHeld = nil; return }
-        if let (hk, hs, t0) = calHeld, hk == k, hs == (raw[k] > 0 ? 1 : -1) {
-            if now - t0 > 0.5 {
-                calNewMap.append(k); calNewSign.append(hs)
+        if waitRelease {
+            calLive = "got it: let go of the cap"
+            if raw.allSatisfy({ abs($0) < 40 }) { waitRelease = false; calLive = "" }
+            return
+        }
+        let free = raw.indices.filter { !calNewMap.contains($0) }
+        guard let k = free.max(by: { abs(raw[$0]) < abs(raw[$1]) }), abs(raw[k]) > 100 else { calHeld = nil; calLive = ""; return }
+        let s: Double = raw[k] > 0 ? 1 : -1
+        calLive = "hearing device axis \(k + 1) (\(s > 0 ? "+" : "-")): hold it..."
+        if let (hk, hs, t0) = calHeld, hk == k, hs == s {
+            if now - t0 > 0.4 {
+                log("calibration step \(calStep + 1) = device axis \(k + 1) sign \(s)")
+                calNewMap.append(k); calNewSign.append(s)
                 calHeld = nil; waitRelease = true
                 calStep += 1
-                if calStep == 6 { calMap = calNewMap; calSign = calNewSign; calStep = -1 }
+                if calStep == 6 { calMap = calNewMap; calSign = calNewSign; calStep = -1; calLive = "" }
             }
-        } else { calHeld = (k, raw[k] > 0 ? 1 : -1, now) }
+        } else { calHeld = (k, s, now) }
     }
 }

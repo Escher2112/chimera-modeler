@@ -355,6 +355,29 @@ enum Headless {
             allOK = allOK && ok
             lines.append(String(format: "%@ part grid: 40 rays through 21 parts, grid on vs off: %d disagree, worst %.5f  want 0, < 0.002", ok ? "ok  " : "FAIL", misses, worst))
         }
+        // the material table: every part's row 6 points at a material whose colour is what the part should look like, and a
+        // layer points at its material (absolute rows; a silent error here would just paint the wrong colour)
+        do {
+            var d = SceneDoc()
+            var steel = Mat(); steel.metal = 1
+            d.materials = [MaterialDef("A", "#ff0000", Mat(), id: "a"),
+                           MaterialDef("B", "#00ff00", steel, layers: [MaterialLayer("a", "edges", threshold: 0.3, softness: 0)], id: "b")]
+            d.parts = [P("sphere") { $0.material = "b" }, P("box") { $0.color = "#0000ff" }, P("sphere") { $0.material = "a"; $0.group = "other" },
+                       P("box") { $0.material = "gone"; $0.color = "#ffff00" }]
+            var out: [SIMD4<Float>] = []
+            let rows = packScene(d.parts, library: d.materials, into: &out)
+            var ok = rows.count == 4
+            for (k, r) in rows.enumerated() {
+                let m = Int(out[k * 8 + 6].x)
+                let want = hexToLinear(d.parts[r].material == "gone" ? "#ffff00" : d.look(d.parts[r]).color)
+                ok = ok && m >= rows.count * 8 && m + 5 < out.count && simd_distance(SIMD3(out[m].x, out[m].y, out[m].z), want) < 1e-5
+            }
+            let mb = Int(out[rows.firstIndex { d.parts[$0].material == "b" }! * 8 + 6].x)
+            let ls = Int(out[mb + 5].x), lc = Int(out[mb + 5].y)
+            ok = ok && out[mb + 1].x == 1 && lc == 1 && ls + 1 < out.count && Int(out[ls].x) == Int(out[rows.firstIndex { d.parts[$0].material == "a" }! * 8 + 6].x)
+            allOK = allOK && ok
+            lines.append("\(ok ? "ok  " : "FAIL") material table: 4 parts (library, own, library, missing) point at the right colours; a layer at its material")
+        }
         // the scene file format: decode a scene written by the web version's format rules, including a bad part
         let json = #"{"format":"chimera-sdf","version":1,"parts":[{"type":"sphere","pos":[0,1,0],"mat":{"rough":0.2,"glass":1}},{"type":"blob"},{"type":"box","size":[1,2,3],"op":"subtract"}]}"#
         if let d = try? JSONDecoder().decode(SceneDoc.self, from: Data(json.utf8)) {

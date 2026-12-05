@@ -91,6 +91,26 @@ named from the file's path, size and date and the resolution. A changed file or 
 
 The panel shows friendlier numbers: full width, height and length for boxes, cylinders and capsules (twice these).
 
+## Materials (library)
+
+`materials` (optional) is the scene's library. A part uses one with `"material": "<id>"` (its own `color`/`mat` are then
+ignored); `"hardEdge": true` makes its material meet the others in its object in a crisp line even where the shapes blend.
+
+```json
+{"id": "paint-worn", "name": "Worn green paint", "color": "#2c6a3c", "mat": {"rough": 0.45},
+ "pattern": "none", "color2": "#808080", "patternScale": 0.25, "contrast": 1, "bump": 0,
+ "layers": [{"material": "steel-brushed", "mask": "edges", "threshold": 0.25, "softness": 0.1, "scale": 0.03}]}
+```
+
+- `pattern`: none, marble, wood, granite, brushed, hammered, rust, concrete, checker, noise: a solid texture in the
+  part's own frame (it moves and turns with the part). `color2` is its second colour, `patternScale` the size of one
+  feature in metres, `contrast` 0..10, `bump` -5..5 (how much the pattern dents the surface).
+- `layers` (up to 4): another library material shown where `mask` says: everywhere, edges (convex, within `scale`
+  metres), cavity (occluded, within `scale`), facing up, facing down (threshold -1..1 on the normal's y), height (world y
+  in metres), noise (patches `scale` metres across). `softness` 0 = a hard line; `invert`; `amount` 0..1. A layer's
+  material shows its own base and pattern, not its own layers.
+- `sheen` and `subsurface` are read and kept but not rendered yet.
+
 ## Blend styles
 All are scaled so `blend` means the same thing: where two surfaces meet at equal distance, the surface moves out by
 `blend` (chamfer by `blend / 2`). The self-test checks this for every style.
