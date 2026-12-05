@@ -41,6 +41,10 @@ final class SpaceMouse: ObservableObject {
     private var driverClient: UInt16 = 0
     private var swapInvertYZ = false
     @Published private(set) var exclusive = false              // the app holds the device: macOS doesn't also move the cursor
+    // opt-in (off by default): grab the device while the app is in front. The first try (2026-12-04) reopened without
+    // closing after a refused grab and lost the device entirely; this one always closes first and re-scans after.
+    @Published var grab = UserDefaults.standard.bool(forKey: "sm.grab") { didSet { UserDefaults.standard.set(grab, forKey: "sm.grab"); reopen() } }
+    @Published private(set) var lastOpen = ""
     // calibration: for each app axis (x right, y up, z toward you, then rotations about them, right-handed), which raw axis
     // it is and which way it runs. Recorded from the user's own hands (Calibrate in the panel); empty = the built-in guess.
     @Published var calMap: [Int] = (UserDefaults.standard.array(forKey: "sm.calMap") as? [Int]) ?? [] { didSet { UserDefaults.standard.set(calMap, forKey: "sm.calMap") } }
@@ -66,22 +70,43 @@ final class SpaceMouse: ObservableObject {
     func start() {
         if startDriver() { return }
         startHID()
-        // hand the device to the app while it is in front, and back to macOS when you switch away
-        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.openHID(seize: true) }
-        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.closeHID() }
+        // with the grab on: hold the device while the app is in front, share it again when you switch away
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            if self?.grab == true { self?.reopen() }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            raw = [Double](repeating: 0, count: 6); publish()
+            if exclusive { openHID(seize: false) }
+        }
     }
+    func reopen() { openHID(seize: grab && (NSApp?.isActive ?? false)) }
     private func openHID(seize: Bool) {
         guard let m = hid else { return }
         IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone))
-        var r = IOHIDManagerOpen(m, IOOptionBits(seize ? kIOHIDOptionsTypeSeizeDevice : kIOHIDOptionsTypeNone))
+        var r: IOReturn = kIOReturnSuccess
+        if seize { r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeSeizeDevice)) }
         exclusive = seize && r == kIOReturnSuccess
-        if seize && r != kIOReturnSuccess { r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone)) }   // shared, if macOS won't let go
+        let rs = r
+        if !exclusive {
+            if seize { IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone)) }
+            r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
+        }
+        // don't rely on the matching callback firing again after a reopen: look at what is there now
+        let devs = (IOHIDManagerCopyDevices(m) as? Set<IOHIDDevice>) ?? []
+        connected = false
+        for d in devs { deviceArrived(d) }
+        lastOpen = seize ? (exclusive ? "held by Chimera" : String(format: "macOS refused the grab (0x%08x); sharing", UInt32(bitPattern: rs)))
+                         : (r == kIOReturnSuccess ? "shared with macOS" : String(format: "open failed (0x%08x)", UInt32(bitPattern: r)))
+        log("open seize=\(seize) grab=\(String(format: "0x%08x", UInt32(bitPattern: rs))) open=\(String(format: "0x%08x", UInt32(bitPattern: r))) devices=\(devs.count) connected=\(connected)")
     }
-    private func closeHID() {
-        guard let m = hid else { return }
-        IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone))
-        exclusive = false
-        raw = [Double](repeating: 0, count: 6); publish()
+    private func log(_ s: String) {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Chimera Modeler")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("spacemouse.log")
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(s)\n"
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close() }
+        else { try? line.data(using: .utf8)!.write(to: url) }
     }
 
     // ---------------------------------------------------------------- 1. 3Dconnexion's driver
@@ -151,7 +176,7 @@ final class SpaceMouse: ObservableObject {
         }, ctx)
         IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
         hid = m
-        openHID(seize: NSApp?.isActive ?? true)
+        openHID(seize: grab && (NSApp?.isActive ?? false))
         via = "USB HID"
     }
     private func deviceArrived(_ dev: IOHIDDevice) {
@@ -186,7 +211,8 @@ final class SpaceMouse: ObservableObject {
     private func markConnected(_ name: String, via: String) { connected = true; deviceName = name; self.via = via }
     // raw device values (about +-350 on current models, +-512 on some older ones)
     private func setRaw(_ a: [Double], normalise: Bool) {
-        raw = a
+        raw = (NSApp?.isActive ?? true) ? a : [Double](repeating: 0, count: 6)   // another app is in front: it's theirs
+        if calStep >= 0 { raw = a }
         connected = true
         publish(normalise: normalise)
     }

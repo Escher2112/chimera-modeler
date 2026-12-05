@@ -69,6 +69,72 @@ struct Mat: Codable, Equatable {
     }
 }
 
+// ------------------------------------------------------------ library materials (the Materials window)
+// A scene keeps a library of named materials; a part can point at one (edit it once, every part using it changes) or keep
+// its own flat material as before. A library material is a base, an optional pattern (a solid procedural texture in the
+// part's own frame, so it moves and turns with the part), and up to four masked layers: another library material shown
+// where its mask says (edges, cavity, facing up or down, height, noise, everywhere), with a threshold and a softness (0 =
+// a hard line). On the GPU a layer's material uses its own base and pattern, not its own layers.
+let materialPatterns = ["none", "marble", "wood", "granite", "brushed", "hammered", "rust", "concrete", "checker", "noise"]
+let layerMasks = ["everywhere", "edges", "cavity", "facing up", "facing down", "height", "noise"]
+
+struct MaterialLayer: Codable, Equatable, Identifiable {
+    var id = newId()
+    var material = ""                 // a library material's id
+    var mask = "edges"
+    var threshold = 0.5
+    var softness = 0.1                // 0 = a hard line
+    var scale = 0.02                  // edges / cavity: how far to look (world units); noise: feature size
+    var invert = false
+    var amount = 1.0
+    init() {}
+    init(_ material: String, _ mask: String, threshold: Double, softness: Double, scale: Double = 0.02, invert: Bool = false, amount: Double = 1) {
+        self.material = material; self.mask = mask; self.threshold = threshold; self.softness = softness; self.scale = scale
+        self.invert = invert; self.amount = amount
+    }
+    enum CodingKeys: String, CodingKey { case id, material, mask, threshold, softness, scale, invert, amount }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = c.str(.id) ?? newId(); material = c.str(.material) ?? ""
+        if let v = c.str(.mask), layerMasks.contains(v) { mask = v }
+        threshold = c.num(.threshold) ?? 0.5; softness = clampD(c.num(.softness) ?? 0.1, 0, 10); scale = clampD(c.num(.scale) ?? 0.02, 1e-4, 100)
+        invert = c.bool(.invert) ?? false; amount = clampD(c.num(.amount) ?? 1, 0, 1)
+    }
+}
+
+struct MaterialDef: Codable, Equatable, Identifiable {
+    var id = newId()
+    var name = "Material"
+    var color = "#c8c8c8"
+    var mat = Mat()
+    var pattern = "none"
+    var color2 = "#808080"            // the pattern's second colour
+    var patternScale = 0.25           // the size of one feature, in world units
+    var contrast = 1.0
+    var bump = 0.0
+    var sheen = 0.0
+    var subsurface = 0.0
+    var layers: [MaterialLayer] = []
+    init() {}
+    init(_ name: String, _ color: String, _ mat: Mat, pattern: String = "none", color2: String = "#808080", scale: Double = 0.25,
+         contrast: Double = 1, bump: Double = 0, layers: [MaterialLayer] = [], id: String? = nil) {
+        self.id = id ?? newId(); self.name = name; self.color = color; self.mat = mat; self.pattern = pattern; self.color2 = color2
+        self.patternScale = scale; self.contrast = contrast; self.bump = bump; self.layers = layers
+    }
+    enum CodingKeys: String, CodingKey { case id, name, color, mat, pattern, color2, patternScale, contrast, bump, sheen, subsurface, layers }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = String((c.str(.id) ?? newId()).prefix(32)); name = String((c.str(.name) ?? "Material").prefix(48))
+        if let v = c.str(.color), v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { color = v.lowercased() }
+        if let v = c.str(.color2), v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { color2 = v.lowercased() }
+        mat = ((try? c.decodeIfPresent(Mat.self, forKey: .mat)) ?? nil) ?? Mat()
+        if let v = c.str(.pattern), materialPatterns.contains(v) { pattern = v }
+        patternScale = clampD(c.num(.patternScale) ?? 0.25, 1e-4, 1000); contrast = clampD(c.num(.contrast) ?? 1, 0, 10)
+        bump = clampD(c.num(.bump) ?? 0, -5, 5); sheen = clampD(c.num(.sheen) ?? 0, 0, 1); subsurface = clampD(c.num(.subsurface) ?? 0, 0, 100)
+        layers = Array((((try? c.decodeIfPresent([MaterialLayer].self, forKey: .layers)) ?? nil) ?? []).prefix(4))
+    }
+}
+
 struct MatPreset { let key: String; let label: String; let mat: Mat; let color: String? }
 let matPresets: [MatPreset] = [
     MatPreset(key: "plastic", label: "Plastic", mat: Mat(rough: 0.35), color: nil),
@@ -108,6 +174,8 @@ struct Part: Codable, Equatable, Identifiable {
     var mat = Mat()
     var group = ""          // the object it belongs to: parts blend only with parts of the same object
     var mesh = ""           // a mesh part: the MeshRef id in the scene's `meshes`
+    var material = ""       // a library material's id ("" = its own flat material)
+    var hardEdge = false    // its material meets the others in its object with a crisp line, even where the shapes blend
 
     init(type: String) {
         let info = typeInfo[type]!
@@ -117,7 +185,7 @@ struct Part: Codable, Equatable, Identifiable {
         color = nextColor()
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh }
+    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge }
     struct Bad: Error { let why: String }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -137,6 +205,8 @@ struct Part: Codable, Equatable, Identifiable {
         if let v = c.bool(.hidden) { hidden = v }
         if let v = c.str(.group) { group = String(v.prefix(48)) }
         if let v = c.str(.mesh) { mesh = String(v.prefix(32)) }
+        if let v = c.str(.material) { material = String(v.prefix(32)) }
+        if let v = c.bool(.hardEdge) { hardEdge = v }
         if let v = (try? c.decodeIfPresent(Mat.self, forKey: .mat)) ?? nil { mat = v }
     }
 
@@ -197,8 +267,9 @@ struct SceneDoc: Codable, Equatable {
     var camera: CameraState?
     var parts: [Part] = []
     var meshes: [MeshRef] = []            // the mesh files the scene's mesh parts use
+    var materials: [MaterialDef] = []     // the scene's material library
     init() {}
-    enum CodingKeys: String, CodingKey { case format, version, name, settings, camera, parts, meshes }
+    enum CodingKeys: String, CodingKey { case format, version, name, settings, camera, parts, meshes, materials }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         name = String((c.str(.name) ?? "").prefix(64))
@@ -220,6 +291,12 @@ struct SceneDoc: Codable, Equatable {
         }
         parts = out
         meshes = ((try? c.decodeIfPresent([MeshRef].self, forKey: .meshes)) ?? nil) ?? []
+        materials = ((try? c.decodeIfPresent([MaterialDef].self, forKey: .materials)) ?? nil) ?? []
+    }
+    // what a part really looks like: its library material if it has one, else its own
+    func look(_ p: Part) -> (color: String, mat: Mat) {
+        if !p.material.isEmpty, let m = materials.first(where: { $0.id == p.material }) { return (m.color, m.mat) }
+        return (p.color, p.mat)
     }
     private struct Skip: Decodable {}
 }
@@ -374,7 +451,42 @@ func buildPartGrid(_ parts: [Part], rows: [Int], minParts: Int = 12, targetCells
     return g
 }
 
+// The GPU material table: 6 float4 per material (Shaders.metal `materialAt`), and 2 per layer (`applyLayers`):
+//  0 colour, roughness   1 metal, glass, IOR, coat   2 glow, waves, wave size, pattern   3 second colour, pattern scale
+//  4 contrast, bump, sheen, subsurface   5 first layer, layer count
+// Library materials come first (in library order), then one entry per part that keeps its own material.
+struct MaterialTable { var mats: [SIMD4<Float>] = []; var layers: [SIMD4<Float>] = []; var index: [String: Int] = [:] }
+func gpuMaterial(_ color: String, _ m: Mat, pattern: String = "none", color2: String = "#808080", scale: Double = 0.25, contrast: Double = 1,
+                 bump: Double = 0, sheen: Double = 0, subsurface: Double = 0, layerStart: Int = 0, layerCount: Int = 0) -> [SIMD4<Float>] {
+    let c = hexToLinear(color), c2 = hexToLinear(color2), f = { (v: Double) in Float(v) }
+    return [SIMD4(c, f(m.rough)), SIMD4(f(m.metal), f(m.glass), f(m.ior), f(m.coat)),
+            SIMD4(f(m.glow), f(m.waves), f(m.waveSize), Float(materialPatterns.firstIndex(of: pattern) ?? 0)),
+            SIMD4(c2, f(max(scale, 1e-4))), SIMD4(f(contrast), f(bump), f(sheen), f(subsurface)),
+            SIMD4(Float(layerStart), Float(layerCount), 0, 0)]
+}
+func buildMaterialTable(_ library: [MaterialDef]) -> MaterialTable {
+    var t = MaterialTable()
+    for (i, m) in library.enumerated() { t.index[m.id] = i }
+    for m in library {
+        let start = t.layers.count / 2
+        var count = 0
+        for l in m.layers.prefix(4) {
+            guard let li = t.index[l.material] else { continue }
+            t.layers += [SIMD4(Float(li), Float(layerMasks.firstIndex(of: l.mask) ?? 0), Float(l.threshold), Float(l.softness)),
+                         SIMD4(Float(l.scale), l.invert ? 1 : 0, Float(l.amount), 0)]
+            count += 1
+        }
+        t.mats += gpuMaterial(m.color, m.mat, pattern: m.pattern, color2: m.color2, scale: m.patternScale, contrast: m.contrast,
+                              bump: m.bump, sheen: m.sheen, subsurface: m.subsurface, layerStart: start, layerCount: count)
+    }
+    return t
+}
 func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], into out: inout [SIMD4<Float>]) -> [Int] {
+    var t = MaterialTable()
+    return packParts(parts, meshSlots: meshSlots, table: &t, into: &out)
+}
+// table: the scene's library materials (built with buildMaterialTable); a part with its own material gets an entry appended
+func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], table: inout MaterialTable, into out: inout [SIMD4<Float>]) -> [Int] {
     var rows: [Int] = []
     out.removeAll(keepingCapacity: true)
     for i in objectOrder(parts) where rows.count < 1024 {
@@ -391,7 +503,7 @@ func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], into out: inout 
         let col = { (j: Int) -> SIMD3<Float> in SIMD3(Float(R[0][j]), Float(R[1][j]), Float(R[2][j])) }
         let c = hexToLinear(p.color)
         let f = { (v: Double) -> Float in Float(v) }
-        out.append(SIMD4(f(p.pos[0]), f(p.pos[1]), f(p.pos[2]), Float(mirror)))
+        out.append(SIMD4(f(p.pos[0]), f(p.pos[1]), f(p.pos[2]), Float(mirror | (p.hardEdge ? 8 : 0))))
         out.append(SIMD4(Float(type | (op << 3) | (st << 6) | (startsObject ? 512 : 0) | (slot << 10)), f(zone), f(p.boundRadius), f(k)))
         out.append(SIMD4(col(0), f(p.round)))
         out.append(SIMD4(col(1), f(p.mat.waves)))
@@ -402,5 +514,7 @@ func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], into out: inout 
         rows.append(i)
     }
     if out.isEmpty { out.append(.zero) }   // Metal wants a non-empty buffer
+    if table.mats.isEmpty { table.mats = gpuMaterial("#808080", Mat()) }
+    if table.layers.isEmpty { table.layers = [.zero, .zero] }
     return rows
 }

@@ -438,10 +438,9 @@ struct SpaceMouseView: View {
                 Text(sm.connected ? "\(sm.deviceName) · \(sm.via)" : "No 3Dconnexion device found (plug it in; it is picked up straight away)")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            if sm.connected {
-                Text(sm.exclusive ? "Chimera has the device while it is in front (the cursor stays put); switching apps hands it back."
-                                  : "macOS is sharing the device, so it may also move the cursor. Installing 3Dconnexion's driver (3DxWare) stops that.")
-                    .font(.caption).foregroundStyle(sm.exclusive ? Color.secondary : Color.orange)
+            if sm.via == "USB HID" {
+                Toggle("Stop the cursor moving while Chimera is in front (experimental)", isOn: $sm.grab)
+                if !sm.lastOpen.isEmpty { Text("Device: \(sm.lastOpen)").font(.caption).foregroundStyle(.secondary) }
             }
             if sm.calStep >= 0 {
                 HStack {
