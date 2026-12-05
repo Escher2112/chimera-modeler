@@ -110,11 +110,51 @@ final class SpaceMouse: ObservableObject {
             guard let self else { return }
             raw = [Double](repeating: 0, count: 6); publish()
         }
+        // keep trying while we don't have it the way we want it: another program may be holding it (Mina Home's cap-helper takes
+        // the SpacePilot for itself, by design, 2026-11-30); the moment it lets go, Chimera has it
+        retry = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            guard let self, hid != nil, !openOK || (grab && !exclusive) else { return }
+            reopen()
+        }
     }
-    func reopen() { openHID(seize: grab) }
+    private var retry: Timer?
+    private var registryName = ""        // the device's own product name ("SpacePilot HP"), as the I/O registry knows it
+    private var openOK = false
+    // A fresh connection every time. Reusing the old one after a failed open lost the device for good (0x10000003, and a
+    // replug was never seen, 2026-12-05).
+    func reopen() {
+        if let m = hid {
+            IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone))
+            IOHIDManagerUnscheduleFromRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
+            hid = nil
+        }
+        connected = false; dev6 = nil
+        raw = [Double](repeating: 0, count: 6); publish()
+        startHID()
+    }
+    // the programs that have the device open, by its own entry in the I/O registry (WindowServer, the cursor, left out)
+    private func holders() -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/ioreg")
+        p.arguments = ["-l", "-w0", "-r", "-n", registryName.isEmpty ? "SpacePilot HP" : registryName]
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = Pipe()
+        guard (try? p.run()) != nil else { return "" }
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        let me = ProcessInfo.processInfo.processIdentifier
+        var names: [String] = []
+        for line in out.split(separator: "\n") where line.contains("IOUserClientCreator") {
+            guard let r = line.range(of: #"pid (\d+), ([^"]+)"#, options: .regularExpression) else { continue }
+            let parts = line[r].dropFirst(4).split(separator: ",", maxSplits: 1)
+            guard let pid = Int32(parts[0]), pid != me, parts.count == 2 else { continue }
+            let name = parts[1].trimmingCharacters(in: .whitespaces)
+            if name == "WindowServer" || names.contains(name) { continue }
+            names.append(name)
+        }
+        return names.joined(separator: ", ")
+    }
     private func openHID(seize: Bool) {
         guard let m = hid else { return }
-        IOHIDManagerClose(m, IOOptionBits(kIOHIDOptionsTypeNone))
         var r: IOReturn = kIOReturnSuccess
         if seize { r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeSeizeDevice)) }
         exclusive = seize && r == kIOReturnSuccess
@@ -129,8 +169,17 @@ final class SpaceMouse: ObservableObject {
         for d in devs { deviceArrived(d) }
         needsPermission = seize && rs == kIOReturnNotPermitted
         if needsPermission { _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent) }   // macOS shows its own prompt
-        lastOpen = seize ? (exclusive ? "held by Chimera" : String(format: "macOS refused the grab (0x%08x); sharing", UInt32(bitPattern: rs)))
-                         : (r == kIOReturnSuccess ? "shared with macOS" : String(format: "open failed (0x%08x)", UInt32(bitPattern: r)))
+        openOK = r == kIOReturnSuccess
+        let was = lastOpen
+        if !openOK || (seize && !exclusive) {
+            let who = holders()
+            lastOpen = who.isEmpty ? String(format: "%@ (0x%08x)", openOK ? "shared: macOS would not let it go" : "could not open it", UInt32(bitPattern: openOK ? rs : r))
+                                   : "another program is holding it for itself (open in: \(who)). Quit it or have it let go (Mina Home: the Config key on the SpacePilot), and Chimera takes it within 3 seconds"
+        } else {
+            lastOpen = seize ? "held by Chimera" : "shared with macOS"
+        }
+        guard lastOpen != was else { return }               // retrying every 3 s: only a change goes in the log
+        log(lastOpen)
         log("open seize=\(seize) grab=\(String(format: "0x%08x", UInt32(bitPattern: rs))) open=\(String(format: "0x%08x", UInt32(bitPattern: r))) devices=\(devs.count) connected=\(connected)")
     }
     private func log(_ s: String) {
@@ -225,6 +274,7 @@ final class SpaceMouse: ObservableObject {
         let usage = (IOHIDDeviceGetProperty(dev, kIOHIDPrimaryUsageKey as CFString) as? NSNumber)?.intValue ?? 0
         guard known != nil || (page == kHIDPage_GenericDesktop && usage == kHIDUsage_GD_MultiAxisController) else { return }
         swapInvertYZ = known != nil
+        if !product.isEmpty { registryName = product }
         if dev6 == nil {
             dev6 = dev
             let xs = IOHIDDeviceCopyMatchingElements(dev, [kIOHIDElementUsagePageKey: kHIDPage_GenericDesktop, kIOHIDElementUsageKey: 0x30] as CFDictionary, 0) as? [IOHIDElement]
