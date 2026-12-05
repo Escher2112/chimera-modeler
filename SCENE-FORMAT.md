@@ -43,11 +43,12 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 |---|---|
 | `id` | unique text; made up if missing or repeated |
 | `name` | shown in the parts list |
-| `type` | `sphere`, `box`, `cylinder`, `capsule`, `torus`, `cone`, `ellipsoid` |
+| `type` | `sphere`, `box`, `cylinder`, `capsule`, `torus`, `cone`, `ellipsoid`, `mesh` (macOS app only for now; the web version leaves mesh parts out) |
+| `mesh` | for a `mesh` part: the `id` of an entry in the scene's `meshes` list |
 | `pos` | centre, world units |
 | `rot` | degrees about X, then Y, then Z (three.js Euler order `XYZ`) |
 | `size` | always three numbers, meaning per type (below) |
-| `round` | rounded edges for `box` and `cylinder` (capped at the smallest of its `size` numbers); ignored for the others |
+| `round` | rounded edges for `box` and `cylinder` (capped at the smallest of its `size` numbers). For a `mesh` it pushes the whole surface out by this much, or in when negative ("Grow" in the panel); ignored for the others |
 | `blend` | how far this part's surface flows into what is above it, in world units: the most the surface moves where they meet. For `paint` it is the softness of the paint edge. 0 = a hard edge |
 | `style` | blend style: `smooth`, `smoother`, `round`, `chamfer`, `goop` (below) |
 | `color` | `#rrggbb` |
@@ -65,6 +66,24 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 | torus | ring radius (centre of the tube, lying flat in x-z) | tube radius | unused | pos.y = size[1] |
 | cone | bottom radius (at y = −size[1]) | half height | top radius (at y = +size[1]; 0 = a point) | pos.y = size[1] |
 | ellipsoid | radius x | radius y | radius z | pos.y = size[1] |
+| mesh | half width (x) | half height (y) | half depth (z) of the mesh's own box, in its own axes | pos.y = size[1] (unturned) |
+
+A mesh part's box is stretched onto its `size`, so sizes in the mesh's own proportions keep its shape. Other proportions
+stretch it, and then the distance is scaled by the smallest stretch, which keeps rendering safe.
+
+## Meshes
+```json
+"meshes": [ { "id": "david", "name": "David", "file": "/Users/me/meshes/David.stl", "resolution": 2048 } ]
+```
+| field | meaning |
+|---|---|
+| `id` | what mesh parts point at with their `mesh` field |
+| `file` | an STL, OBJ, PLY or GLB file on this computer (a full path) |
+| `resolution` | grid cells along the mesh's longest side: 128, 256, 512, 1024, 2048 or 4096 |
+
+The app bakes each mesh once into a distance field and keeps it in `~/Library/Application Support/Chimera Modeler/mesh-cache`,
+named from the file's path, size and date and the resolution. A changed file or resolution gets a fresh bake. Files scanned
+"Z up" (most 3D-printing scans) stand upright with `rot: [-90, 0, 0]`.
 
 The panel shows friendlier numbers: full width, height and length for boxes, cylinders and capsules (twice these).
 

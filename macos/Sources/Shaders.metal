@@ -53,7 +53,22 @@ float3 causticAt(constant PTParams& P, device const float* caus, float2 xz) {
 }
 
 
-struct Ctx { constant Uniforms& U; device const float4* parts; };
+// A mesh part's distance field (see Mesh.swift): a grid of 8x8x8-cell bricks; bricks near the surface keep all 9x9x9
+// of their points, the rest of the grid one value per brick corner. Distances are stored in cells, negative inside.
+// Must match `MeshInfoGPU` in Mesh.swift (5 x 16 bytes, then three GPU addresses and padding: 112 bytes).
+struct MeshInfo {
+  float4 a;                     // the grid's corner in the mesh's units (xyz), one cell (w)
+  float4 b;                     // the middle of the mesh's box
+  float4 c;                     // half the mesh's box
+  uint4 d;                      // grid size in cells
+  uint4 e;                      // grid size in bricks
+  device const uint* index;     // per brick: 0 = far from the surface (use coarse), else 1 + its number in bricks
+  device const half* coarse;    // one value per brick corner, e + 1 per axis
+  device const half* bricks;    // 729 values per near brick
+  ulong pad;
+};
+
+struct Ctx { constant Uniforms& U; device const float4* parts; device const MeshInfo* meshes; };
 
 inline float4 T(Ctx c, int i, int k) { return c.parts[i * 8 + k]; }
 
@@ -92,6 +107,42 @@ float sdPrim(int type, float3 q, float3 s, float rnd) {
   return k1 < 1e-9 ? -min(r.x, min(r.y, r.z)) : k0 * (k0 - 1.0) / k1;
 }
 
+// a mesh part: q in the part's own frame, s its half size in the world. The part's box maps onto the mesh's box (so a
+// size other than the mesh's own proportions stretches it, and the distance is scaled by the smallest stretch, which
+// keeps it safe to march). grow pushes the surface out (or in, when negative): the part's Rounding.
+float meshDist(Ctx c, int slot, float3 q, float3 s, float grow) {
+  device const MeshInfo& M = c.meshes[slot];
+  float3 sc = max(s, float3(1e-6)) / max(M.c.xyz, float3(1e-9));     // world units per mesh unit, along each axis
+  float3 g = (M.b.xyz + q / sc - M.a.xyz) / M.a.w;                   // the grid, in cells
+  float3 gc = clamp(g, float3(0.0), float3(M.d.xyz));
+  float outside = length(g - gc);                                    // past the grid's edge: add the distance to it
+  uint3 B = M.e.xyz;
+  uint3 b = min(uint3(gc * 0.125), B - 1u);
+  uint slotB = M.index[(b.z * B.y + b.y) * B.x + b.x];
+  float v;
+  if (slotB != 0u) {
+    device const half* br = M.bricks + (slotB - 1u) * 729u;
+    float3 l = gc - float3(b) * 8.0;
+    int3 i0 = min(int3(l), int3(7));
+    float3 f = l - float3(i0);
+    int o = i0.z * 81 + i0.y * 9 + i0.x;
+    float c00 = mix(float(br[o]), float(br[o + 1]), f.x), c10 = mix(float(br[o + 9]), float(br[o + 10]), f.x);
+    float c01 = mix(float(br[o + 81]), float(br[o + 82]), f.x), c11 = mix(float(br[o + 90]), float(br[o + 91]), f.x);
+    v = mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
+  } else {
+    uint sy = B.x + 1u, sz = (B.x + 1u) * (B.y + 1u);
+    float3 l = gc * 0.125;
+    int3 i0 = min(int3(l), int3(B) - 1);
+    float3 f = l - float3(i0);
+    uint o = uint(i0.z) * sz + uint(i0.y) * sy + uint(i0.x);
+    device const half* co = M.coarse;
+    float c00 = mix(float(co[o]), float(co[o + 1u]), f.x), c10 = mix(float(co[o + sy]), float(co[o + sy + 1u]), f.x);
+    float c01 = mix(float(co[o + sz]), float(co[o + sz + 1u]), f.x), c11 = mix(float(co[o + sz + sy]), float(co[o + sz + sy + 1u]), f.x);
+    v = mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
+  }
+  return (v + outside) * M.a.w * min(sc.x, min(sc.y, sc.z)) - grow;
+}
+
 // ---------- blends ----------
 float smin2(float a, float b, float k, int t) {
   k = max(k, 1e-5);
@@ -116,12 +167,14 @@ float3 mirrorP(float3 p, float3 c, int m) {
 }
 
 // Layout per part i (same as the WebGL texture rows):
-//  0: pos.xyz, mirror bits      1: code (type | op<<3 | style<<6 | 512 if this part starts a new object), zone, bound radius, k
+//  0: pos.xyz, mirror bits      1: code (type | op<<3 | style<<6 | 512 if this part starts a new object | mesh slot<<10),
+//                                  zone, bound radius, k
 //  2: inverse rotation row 0, round      3: row 1, waves      4: row 2, wave size
 //  5: size.xyz, coat      6: colour (linear), rough      7: metal, glass, ior, glow
 float partDist(Ctx c, int i, float3 v, int code) {
   float4 r0 = T(c, i, 2), r1 = T(c, i, 3), r2 = T(c, i, 4), s = T(c, i, 5);
   float3 q = float3(dot(r0.xyz, v), dot(r1.xyz, v), dot(r2.xyz, v));
+  if ((code & 7) == 7) return meshDist(c, code >> 10, q, s.xyz, r0.w);   // a mesh; its slot is in the code's top bits
   return sdPrim(code & 7, q, s.xyz, r0.w);
 }
 
@@ -436,8 +489,9 @@ vertex VOut fullscreenVertex(uint vid [[vertex_id]]) {
 }
 
 fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]],
-                               constant PTParams& P [[buffer(2)]], device const float* caus [[buffer(3)]]) {
-  Ctx c{U, parts};
+                               constant PTParams& P [[buffer(2)]], device const float* caus [[buffer(3)]],
+                               device const MeshInfo* meshes [[buffer(4)]]) {
+  Ctx c{U, parts, meshes};
   if (abs(U.magic.x - 1234.5) > 0.01) return float4(1.0, 0.0, 1.0, 1.0);   // Swift and Metal disagree about Uniforms
   float2 ndc = float2(in.position.x / U.res.x * 2.0 - 1.0, 1.0 - in.position.y / U.res.y * 2.0);
   float3 ro, rd;
@@ -463,9 +517,9 @@ fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buff
 
 // picking: one ray, answer (part row | -1 nothing | -2 floor, hit x, y, z)
 kernel void pickKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], device float4* out [[buffer(2)]],
-                       uint gid [[thread_position_in_grid]]) {
+                       device const MeshInfo* meshes [[buffer(4)]], uint gid [[thread_position_in_grid]]) {
   if (gid != 0) return;
-  Ctx c{U, parts};
+  Ctx c{U, parts, meshes};
   float3 ro, rd;
   if (U.flags.w == 2) { ro = U.pickRo.xyz; rd = normalize(U.pickRd.xyz); }
   else cameraRay(c, U.pickNdc.xy, ro, rd);
@@ -700,12 +754,12 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, float3 ro, f
 }
 
 kernel void ptKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], constant PTParams& P [[buffer(2)]],
-                     device const float* caus [[buffer(3)]], texture2d<float, access::read_write> acc [[texture(0)]],
-                     uint2 gid [[thread_position_in_grid]]) {
+                     device const float* caus [[buffer(3)]], device const MeshInfo* meshes [[buffer(4)]],
+                     texture2d<float, access::read_write> acc [[texture(0)]], uint2 gid [[thread_position_in_grid]]) {
   uint w = acc.get_width(), h = acc.get_height();
   uint x = gid.x, y = gid.y + uint(P.a.z);
   if (x >= w || y >= h || int(gid.y) >= P.a.w) return;
-  Ctx c{U, parts};
+  Ctx c{U, parts, meshes};
   float4 prev = acc.read(uint2(x, y));
   uint seed = pcg(x + pcg(y + pcg(uint(prev.a) * 7919u + 13u)));
   float3 ro, rd;
@@ -736,9 +790,10 @@ fragment float4 ptDisplayFragment(VOut in [[stage_in]], constant Uniforms& U [[b
 }
 
 kernel void photonKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], constant PTParams& P [[buffer(2)]],
-                         device atomic_float* caus [[buffer(3)]], uint gid [[thread_position_in_grid]]) {
+                         device atomic_float* caus [[buffer(3)]], device const MeshInfo* meshes [[buffer(4)]],
+                         uint gid [[thread_position_in_grid]]) {
   if (int(gid) >= P.a.w) return;
-  Ctx c{U, parts};
+  Ctx c{U, parts, meshes};
   int grid = P.a.x;
   int id = int(gid) + P.a.z;
   uint seed = pcg(uint(id) * 9781u + pcg(uint(P.a.y) * 6271u + 17u));
@@ -826,4 +881,125 @@ kernel void photonKernel(constant Uniforms& U [[buffer(0)]], device const float4
     }
     return;
   }
+}
+
+// ======================================================================== baking a mesh into its distance field
+// See Mesh.swift. Everything here is in grid cells. BVH node i is 4 float4: (lo, first triangle or right child),
+// (hi, triangle count; 0 = inner node whose left child is i + 1), (sum of area vectors, radius), (area-weighted centre).
+struct BakeParams {
+  int4 a;      // x what (0 coarse grid points, 1 brick centres, unsigned, 2 points of the near bricks), y count, z first
+  int4 dims;   // bricks along x, y, z
+};
+
+float3 closestOnTri(float3 p, float3 a, float3 b, float3 c) {     // Ericson, Real-Time Collision Detection 5.1.5
+  float3 ab = b - a, ac = c - a, ap = p - a;
+  float d1 = dot(ab, ap), d2 = dot(ac, ap);
+  if (d1 <= 0.0 && d2 <= 0.0) return a;
+  float3 bp = p - b;
+  float d3 = dot(ab, bp), d4 = dot(ac, bp);
+  if (d3 >= 0.0 && d4 <= d3) return b;
+  float vc = d1 * d4 - d3 * d2;
+  if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) return a + ab * (d1 / (d1 - d3));
+  float3 cp = p - c;
+  float d5 = dot(ab, cp), d6 = dot(ac, cp);
+  if (d6 >= 0.0 && d5 <= d6) return c;
+  float vb = d5 * d2 - d1 * d6;
+  if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) return a + ac * (d2 / (d2 - d6));
+  float va = d3 * d6 - d5 * d4;
+  if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+  float den = va + vb + vc;
+  if (!(abs(den) > 1e-30)) {                                       // a flat (zero-area) triangle: its nearest corner
+    float da = distance_squared(p, a), db = distance_squared(p, b), dc = distance_squared(p, c);
+    return da <= db && da <= dc ? a : (db <= dc ? b : c);
+  }
+  return a + ab * (vb / den) + ac * (vc / den);
+}
+
+float boxDist2(device const float4* nodes, int i, float3 p) {
+  float3 lo = nodes[i * 4].xyz, hi = nodes[i * 4 + 1].xyz;
+  float3 d = max(max(lo - p, p - hi), float3(0.0));
+  return dot(d, d);
+}
+
+// squared distance from p to the nearest triangle (nearer child first, anything farther than the best so far skipped)
+float nearestDist2(device const float4* nodes, device const float4* tris, float3 p) {
+  float best = INFINITY;
+  int stack[64];
+  int sp = 0;
+  stack[sp++] = 0;
+  while (sp > 0) {
+    int i = stack[--sp];
+    if (boxDist2(nodes, i, p) >= best) continue;
+    uint first = as_type<uint>(nodes[i * 4].w), count = as_type<uint>(nodes[i * 4 + 1].w);
+    if (count > 0u) {
+      for (uint t = first; t < first + count; t++) {
+        float3 q = closestOnTri(p, tris[t * 3].xyz, tris[t * 3 + 1].xyz, tris[t * 3 + 2].xyz);
+        best = min(best, distance_squared(p, q));
+      }
+    } else if (sp < 62) {
+      int l = i + 1, r = int(first);
+      float dl = boxDist2(nodes, l, p), dr = boxDist2(nodes, r, p);
+      if (dl <= dr) { stack[sp++] = r; stack[sp++] = l; } else { stack[sp++] = l; stack[sp++] = r; }
+    }
+  }
+  return best;
+}
+
+// solid angle of a triangle seen from the origin (Van Oosterom and Strackee 1983); a, b, c relative to the point
+float solidAngle(float3 a, float3 b, float3 c) {
+  float la = length(a), lb = length(b), lc = length(c);
+  float num = dot(a, cross(b, c));
+  float den = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
+  return 2.0 * atan2(num, den);
+}
+
+// generalised winding number at p: 1 inside a closed outward-facing surface, 0 outside. A node far enough away (more
+// than twice its radius) counts as one dipole (Barill et al. 2018, first order); near ones are summed exactly.
+float windingNumber(device const float4* nodes, device const float4* tris, float3 p) {
+  float w = 0.0;
+  int stack[64];
+  int sp = 0;
+  stack[sp++] = 0;
+  while (sp > 0) {
+    int i = stack[--sp];
+    float4 nv = nodes[i * 4 + 2], ce = nodes[i * 4 + 3];
+    float3 d = ce.xyz - p;
+    float dl = length(d);
+    if (dl > 2.0 * nv.w) { w += dot(d, nv.xyz) / (4.0 * PI * dl * dl * dl); continue; }
+    uint first = as_type<uint>(nodes[i * 4].w), count = as_type<uint>(nodes[i * 4 + 1].w);
+    if (count > 0u) {
+      for (uint t = first; t < first + count; t++) {
+        w += solidAngle(tris[t * 3].xyz - p, tris[t * 3 + 1].xyz - p, tris[t * 3 + 2].xyz - p) / (4.0 * PI);
+      }
+    } else if (sp < 62) {
+      stack[sp++] = int(first);
+      stack[sp++] = i + 1;
+    }
+  }
+  return w;
+}
+
+kernel void meshBakeKernel(device const float4* nodes [[buffer(0)]], device const float4* tris [[buffer(1)]],
+                           constant BakeParams& B [[buffer(2)]], device const uint* list [[buffer(3)]],
+                           device float* outF [[buffer(4)]], device half* outH [[buffer(5)]], uint gid [[thread_position_in_grid]]) {
+  if (int(gid) >= B.a.y) return;
+  uint id = gid + uint(B.a.z);
+  uint bx = uint(B.dims.x), by = uint(B.dims.y);
+  float3 p;
+  if (B.a.x == 0) {                                   // a corner of the coarse grid: (bricks + 1) per axis
+    uint nx = bx + 1u, ny = by + 1u;
+    p = float3(float(id % nx), float((id / nx) % ny), float(id / (nx * ny))) * 8.0;
+  } else if (B.a.x == 1) {                            // the middle of a brick
+    p = (float3(float(id % bx), float((id / bx) % by), float(id / (bx * by))) + 0.5) * 8.0;
+  } else {                                            // point l of near brick k
+    uint k = id / 729u, l = id % 729u;
+    uint b = list[k];
+    float3 corner = float3(float(b % bx), float((b / bx) % by), float(b / (bx * by))) * 8.0;
+    p = corner + float3(float(l % 9u), float((l / 9u) % 9u), float(l / 81u));
+  }
+  float d = sqrt(nearestDist2(nodes, tris, p));
+  if (B.a.x == 1) { outF[id] = d; return; }
+  float s = abs(windingNumber(nodes, tris, p)) > 0.5 ? -d : d;   // abs: a mesh whose triangles all face inwards works too
+  if (B.a.x == 0) outF[id] = s;
+  else outH[id] = half(clamp(s, -60000.0, 60000.0));
 }

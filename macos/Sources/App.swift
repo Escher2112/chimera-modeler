@@ -28,6 +28,7 @@ struct ChimeraModelerApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("New") { state.newScene() }.keyboardShortcut("n")
                 Button("Open…") { state.open() }.keyboardShortcut("o")
+                Button("Import Mesh…") { state.importMesh() }.keyboardShortcut("i")
                 Divider()
                 Button("Open the Demo") { state.loadBuiltIn(demoScene()) }
                 Button("Open the Pool") { state.loadBuiltIn(poolScene()) }

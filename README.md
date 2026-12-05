@@ -64,8 +64,20 @@ Handle colours: X orange, Y white, Z blue. They are colour-blind safe, with no r
 
 `macos/` is a native version (Swift, SwiftUI, Metal) with the same scene files and the same maths, so it isn't sharing
 the GPU with a browser. Build it with Xcode: `cd macos && xcodegen && xcodebuild -project ChimeraModeler.xcodeproj
--scheme ChimeraModeler -configuration Release -derivedDataPath build build`. It has the studio view, the handles and
-the panels now; the path tracer, caustics and agent commands are being ported next.
+-scheme ChimeraModeler -configuration Release -derivedDataPath build build`. It has the studio view, the handles, the
+panels, the path tracer and caustics (press P), and two things only it can do so far:
+
+- **Meshes.** File > Import Mesh (⌘I) reads STL, OBJ, PLY and GLB. The mesh becomes a distance field and then a part
+  like any other: cut it with a slab, blend it into another shape or another mesh, paint it, give it glass or gold.
+  Choose the grid when you import, from 256 to 4096 cells along its longest side. Only the 8×8×8-cell bricks near the
+  surface keep every point, so a 4096 grid of a 1.2-million-triangle statue is about 0.9 GB and bakes in about 23 s on
+  an M1 Max. Inside and outside come from the winding number, so scans with holes still work. A bake is kept on disk
+  and loads in a moment after that.
+- **Objects.** Every part belongs to an object. Parts blend only within their own object, so a vase sits on a table
+  without melting into it.
+
+Headless: `"Chimera Modeler" --selftest out.txt` (56 checks), `--capture out.png --scene file.json --size 1600x1000
+[--path samples] [--gentle]`, `--bake mesh.stl --res 2048`.
 
 ## Driving it from scripts and AI agents
 
@@ -93,8 +105,9 @@ objects (the handles today, meshes later) share the same 3D space. three.js prov
 
 ## Status
 
-Version 1, December 2026. Tested in Chrome on Apple-silicon Macs. On an M1 Max: 20 parts about 7 ms per frame while moving,
-100 parts 27 ms, 300 parts 83 ms. Next: a path-traced render mode, materials, image-based lighting and caustics.
+December 2026. Tested in Chrome and natively on Apple-silicon Macs. On an M1 Max in Chrome: 20 parts about 7 ms per frame
+while moving, 100 parts 27 ms, 300 parts 83 ms. Next: the agent commands inside the macOS app, meshes in the web version,
+sculpting a mesh's field directly, and faster path tracing for big scenes.
 
 ## Credits
 

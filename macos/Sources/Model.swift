@@ -4,7 +4,10 @@
 import Foundation
 import simd
 
-let partTypes = ["sphere", "box", "cylinder", "capsule", "torus", "cone", "ellipsoid"]
+// "mesh" must stay eighth: the shaders treat type 7 as a mesh (Mesh.swift). It isn't in the Add list; meshes come in
+// through File > Import Mesh.
+let partTypes = ["sphere", "box", "cylinder", "capsule", "torus", "cone", "ellipsoid", "mesh"]
+let primitiveTypes = Array(partTypes.prefix(7))
 let partOps = ["add", "subtract", "intersect", "paint"]
 let blendStyles = ["smooth", "smoother", "round", "chamfer", "goop"]
 let worlds = ["studio", "sky", "dark"]
@@ -23,6 +26,7 @@ let typeInfo: [String: TypeInfo] = [
     "torus": TypeInfo(label: "Torus", size: [0.4, 0.12, 0], round: false, fields: [("Ring radius", 0, 1), ("Tube radius", 1, 1)]),
     "cone": TypeInfo(label: "Cone", size: [0.4, 0.4, 0.05], round: false, fields: [("Bottom radius", 0, 1), ("Top radius", 2, 1), ("Height", 1, 2)]),
     "ellipsoid": TypeInfo(label: "Ellipsoid", size: [0.5, 0.3, 0.35], round: false, fields: [("Radius X", 0, 1), ("Radius Y", 1, 1), ("Radius Z", 2, 1)]),
+    "mesh": TypeInfo(label: "Mesh", size: [0.5, 0.5, 0.5], round: false, fields: [("Width", 0, 2), ("Height", 1, 2), ("Depth", 2, 2)]),
 ]
 let opInfo: [String: (label: String, sym: String, tip: String)] = [
     "add": ("Add", "+", "adds to everything above it"),
@@ -103,6 +107,7 @@ struct Part: Codable, Equatable, Identifiable {
     var hidden = false
     var mat = Mat()
     var group = ""          // the object it belongs to: parts blend only with parts of the same object
+    var mesh = ""           // a mesh part: the MeshRef id in the scene's `meshes`
 
     init(type: String) {
         let info = typeInfo[type]!
@@ -112,7 +117,7 @@ struct Part: Codable, Equatable, Identifiable {
         color = nextColor()
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group }
+    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh }
     struct Bad: Error { let why: String }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -125,12 +130,13 @@ struct Part: Codable, Equatable, Identifiable {
         if let v = c.vec3(.pos) { pos = v }
         if let v = c.vec3(.rot) { rot = v }
         if let v = c.vec3(.size) { size = v.map { clampD($0, 0, 1000) } }
-        if let v = c.num(.round) { round = clampD(v, 0, 1000) }
+        if let v = c.num(.round) { round = clampD(v, t == "mesh" ? -1000 : 0, 1000) }   // a mesh can shrink, too
         if let v = c.num(.blend) { blend = clampD(v, 0, 1000) }
         if let v = c.str(.color), v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { color = v.lowercased() }
         if let v = (try? c.decodeIfPresent([Bool].self, forKey: .mirror)) ?? nil, v.count == 3 { mirror = v }
         if let v = c.bool(.hidden) { hidden = v }
         if let v = c.str(.group) { group = String(v.prefix(48)) }
+        if let v = c.str(.mesh) { mesh = String(v.prefix(32)) }
         if let v = (try? c.decodeIfPresent(Mat.self, forKey: .mat)) ?? nil { mat = v }
     }
 
@@ -139,7 +145,7 @@ struct Part: Codable, Equatable, Identifiable {
         let s = size
         switch type {
         case "sphere": return s[0]
-        case "box": return (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).squareRoot()
+        case "box", "mesh": return (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).squareRoot()
         case "cylinder": return (s[0] * s[0] + s[1] * s[1]).squareRoot()
         case "capsule": return s[1] + s[0]
         case "torus": return s[0] + s[1]
@@ -185,8 +191,9 @@ struct SceneDoc: Codable, Equatable {
     var settings = Settings()
     var camera: CameraState?
     var parts: [Part] = []
+    var meshes: [MeshRef] = []            // the mesh files the scene's mesh parts use
     init() {}
-    enum CodingKeys: String, CodingKey { case format, version, name, settings, camera, parts }
+    enum CodingKeys: String, CodingKey { case format, version, name, settings, camera, parts, meshes }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         name = String((c.str(.name) ?? "").prefix(64))
@@ -207,6 +214,7 @@ struct SceneDoc: Codable, Equatable {
             }
         }
         parts = out
+        meshes = ((try? c.decodeIfPresent([MeshRef].self, forKey: .meshes)) ?? nil) ?? []
     }
     private struct Skip: Decodable {}
 }
@@ -290,11 +298,14 @@ func objectOrder(_ parts: [Part]) -> [Int] {
     for (i, p) in parts.enumerated() where !p.hidden && first[p.group] == nil { first[p.group] = i }
     return parts.indices.filter { !parts[$0].hidden }.sorted { (first[parts[$0].group]!, $0) < (first[parts[$1].group]!, $1) }
 }
-func packParts(_ parts: [Part], into out: inout [SIMD4<Float>]) -> [Int] {
+// meshSlots: MeshRef id -> its row in the renderer's mesh table. A mesh part whose mesh isn't ready yet is left out.
+func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], into out: inout [SIMD4<Float>]) -> [Int] {
     var rows: [Int] = []
     out.removeAll(keepingCapacity: true)
     for i in objectOrder(parts) where rows.count < 1024 {
         let p = parts[i]
+        var slot = 0
+        if p.type == "mesh" { guard let m = meshSlots[p.mesh] else { continue }; slot = m }
         let startsObject = !rows.isEmpty && parts[rows.last!].group != p.group
         let type = partTypes.firstIndex(of: p.type) ?? 0, op = partOps.firstIndex(of: p.op) ?? 0, st = blendStyles.firstIndex(of: p.style) ?? 0
         let k = max(p.blend, 0)
@@ -306,7 +317,7 @@ func packParts(_ parts: [Part], into out: inout [SIMD4<Float>]) -> [Int] {
         let c = hexToLinear(p.color)
         let f = { (v: Double) -> Float in Float(v) }
         out.append(SIMD4(f(p.pos[0]), f(p.pos[1]), f(p.pos[2]), Float(mirror)))
-        out.append(SIMD4(Float(type | (op << 3) | (st << 6) | (startsObject ? 512 : 0)), f(zone), f(p.boundRadius), f(k)))
+        out.append(SIMD4(Float(type | (op << 3) | (st << 6) | (startsObject ? 512 : 0) | (slot << 10)), f(zone), f(p.boundRadius), f(k)))
         out.append(SIMD4(col(0), f(p.round)))
         out.append(SIMD4(col(1), f(p.mat.waves)))
         out.append(SIMD4(col(2), f(p.mat.waveSize)))

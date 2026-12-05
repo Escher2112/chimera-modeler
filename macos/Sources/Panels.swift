@@ -61,7 +61,7 @@ struct Toolbox: View {
         ScrollView {
             VStack(spacing: 6) {
                 Text("ADD").font(.caption2).foregroundStyle(.secondary).padding(.top, 8)
-                ForEach(Array(partTypes.enumerated()), id: \.offset) { i, t in
+                ForEach(Array(primitiveTypes.enumerated()), id: \.offset) { i, t in
                     Button { state.addPart(t) } label: {
                         VStack(spacing: 2) {
                             Image(systemName: icons[t] ?? "questionmark").font(.system(size: 18))
@@ -69,6 +69,12 @@ struct Toolbox: View {
                         }.frame(width: 64, height: 44)
                     }.buttonStyle(.bordered).help("\(typeInfo[t]!.label) (\(i + 1))")
                 }
+                Button { state.importMesh() } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "figure.stand").font(.system(size: 18))
+                        Text("Mesh…").font(.caption2)
+                    }.frame(width: 64, height: 44)
+                }.buttonStyle(.bordered).help("Import a mesh: STL, OBJ, PLY or GLB (⌘I). It becomes a part you can cut, blend and paint.")
                 Text("NEW PARTS").font(.caption2).foregroundStyle(.secondary).padding(.top, 8)
                 ForEach(partOps, id: \.self) { op in
                     Button { state.newOp = op } label: {
@@ -152,8 +158,12 @@ struct PartInspector: View {
             Picker("", selection: Binding(get: { p.op }, set: { v in pb(\.op, "add").wrappedValue = v; state.commit() })) {
                 ForEach(partOps, id: \.self) { Text(opInfo[$0]!.label).tag($0) }
             }.pickerStyle(.segmented).labelsHidden()
-            Picker("Shape", selection: Binding(get: { p.type }, set: { state.setType($0) })) {
-                ForEach(partTypes, id: \.self) { Text(typeInfo[$0]!.label).tag($0) }
+            if p.type == "mesh" {
+                MeshInfoView(state: state, part: p)
+            } else {
+                Picker("Shape", selection: Binding(get: { p.type }, set: { state.setType($0) })) {
+                    ForEach(primitiveTypes, id: \.self) { Text(typeInfo[$0]!.label).tag($0) }
+                }
             }
             HStack {
                 Picker("Object", selection: Binding(get: { p.group }, set: { state.setGroup($0) })) {
@@ -193,11 +203,21 @@ struct PartInspector: View {
             NumberRow(label: "Ripple size", value: matB(\.waveSize), range: 0.1...4, hard: 0.05...20, digits: 2, commit: state.commit)
 
             section("Size")
+            if p.type == "mesh", let v = state.meshes.volumes[p.mesh] {
+                let h = v.grid.half, m = Double(h.max())
+                let a = Double(h.x) == m ? 0 : (Double(h.y) == m ? 1 : 2)
+                NumberRow(label: "Scale", value: Binding(get: { p.size[a] * 2 }, set: { state.setMeshScale($0) }),
+                          range: 0.05...4, hard: 0.001...1000, tip: "its longest side, keeping the mesh's own proportions", commit: state.commit)
+            }
             ForEach(Array(typeInfo[p.type]!.fields.enumerated()), id: \.offset) { _, f in
                 NumberRow(label: f.0, value: comp(\.size, f.1, factor: f.2), range: 0.01...(2 * f.2), hard: 0...1000, commit: state.commit)
             }
             if typeInfo[p.type]!.round {
                 NumberRow(label: "Rounding", value: pb(\.round, 0), range: 0...0.4, hard: 0...100, commit: state.commit)
+            }
+            if p.type == "mesh" {
+                NumberRow(label: "Grow", value: pb(\.round, 0), range: -0.05...0.05, hard: -100...100, digits: 4,
+                          tip: "push the surface out (or in, below 0) by this much: thicken or thin the whole mesh", commit: state.commit)
             }
 
             section("Place")
@@ -331,7 +351,7 @@ struct StatusLine: View {
             HStack {
                 Text(statusText).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Text(state.status).font(.caption).foregroundStyle(.secondary)
+                Text(state.meshes.statusText ?? state.status).font(.caption).foregroundStyle(.secondary)
             }.padding(.horizontal, 10).padding(.vertical, 4)
         }
     }
@@ -346,5 +366,32 @@ struct StatusLine: View {
             s += String(format: " · GPU %.0f ms a frame", r.lastFrameMs)
         }
         return s
+    }
+}
+
+// what a mesh part is made from, and how fine its grid is
+struct MeshInfoView: View {
+    @ObservedObject var state: AppState
+    let part: Part
+    var body: some View {
+        if let ref = state.meshRef(part.mesh) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Mesh: \(ref.name)").font(.callout)
+                if let v = state.meshes.volumes[part.mesh] {
+                    Text("\(v.triangles.formatted()) triangles · \(v.brickCount.formatted()) surface bricks · \(Int((Double(v.bytes) / 1e6).rounded())) MB")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if let e = state.meshes.errors[part.mesh] {
+                    Text(e).font(.caption).foregroundStyle(.red)
+                } else {
+                    Text(state.meshes.statusText ?? "waiting to bake").font(.caption).foregroundStyle(.secondary)
+                }
+                Picker("Grid", selection: Binding(get: { ref.resolution }, set: { state.setMeshResolution(ref.id, $0) })) {
+                    ForEach(meshResolutions, id: \.self) { Text("\($0) cells").tag($0) }
+                }.help("cells along the mesh's longest side: finer keeps more detail and takes longer to bake (once)")
+                Text(ref.file).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+            }
+        } else {
+            Text("This mesh part has lost its mesh file.").font(.caption).foregroundStyle(.red)
+        }
     }
 }

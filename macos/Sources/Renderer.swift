@@ -54,6 +54,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let studioPipe, presentPipe, linePipe, displayPipe, present8Pipe, display8Pipe: MTLRenderPipelineState
     private let pickPipe, ptPipe, photonPipe: MTLComputePipelineState
     private var partsBuf: MTLBuffer
+    private var meshTable: MTLBuffer                      // one MeshInfoGPU per baked mesh in the scene (Mesh.swift)
+    private var meshSlots: [String: Int] = [:]
+    private var meshResources: [MTLResource] = []         // the meshes' buffers: every pass must declare it reads them
+    private var meshVersion = -1
     private var packed: [SIMD4<Float>] = []
     private(set) var rows: [Int] = []
     private var bound = SIMD4<Float>.zero
@@ -75,6 +79,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var ptRow = 0
     private(set) var ptPasses = 0                         // complete passes over every pixel = samples per pixel
     private var msPerRow = 0.05                           // measured, so each frame's band fits the budget
+    private var photonChunksThisPass = 0                  // caustic photons get frames of their own: one photon pass per sample pass
     var forceActive = false                               // agent renders run even when the app isn't in front
 
     // caustics
@@ -116,18 +121,44 @@ final class Renderer: NSObject, MTKViewDelegate {
               let d8 = pipe("fullscreenVertex", "ptDisplayFragment", .rgba8Unorm),
               let pkp = compute("pickKernel"), let ptp = compute("ptKernel"), let php = compute("photonKernel"),
               let pb = dev.makeBuffer(length: 1024 * 8 * 16, options: .storageModeShared),
-              let cb = dev.makeBuffer(length: 1024 * 1024 * 3 * 4, options: .storageModePrivate) else { return nil }
+              let cb = dev.makeBuffer(length: 1024 * 1024 * 3 * 4, options: .storageModePrivate),
+              let mt = dev.makeBuffer(length: MemoryLayout<MeshInfoGPU>.stride, options: .storageModeShared) else { return nil }
+        meshTable = mt
         studioPipe = sp; presentPipe = pp; present8Pipe = p8; linePipe = lp; displayPipe = dp; display8Pipe = d8
         pickPipe = pkp; ptPipe = ptp; photonPipe = php; partsBuf = pb; causBuf = cb
         precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 12 * 16, "Uniforms layout changed: update Shaders.metal too")
         precondition(MemoryLayout<PTParams>.stride == 5 * 16, "PTParams layout changed: update Shaders.metal too")
+        precondition(MemoryLayout<MeshInfoGPU>.stride == 112, "MeshInfoGPU layout changed: update MeshInfo in Shaders.metal too")
         super.init()
     }
 
     // ------------------------------------------------------------ scene and uniforms
+    // the mesh table follows the library: a mesh that finished baking gets a slot, and the parts are packed again
+    private func refreshMeshes() {
+        let lib = state.meshes
+        guard meshVersion != lib.version else { return }
+        meshVersion = lib.version
+        var infos: [MeshInfoGPU] = []
+        meshSlots = [:]
+        meshResources = []
+        for r in state.doc.meshes where meshSlots[r.id] == nil {
+            guard let v = lib.volumes[r.id] else { continue }
+            meshSlots[r.id] = infos.count
+            infos.append(MeshInfoGPU(v))
+            meshResources += [v.index, v.coarse, v.bricks]
+        }
+        if infos.isEmpty { infos.append(MeshInfoGPU()) }
+        if let b = device.makeBuffer(bytes: infos, length: infos.count * MemoryLayout<MeshInfoGPU>.stride, options: .storageModeShared) { meshTable = b }
+        packedVersion = -1
+    }
+    private func bindMeshes(_ enc: MTLComputeCommandEncoder) {
+        enc.setBuffer(meshTable, offset: 0, index: 4)
+        if !meshResources.isEmpty { enc.useResources(meshResources, usage: .read) }
+    }
     private func repackIfNeeded() {
+        refreshMeshes()
         guard packedVersion != state.version else { return }
-        rows = packParts(state.doc.parts, into: &packed)
+        rows = packParts(state.doc.parts, meshSlots: meshSlots, into: &packed)
         packed.withUnsafeBytes { raw in partsBuf.contents().copyMemory(from: raw.baseAddress!, byteCount: min(raw.count, partsBuf.length)) }
         bound = sceneBound(state.doc.parts)
         packedVersion = state.version
@@ -206,6 +237,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.setBuffer(partsBuf, offset: 0, index: 1)
         enc.setBytes(&p, length: MemoryLayout<PTParams>.stride, index: 2)
         enc.setBuffer(causBuf, offset: 0, index: 3)
+        bindMeshes(enc)
         enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
         enc.endEncoding()
         photonsDone += n
@@ -241,6 +273,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             accVersion = state.version
             ptRow = 0
             ptPasses = 0
+            photonChunksThisPass = 0
         }
         return acc
     }
@@ -253,6 +286,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         rp.colorAttachments[0].storeAction = .store
         cmd.makeRenderCommandEncoder(descriptor: rp)?.endEncoding()
     }
+    // A job must fill the GPU. Each pixel's path is a long chain of steps, so a job of a few rows takes nearly as long as
+    // a big one while most of the GPU sits idle; a time budget alone then shrinks jobs to 4 rows and the render crawls
+    // (measured: 7x the cost per row). 65,536 pixels a job keeps every core busy.
+    private func minRows(_ width: Int) -> Int { max(4, (65536 + width - 1) / max(width, 1)) }
     private func encodePT(_ cmd: MTLCommandBuffer, acc: MTLTexture, rowStart: Int, rowCount: Int, uniforms u: Uniforms) {
         guard let enc = cmd.makeComputeCommandEncoder() else { return }
         var uu = u
@@ -262,6 +299,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.setBuffer(partsBuf, offset: 0, index: 1)
         enc.setBytes(&p, length: MemoryLayout<PTParams>.stride, index: 2)
         enc.setBuffer(causBuf, offset: 0, index: 3)
+        bindMeshes(enc)
         enc.setTexture(acc, index: 0)
         enc.dispatchThreads(MTLSize(width: acc.width, height: rowCount, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
         enc.endEncoding()
@@ -292,12 +330,18 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         if q == .pathTrace, let a = ensureAcc(w, h, cmd) {
             if ptWork && ptPasses < ptTarget {
-                let budget = state.flatOut || forceActive ? 40.0 : 8.0
-                if causticOn && causticPasses < 600 { encodePhotons(cmd, count: photonChunk, splat: 1.5, uniforms: u) }
-                ptRowsThisFrame = max(4, min(h - ptRow, Int(budget / max(msPerRow, 1e-4))))
-                encodePT(cmd, acc: a, rowStart: ptRow, rowCount: ptRowsThisFrame, uniforms: u)
-                ptRow += ptRowsThisFrame
-                if ptRow >= h { ptRow = 0; ptPasses += 1 }
+                let budget = state.flatOut || forceActive ? 40.0 : 16.0
+                // Photons and rows never share a frame: the time per row is learned from the frames that only trace rows
+                // (mixing them made the bands shrink to a few rows and the render crawl).
+                if causticOn && causticPasses < 600 && ptRow == 0 && photonChunksThisPass < photonGrid * photonGrid / photonChunk {
+                    encodePhotons(cmd, count: photonChunk, splat: 1.5, uniforms: u)
+                    photonChunksThisPass += 1
+                } else {
+                    ptRowsThisFrame = min(h - ptRow, max(minRows(w), Int(budget / max(msPerRow, 1e-4))))
+                    encodePT(cmd, acc: a, rowStart: ptRow, rowCount: ptRowsThisFrame, uniforms: u)
+                    ptRow += ptRowsThisFrame
+                    if ptRow >= h { ptRow = 0; ptPasses += 1; photonChunksThisPass = 0 }
+                }
             }
             var uu = u
             let rp = MTLRenderPassDescriptor()
@@ -366,6 +410,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentBuffer(partsBuf, offset: 0, index: 1)
             enc.setFragmentBytes(&p, length: MemoryLayout<PTParams>.stride, index: 2)
             enc.setFragmentBuffer(causBuf, offset: 0, index: 3)
+            enc.setFragmentBuffer(meshTable, offset: 0, index: 4)
+            if !meshResources.isEmpty { enc.useResources(meshResources, usage: .read, stages: .fragment) }
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
         }
@@ -392,6 +438,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         enc.setBytes(&uu, length: MemoryLayout<Uniforms>.stride, index: 0)
         enc.setBuffer(partsBuf, offset: 0, index: 1)
         enc.setBuffer(out, offset: 0, index: 2)
+        bindMeshes(enc)
         enc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
         enc.endEncoding()
         cmd.commit()
@@ -468,9 +515,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         cmd.waitUntilCompleted()
         return readRGBA8(out)
     }
-    // A path-traced picture: runs to `samples` in GPU jobs of about `budgetMs` each, waiting between them, so even a big
-    // render never hogs the GPU in one go. progress(samplesDone) can stop it early by returning false.
-    func renderPath(width: Int, height: Int, samples: Int, budgetMs: Double = 40, pauseMs: Double = 0, progress: ((Int) -> Bool)? = nil) -> CGImage? {
+    // A path-traced picture: runs to `samples` in GPU jobs of about `budgetMs` each (never smaller than fills the GPU), so
+    // even a big render never hogs the GPU in one go. duty < 1 rests between jobs: 0.5 leaves the GPU idle as long as each
+    // job ran. progress(samplesDone) can stop it early by returning false.
+    func renderPath(width: Int, height: Int, samples: Int, budgetMs: Double = 40, duty: Double = 1, progress: ((Int) -> Bool)? = nil) -> CGImage? {
         repackIfNeeded()
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: width, height: height, mipmapped: false)
         d.usage = [.shaderRead, .shaderWrite, .renderTarget]
@@ -479,16 +527,35 @@ final class Renderer: NSObject, MTKViewDelegate {
         let u = uniforms(width: width, height: height, quality: .final)
         if let cmd = queue.makeCommandBuffer() { clear(a, cmd); cmd.commit() }
         var row = 0, done = 0, perRow = 0.05
+        var stats = (jobs: 0, gpuMs: 0.0, rows: 0)
+        let wall0 = CACurrentMediaTime()
+        defer {
+            if ProcessInfo.processInfo.environment["CHIMERA_PERF"] != nil {
+                print(String(format: "renderPath: %d jobs, %.1f rows a job, GPU %.1f ms a job (%.0f%% of %.1f s wall)", stats.jobs,
+                             Double(stats.rows) / Double(max(stats.jobs, 1)), stats.gpuMs / Double(max(stats.jobs, 1)),
+                             stats.gpuMs / 10 / (CACurrentMediaTime() - wall0), CACurrentMediaTime() - wall0))
+            }
+        }
         while done < samples {
+            // one photon pass per sample pass, in jobs of their own (so the time per row below is the rows' alone)
+            if row == 0 && causticOn && causticPasses < 600 {
+                for _ in 0..<(photonGrid * photonGrid / photonChunk) {
+                    guard let pc = queue.makeCommandBuffer() else { break }
+                    encodePhotons(pc, count: photonChunk, splat: 1.5, uniforms: u)
+                    pc.commit(); pc.waitUntilCompleted()
+                    let pm = (pc.gpuEndTime - pc.gpuStartTime) * 1000
+                    if duty < 1, pm > 0 { usleep(useconds_t(min(pm * (1 / duty - 1), 500) * 1000)) }
+                }
+            }
             guard let cmd = queue.makeCommandBuffer() else { break }
-            if causticOn && causticPasses < 600 { encodePhotons(cmd, count: photonChunk, splat: 1.5, uniforms: u) }
-            let n = max(4, min(height - row, Int(budgetMs / max(perRow, 1e-4))))
+            let n = min(height - row, max(minRows(width), Int(budgetMs / max(perRow, 1e-4))))
             encodePT(cmd, acc: a, rowStart: row, rowCount: n, uniforms: u)
             cmd.commit()
             cmd.waitUntilCompleted()
             let ms = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000
             if ms > 0 { perRow = 0.7 * perRow + 0.3 * ms / Double(n) }
-            if pauseMs > 0 { usleep(useconds_t(pauseMs * 1000)) }      // leave the GPU free for the rest of the Mac between jobs
+            stats.jobs += 1; stats.gpuMs += ms; stats.rows += n
+            if duty < 1, ms > 0 { usleep(useconds_t(min(ms * (1 / duty - 1), 500) * 1000)) }   // the GPU is the rest of the Mac's too
             row += n
             if row >= height { row = 0; done += 1; if let p = progress, !p(done) { break } }
         }

@@ -1,6 +1,7 @@
 // Chimera Modeler (macOS): checks run without a window.
 //   "Chimera Modeler" --selftest out.txt          the same ray checks as the web version's ?selftest, through the Metal shader
-//   "Chimera Modeler" --capture out.png [--scene demo|pool|path.json] [--size 1200x800]
+//   "Chimera Modeler" --capture out.png [--scene demo|pool|path.json] [--size 1200x800] [--path samples] [--gentle]
+//   "Chimera Modeler" --bake mesh.stl --res 2048     bake a mesh into the cache (Application Support/mesh-cache), timed
 import AppKit
 import MetalKit
 import simd
@@ -12,12 +13,29 @@ enum Headless {
     }
 
     static func run(_ args: [String]) -> Bool {
+        // A windowless app is a candidate for App Nap, which stretches short sleeps a lot: the gentle renders (which pause
+        // between GPU jobs) and the bakes crawled because of it. Say this is work the user asked for.
+        let headless = ["--selftest", "--capture", "--bake"].contains { args.contains($0) }
+        let activity = headless ? ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Chimera Modeler headless run") : nil
+        defer { if let a = activity { ProcessInfo.processInfo.endActivity(a) } }
         if let i = args.firstIndex(of: "--selftest") {
             let out = i + 1 < args.count ? args[i + 1] : "/dev/stdout"
             let state = AppState(fresh: true)
             guard let r = makeRenderer(state) else { write("no Metal", to: out); return true }
             let (ok, lines) = selftest(state: state, renderer: r)
             write((ok ? "PASS" : "FAIL") + "\n" + lines.joined(separator: "\n") + "\n", to: out)
+            return true
+        }
+        if let i = args.firstIndex(of: "--bake"), i + 1 < args.count {
+            let file = URL(fileURLWithPath: args[i + 1]).standardizedFileURL.path
+            var res = 1024
+            if let j = args.firstIndex(of: "--res"), j + 1 < args.count { res = Int(args[j + 1]) ?? 1024 }
+            let lib = MeshLibrary()
+            lib.syncNow([MeshRef(id: "bake", name: URL(fileURLWithPath: file).lastPathComponent, file: file, resolution: res)]) { print($0) }
+            if let v = lib.volumes["bake"] {
+                print(String(format: "grid %d x %d x %d cells, cell %.4g (file units), cache %@", v.grid.cells.x, v.grid.cells.y, v.grid.cells.z,
+                             v.grid.cell, MeshVolume.cacheFolder().appendingPathComponent(v.key + ".sdf").path))
+            }
             return true
         }
         if let i = args.firstIndex(of: "--capture") {
@@ -29,6 +47,7 @@ enum Headless {
                 else if s == "demo" { state.load(demoScene(), url: nil) }
                 else if let d = try? Data(contentsOf: URL(fileURLWithPath: s)), let doc = try? JSONDecoder().decode(SceneDoc.self, from: d) { state.load(doc, url: nil) }
             }
+            state.meshes.syncNow(state.doc.meshes) { print($0) }
             var w = 1200, h = 800
             if let j = args.firstIndex(of: "--size"), j + 1 < args.count {
                 let p = args[j + 1].split(separator: "x").compactMap { Int($0) }
@@ -36,12 +55,15 @@ enum Headless {
             }
             var samples = 0
             if let j = args.firstIndex(of: "--path"), j + 1 < args.count { samples = Int(args[j + 1]) ?? 256 }
-            // --gentle: small GPU jobs with breaks between, so a long render leaves the Mac usable (about 1.5x slower)
+            // --gentle: shorter GPU jobs with an equal rest after each, so a long render leaves the Mac usable (about 2x slower)
             let gentle = args.contains("--gentle")
-            let budget = gentle ? 12.0 : 60.0, pause = gentle ? 8.0 : 0.0
+            let budget = gentle ? 30.0 : 60.0, duty = gentle ? 0.5 : 1.0
             let t0 = Date()
             guard let r = makeRenderer(state),
-                  let img = samples > 0 ? r.renderPath(width: w, height: h, samples: samples, budgetMs: budget, pauseMs: pause) : r.capture(width: w, height: h),
+                  let img = samples > 0 ? r.renderPath(width: w, height: h, samples: samples, budgetMs: budget, duty: duty, progress: { done in
+                      if done % 64 == 0 { print(String(format: "  %d of %d samples, %.0f s", done, samples, Date().timeIntervalSince(t0))); fflush(stdout) }
+                      return true
+                  }) : r.capture(width: w, height: h),
                   let data = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) else { return true }
             print(String(format: "rendered %dx%d, %d samples, %.1f s", w, h, samples, Date().timeIntervalSince(t0)))
             try? data.write(to: URL(fileURLWithPath: out))
@@ -139,6 +161,117 @@ enum Headless {
                                                       P("sphere") { $0.size = [0.2, 0.2, 0.2]; $0.pos = [0, 0.55, 0]; $0.group = "b" },
                                                       P("sphere") { $0.op = "subtract"; $0.size = [0.3, 0.3, 0.3]; $0.pos = [0, 0.5, 0]; $0.group = "a" }],
               along(Y), point: SIMD3(0, 0.75, 0), index: 1)
+        // ---------------------------------------------------------------- meshes
+        // Meshes made in memory, baked here (not from the cache), then the same ray checks as the shapes above.
+        if let dev = renderer.device as MTLDevice? {
+            func bakeT(_ tris: [SIMD3<Float>], _ res: Int, _ id: String) -> MeshVolume? {
+                let key = MeshVolume.cacheKey(file: "selftest:" + id, resolution: res)
+                guard let v = try? MeshBaker.bake(tris: tris, resolution: res, key: key, device: dev, progress: { _, _ in }) else { return nil }
+                state.meshes.insert(v, for: id)
+                return v
+            }
+            let t0 = Date()
+            let sphere = TestMesh.sphere(radius: 0.5, levels: 4)
+            let vs = bakeT(sphere, 256, "sph"), vf = bakeT(stride(from: 0, to: sphere.count, by: 3).flatMap { [sphere[$0], sphere[$0 + 2], sphere[$0 + 1]] }, 256, "flip")
+            let vb = bakeT(TestMesh.box([0.5, 0.2, 0.3]), 256, "box"), vo = bakeT(TestMesh.box([0.4, 0.3, 0.2], missing: 3), 256, "open")
+            lines.append(String(format: "     (4 test meshes baked in %.2f s)", Date().timeIntervalSince(t0)))
+            if let vs, let vf, let vb, let vo {
+                state.doc.meshes = [MeshRef(id: "sph", name: "sphere", file: "", resolution: 256), MeshRef(id: "flip", name: "inside-out sphere", file: "", resolution: 256),
+                                    MeshRef(id: "box", name: "box", file: "", resolution: 256), MeshRef(id: "open", name: "open box", file: "", resolution: 256)]
+                func M(_ id: String, _ v: MeshVolume, _ edit: (inout Part) -> Void = { _ in }) -> Part {
+                    P("mesh") { $0.mesh = id; $0.size = [Double(v.grid.half.x), Double(v.grid.half.y), Double(v.grid.half.z)]; edit(&$0) }
+                }
+                // the stored numbers themselves, against the true distance to a sphere of radius 0.5 (the triangles sit up
+                // to 3e-4 inside it), at every point of every kept brick that is within the band
+                do {
+                    let g = vs.grid, B = g.bricks
+                    let ix = vs.index.contents().bindMemory(to: UInt32.self, capacity: Int(B.x * B.y * B.z))
+                    let br = vs.bricks.contents().bindMemory(to: Float16.self, capacity: vs.brickCount * 729)
+                    var worst = 0.0, n = 0
+                    for b in 0..<Int(B.x * B.y * B.z) where ix[b] != 0 {
+                        let bc = SIMD3<Float>(Float(b % Int(B.x)), Float((b / Int(B.x)) % Int(B.y)), Float(b / Int(B.x * B.y))) * 8
+                        for l in 0..<729 {
+                            let p = g.gridMin + (bc + SIMD3(Float(l % 9), Float((l / 9) % 9), Float(l / 81))) * g.cell
+                            let want = Double(simd_length(p)) - 0.5, got = Double(Float(br[(Int(ix[b]) - 1) * 729 + l])) * Double(g.cell)
+                            if abs(want) < Double(MeshBaker.band * g.cell) { worst = max(worst, abs(got - want)); n += 1 }
+                        }
+                    }
+                    let ok = worst < 1.5e-3 && n > 1000
+                    allOK = allOK && ok
+                    lines.append(String(format: "%@ mesh bake: %d stored points near a sphere, worst error %.5f  want < 0.0015", ok ? "ok  " : "FAIL", n, worst))
+                }
+                check("mesh: sphere +x", [M("sph", vs)], along(X), point: SIMD3(0.5, 0, 0))
+                check("mesh: sphere scaled x2", [M("sph", vs) { $0.size = $0.size.map { $0 * 2 } }], along(Y), point: SIMD3(0, 1, 0))
+                check("mesh: inside-out triangles still solid", [M("flip", vf)], along(Z), point: SIMD3(0, 0, 0.5))
+                check("mesh: grow 0.05", [M("sph", vs) { $0.round = 0.05 }], along(X), point: SIMD3(0.55, 0, 0))
+                check("mesh: open box (a face missing) still solid", [M("open", vo)], along(X), point: SIMD3(0.4, 0, 0))
+                do {   // a box mesh turned (30, 45, 60), against the same slab test as the box shape
+                    let part = M("box", vb) { $0.rot = [30, 45, 60]; $0.pos = [0.1, 0.2, -0.15] }
+                    let d2r = Double.pi / 180
+                    let R = simd_double3x3(simd_quatd(angle: 30 * d2r, axis: SIMD3(1, 0, 0))) * simd_double3x3(simd_quatd(angle: 45 * d2r, axis: SIMD3(0, 1, 0)))
+                        * simd_double3x3(simd_quatd(angle: 60 * d2r, axis: SIMD3(0, 0, 1)))
+                    let ro = SIMD3<Double>(1.7, 1.3, 2.1), rd = simd_normalize(SIMD3<Double>(-1.6, -1.05, -2.3))
+                    let lro = R.transpose * (ro - SIMD3(0.1, 0.2, -0.15)), lrd = R.transpose * rd
+                    var t0 = -Double.infinity, t1 = Double.infinity
+                    let hs = [0.5, 0.2, 0.3]
+                    for a in 0..<3 {
+                        let ta = (-hs[a] - lro[a]) / lrd[a], tb = (hs[a] - lro[a]) / lrd[a]
+                        t0 = max(t0, min(ta, tb)); t1 = min(t1, max(ta, tb))
+                    }
+                    check("mesh: box turned (30,45,60) vs slab test", [part], (ro, rd), point: ro + rd * t0)
+                }
+                check("mesh: a slab cuts it clean", [M("sph", vs), P("box") { $0.op = "subtract"; $0.size = [1, 0.5, 1]; $0.pos = [0, 0.7, 0] }],
+                      along(Y), point: SIMD3(0, 0.2, 0), index: 1)
+                let yb2 = (0.36 - 0.16).squareRoot()
+                check("mesh: blends with a sphere in its object", [M("sph", vs) { $0.pos = [-0.4, 0, 0]; $0.group = "a" },
+                                                                   P("sphere") { $0.size = [0.5, 0.5, 0.5]; $0.pos = [0.4, 0, 0]; $0.blend = 0.1; $0.group = "a" }],
+                      along(Y), point: SIMD3(0, yb2, 0))
+                check("mesh: no blend across objects", [M("sph", vs) { $0.pos = [-0.4, 0, 0]; $0.group = "a" },
+                                                         P("sphere") { $0.size = [0.5, 0.5, 0.5]; $0.pos = [0.4, 0, 0]; $0.blend = 0.1; $0.group = "b" }],
+                      along(Y), point: SIMD3(0, (0.25 - 0.16).squareRoot(), 0))
+                // the cache file: written and read back, byte for byte
+                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("chimera-selftest.sdf")
+                var same = false
+                if (try? vs.write(to: tmp)) != nil, let back = MeshVolume.read(tmp, key: vs.key, device: dev) {
+                    same = back.grid == vs.grid && back.brickCount == vs.brickCount
+                        && memcmp(back.index.contents(), vs.index.contents(), vs.index.length) == 0
+                        && memcmp(back.coarse.contents(), vs.coarse.contents(), vs.coarse.length) == 0
+                        && memcmp(back.bricks.contents(), vs.bricks.contents(), vs.brickCount * 729 * 2) == 0
+                }
+                try? FileManager.default.removeItem(at: tmp)
+                allOK = allOK && same
+                lines.append("\(same ? "ok  " : "FAIL") mesh cache file: written and read back identical")
+                state.doc.meshes = []
+            } else { allOK = false; lines.append("FAIL mesh bake failed") }
+            // the readers: one box written five ways comes back as 12 triangles with the same corners
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("chimera-mesh-readers")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let bx = TestMesh.box([0.5, 0.25, 0.125])
+            var stlB = Data(count: 80); var n32 = UInt32(12); stlB.append(Data(bytes: &n32, count: 4))
+            for t in 0..<12 { stlB.append(Data(count: 12)); for k in 0..<3 { var c = bx[3 * t + k]; stlB.append(Data(bytes: &c, count: 12)) }; stlB.append(Data(count: 2)) }
+            var stlA = "solid t\n", objT = "", plyA = "ply\nformat ascii 1.0\nelement vertex 36\nproperty float x\nproperty float y\nproperty float z\nelement face 12\nproperty list uchar int vertex_indices\nend_header\n"
+            for t in 0..<12 {
+                stlA += "facet normal 0 0 0\nouter loop\n" + (0..<3).map { "vertex \(bx[3 * t + $0].x) \(bx[3 * t + $0].y) \(bx[3 * t + $0].z)\n" }.joined() + "endloop\nendfacet\n"
+            }
+            for c in bx { objT += "v \(c.x) \(c.y) \(c.z)\n"; plyA += "\(c.x) \(c.y) \(c.z)\n" }
+            for t in 0..<12 { objT += "f \(3 * t + 1)/1/1 \(3 * t + 2)//2 \(3 * t + 3)\n"; plyA += "3 \(3 * t) \(3 * t + 1) \(3 * t + 2)\n" }
+            var plyB = Data("ply\nformat binary_little_endian 1.0\nelement vertex 36\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nelement face 12\nproperty list uchar uint vertex_indices\nend_header\n".utf8)
+            for c in bx { var q = c; plyB.append(Data(bytes: &q, count: 12)); plyB.append(Data([200])) }
+            for t in 0..<12 { plyB.append(Data([3])); for k in 0..<3 { var i = UInt32(3 * t + k); plyB.append(Data(bytes: &i, count: 4)) } }
+            let files: [(String, Data)] = [("b.stl", stlB), ("a.stl", Data(stlA.utf8)), ("q.obj", Data(objT.utf8)), ("a.ply", Data(plyA.utf8)), ("b.ply", plyB)]
+            var readOK = true, report: [String] = []
+            for (name, data) in files {
+                let u = dir.appendingPathComponent(name)
+                try? data.write(to: u)
+                let t = (try? MeshFile.load(u)) ?? []
+                let good = t.count == 36 && zip(t, bx).allSatisfy { simd_length($0 - $1) < 1e-5 }
+                readOK = readOK && good
+                report.append("\(name) \(t.count / 3)")
+            }
+            try? FileManager.default.removeItem(at: dir)
+            allOK = allOK && readOK
+            lines.append("\(readOK ? "ok  " : "FAIL") mesh readers: binary STL, text STL, OBJ, text PLY, binary PLY (\(report.joined(separator: ", ")))")
+        }
         // the scene file format: decode a scene written by the web version's format rules, including a bad part
         let json = #"{"format":"chimera-sdf","version":1,"parts":[{"type":"sphere","pos":[0,1,0],"mat":{"rough":0.2,"glass":1}},{"type":"blob"},{"type":"box","size":[1,2,3],"op":"subtract"}]}"#
         if let d = try? JSONDecoder().decode(SceneDoc.self, from: Data(json.utf8)) {

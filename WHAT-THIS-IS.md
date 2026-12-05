@@ -1,6 +1,6 @@
 # WHAT THIS IS — Chimera Modeler
-**One line:** a browser sculpting modeler built on signed distance fields: ordered parts with smooth blends, drawn live by a
-WebGL2 ray marcher. · **Status:** live, v1 (2026-12-03), public (MIT) · Part of a larger render-studio idea (Chimera): this
+**One line:** a sculpting modeler built on signed distance fields: ordered parts with smooth blends, drawn live by a ray
+marcher, in the browser (WebGL2) and as a native macOS app (Metal) that also imports meshes. · **Status:** live, public (MIT) · Part of a larger render-studio idea (Chimera): this
 repo is the modeler only.
 
 This file is for whoever works on the code next (people or AI agents). Users start at README.md.
@@ -75,11 +75,39 @@ version for any computer.
   Self-test 40/40 (furnace: diffuse 0.985, mirror 1.000, glass 1.000, rough metal 0.83, glow 2.005; caustic energy 2.97 vs 3.00).
 - 2026-12-04 15:20-16:10: **examples/** (orrery 65 parts, Cornell box 12, atelier 55), rendered headless in the app:
   orrery 1600x1000 1024 spp 500 s; Cornell 1000x1000 1536 spp 942 s. The orrery is on the README.
-- IN FLIGHT: macOS steps 4-5: the agent commands built into the app (same as API.md), more checks; per-ray part lists for big
-  scenes (the 55-65 part examples take about 1 s per sample per megapixel).
+- 2026-12-04 19:15-19:35: **objects** (part field `group`): parts blend, cut and paint only inside their own object; objects
+  meet with a hard min. Both versions. Chris's three nitpicks fixed (Bird into its plinth, planets into their rings, the
+  Cornell sculpture into its block).
+- 2026-12-04 19:40-21:00: **meshes (macOS)**, Chris: "Could you make it 2048, 4096?... build the mesh importer." `Mesh.swift`
+  reads STL/OBJ/PLY/GLB, builds a BVH, bakes a sparse brick distance field on the GPU (`meshBakeKernel`), caches it on disk.
+  Part type 7 = mesh (code >> 10 = its slot in the mesh table, which is buffer 4 of every pass, read through GPU addresses,
+  so every encoder must `useResources` the mesh buffers). Michelangelo's David (Wikimedia Commons, Scan the World, CC BY-SA
+  4.0, 1,199,948 triangles; kept OUT of this repo): 1024 = 2.1 s / 50 MB, 2048 = 9.3 s / 213 MB, 4096 = 22.6 s / 919 MB
+  (545,888 of 20.4 M bricks kept), peak 1.5 GB. Self-test 56/56.
+- 2026-12-04 20:30: **the path tracer's job size**: a time budget alone shrank jobs to 4 rows (each pixel is a long chain of
+  steps, so tiny jobs leave the GPU idle and cost 7x per row; the budget then shrank them further). Jobs are now at least
+  65,536 pixels; `--gentle` = 30 ms jobs with an equal rest (2.2x slower than flat out, was 10x). The app's own path tracer
+  had the same spiral at its 8 ms budget (now 16 ms, never below 65,536 pixels).
+- IN FLIGHT: agent commands inside the app (same as API.md); per-ray part lists for big scenes; meshes in the web version;
+  sculpting a mesh's field directly (Chris's "move the little blobbies").
+
+## Meshes: the numbers that must not drift (`Mesh.swift`, `meshDist` and `meshBakeKernel` in Shaders.metal)
+- Grid: `resolution` cells along the mesh's longest side INCLUDING padding of max(8, resolution/32) cells per side; every
+  axis rounded up to a multiple of 8. Lattice point (i, j, k) = gridMin + (i, j, k) · cell. All stored values are in cells.
+- Bricks: 8×8×8 cells, 9×9×9 points each (corners shared, so a brick interpolates alone), Float16. A brick is kept when the
+  unsigned distance at its centre ≤ 4√3 + 4 + 0.5 cells, which guarantees every point within 4 cells of the surface is
+  stored exactly. Elsewhere the coarse grid (one Float16 per brick corner, bricks + 1 per axis) is interpolated.
+- Sign: inside when |winding number| > 0.5 (abs, so a mesh with every triangle facing in still works). Far nodes use the
+  first-order dipole when farther than 2 × their radius.
+- `MeshInfoGPU` (Swift) = `MeshInfo` (Metal) = 112 bytes, checked by a precondition. Code bits: type 0-2, op 3-5, style 6-8,
+  new object 512, mesh slot from bit 10.
 
 ## DON'T DO THIS AGAIN
 - An ACES curve over strong lights washed every colour toward pastel (orange read as yellow). Keep lights moderate and the
   1 − e^(−x) curve, or judge any new curve against the colour swatch.
 - Mixing colours across the whole blend zone (4k) smeared colours far onto the neighbour. Mix over the blend size itself.
 - Carved surfaces taking the cutter's colour turned holes grey. Cuts keep the colour of what they cut.
+- Sizing path-tracer jobs by time alone (see CURRENT STATE 2026-12-04 20:30): measure per-row cost only on jobs that fill
+  the GPU, and keep photons out of the timed jobs.
+- A Z-up mesh turned with rot (-90, twist, 0) tips over: in XYZ order the Y turn happens first, about the mesh's own Y.
+  Turn a Z-up mesh about its own vertical with rot (-90, 0, twist).

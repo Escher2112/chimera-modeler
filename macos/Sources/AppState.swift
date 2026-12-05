@@ -51,13 +51,20 @@ struct OrbitCamera: Equatable {
     }
 }
 
-private struct Snap: Codable { var parts: [Part]; var settings: Settings }
+private struct Snap: Codable { var parts: [Part]; var settings: Settings; var meshes: [MeshRef]? }
 
 final class AppState: ObservableObject {
     // Not @Published on purpose: during a drag the scene changes on every mouse event, and redrawing the whole panel each
     // time made dragging crawl. The 3D view reads `doc` directly at full speed; the panels refresh at most 10 times a
     // second while a drag is on, and straight away otherwise (publishPanels).
-    var doc = demoScene() { didSet { docVersion &+= 1; touch(); docChanged() } }
+    var doc = demoScene() {
+        didSet {
+            docVersion &+= 1; touch(); docChanged()
+            if autoBake && oldValue.meshes != doc.meshes { meshes.sync(doc.meshes) }
+        }
+    }
+    let meshes = MeshLibrary()                         // the baked meshes the scene's mesh parts use (Mesh.swift)
+    var autoBake = true                                // the headless runs load and bake meshes themselves, in order
     private(set) var docVersion = 0                    // the scene itself changed (not just the camera): caustics start again
     @Published var renderMode: RenderMode = .studio { didSet { touch() } }
     @Published var flatOut = false { didSet { touch() } }   // path tracing may use most of the GPU
@@ -100,7 +107,8 @@ final class AppState: ObservableObject {
     weak var renderer: Renderer?
 
     init(fresh: Bool = false) {
-        if fresh { load(demoScene(), url: nil); return }        // the headless checks never touch the autosave
+        meshes.onChange = { [weak self] in self?.touch(); self?.publishPanels() }
+        if fresh { autoBake = false; load(demoScene(), url: nil); return }   // the headless checks never touch the autosave
         if let d = try? Data(contentsOf: Self.autosaveURL), let s = try? JSONDecoder().decode(SceneDoc.self, from: d) {
             load(s, url: nil, dirtyAfter: true)
         } else {
@@ -111,7 +119,7 @@ final class AppState: ObservableObject {
     func touch() { version &+= 1; lastTouch = CACurrentMediaTime() }
 
     // ------------------------------------------------------------ undo
-    private func snapshot() -> Data { (try? JSONEncoder().encode(Snap(parts: doc.parts, settings: doc.settings))) ?? Data() }
+    private func snapshot() -> Data { (try? JSONEncoder().encode(Snap(parts: doc.parts, settings: doc.settings, meshes: doc.meshes))) ?? Data() }
     func commit() {
         let s = snapshot()
         guard s != committed else { return }
@@ -127,6 +135,7 @@ final class AppState: ObservableObject {
         guard let s = try? JSONDecoder().decode(Snap.self, from: data) else { return }
         doc.parts = s.parts
         doc.settings = s.settings
+        if let m = s.meshes { doc.meshes = m }
         if let id = selId, !doc.parts.contains(where: { $0.id == id }) { selId = nil }
         dirty = true
         updateUndoFlags()
@@ -219,7 +228,7 @@ final class AppState: ObservableObject {
         commit()
     }
     func setType(_ type: String) {
-        guard let i = selectedIndex, doc.parts[i].type != type, let info = typeInfo[type] else { return }
+        guard let i = selectedIndex, doc.parts[i].type != type, type != "mesh", doc.parts[i].type != "mesh", let info = typeInfo[type] else { return }
         let old = typeInfo[doc.parts[i].type]!.label
         let renamed = doc.parts[i].name.range(of: "^\(old)( \\d+)?$", options: .regularExpression) == nil
         doc.parts[i].type = type
@@ -228,6 +237,72 @@ final class AppState: ObservableObject {
         if !renamed { doc.parts[i].name = uniqueName(info.label) }
         commit()
     }
+    // ------------------------------------------------------------ meshes
+    func importMesh() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = MeshFile.extensions.compactMap { UTType(filenameExtension: $0) }
+        p.message = "Choose a mesh to bring in: STL, OBJ, PLY or GLB"
+        guard p.runModal() == .OK, let url = p.url else { return }
+        let tris: [SIMD3<Float>]
+        do { tris = try MeshFile.load(url) } catch { alert("Couldn't import \(url.lastPathComponent)", error.localizedDescription); return }
+        let nt = tris.count / 3
+        let a = NSAlert()
+        a.messageText = "Import \(url.lastPathComponent)"
+        a.informativeText = "\(nt.formatted()) triangles. How fine should its grid be? Finer keeps more detail and takes longer to bake. " +
+            "The bake happens once; it is kept on disk after that."
+        let res = NSPopUpButton(frame: NSRect(x: 0, y: 30, width: 340, height: 26))
+        for r in meshResolutions where r >= 256 {
+            let mb = Double(MeshBaker.estimateBytes(tris: tris, resolution: r)) / 1e6
+            res.addItem(withTitle: "\(r) cells along its longest side (about \(mb < 10 ? String(format: "%.1f", mb) : String(Int(mb.rounded()))) MB)")
+            res.lastItem?.tag = r
+        }
+        res.selectItem(withTag: nt > 400_000 ? 2048 : (nt > 40_000 ? 1024 : 512))
+        let up = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
+        up.addItems(withTitles: ["Y is up (most game and web models)", "Z is up (3D printing, most scans)"])
+        up.selectItem(at: url.pathExtension.lowercased() == "stl" ? 1 : 0)
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 58))
+        box.addSubview(res); box.addSubview(up)
+        a.accessoryView = box
+        a.addButton(withTitle: "Import")
+        a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        addMesh(url: url, tris: tris, resolution: res.selectedItem?.tag ?? 1024, zUp: up.indexOfSelectedItem == 1)
+    }
+    // A new mesh part, its longest side 1 unit, standing on the floor, in an object of its own.
+    func addMesh(url: URL, tris: [SIMD3<Float>]?, resolution: Int, zUp: Bool) {
+        var half = SIMD3<Float>(0.5, 0.5, 0.5)
+        if let t = tris { let (lo, hi) = MeshFile.bounds(t); half = simd_max((hi - lo) / 2, SIMD3(repeating: 1e-9)); meshes.remember(t, for: url.path) }
+        let scale = 0.5 / Double(half.max())
+        let ref = MeshRef(id: "m" + String(newId().dropFirst()), name: url.deletingPathExtension().lastPathComponent, file: url.path, resolution: resolution)
+        var p = Part(type: "mesh")
+        p.mesh = ref.id
+        p.name = uniqueName(String(ref.name.prefix(40)))
+        p.size = [r4(Double(half.x) * scale), r4(Double(half.y) * scale), r4(Double(half.z) * scale)]
+        p.rot = zUp ? [-90, 0, 0] : [0, 0, 0]
+        p.blend = 0; p.round = 0; p.color = "#d9d4cc"; p.mat = Mat(rough: 0.45)
+        p.group = newObjectName()
+        let t = camera.target
+        p.pos = [r4(t.x), r4((zUp ? p.size[2] : p.size[1]) + doc.settings.floorY), r4(t.z)]
+        var d = doc
+        d.meshes.append(ref)
+        d.parts.append(p)
+        doc = d
+        selId = p.id
+        commit()
+    }
+    func meshRef(_ id: String) -> MeshRef? { doc.meshes.first { $0.id == id } }
+    func setMeshResolution(_ id: String, _ r: Int) {
+        guard let i = doc.meshes.firstIndex(where: { $0.id == id }), doc.meshes[i].resolution != r else { return }
+        doc.meshes[i].resolution = r
+        commit()
+    }
+    // the mesh's own proportions, its longest side `scale` units
+    func setMeshScale(_ scale: Double) {
+        guard let i = selectedIndex, doc.parts[i].type == "mesh", let v = meshes.volumes[doc.parts[i].mesh] else { return }
+        let h = v.grid.half, m = Double(h.max())
+        doc.parts[i].size = [Double(h.x), Double(h.y), Double(h.z)].map { r4($0 / m * scale / 2) }
+    }
+
     func applyPreset(_ key: String) {
         guard let i = selectedIndex, let p = preset(key) else { return }
         doc.parts[i].mat = p.mat
