@@ -1,0 +1,122 @@
+# Chimera Modeler: where it stands as a modeling application, and what comes next
+
+Written 2026-12-04 after a full pass over the macOS app, as if it were a production modeler. Sources for the
+materials research are listed at the end; anything not checked against a source is marked as a judgement.
+
+## What it already does well
+
+- **Modeling core:** ordered parts with add / subtract / intersect / paint, five blend styles, objects that never blend
+  into each other, mirror. Live fillets while dragging. Undo, autosave, scene files.
+- **Meshes as first-class parts:** STL / OBJ / PLY / GLB baked to a sparse distance field (up to 4096 cells); a file's
+  parts are separate solids; cut, blend and paint meshes like any shape.
+- **Generators:** L-system plants (palm, bush, fern, reeds, cypress) and an architecture designer (four column orders,
+  vases, balustrades), each with a live preview.
+- **Rendering:** a studio view for modeling, and a path tracer (GGX, Fresnel, glass with absorption, clear coat, photon
+  caustics on the floor and on any surface, golden-hour sky with clouds), plus a denoiser that makes 32 samples look clean.
+- **Input:** mouse and trackpad, move / rotate / size handles, 3Dconnexion SpaceMouse (camera or part, six axes).
+
+## Materials: how they work today
+
+Each part carries its own flat material (colour, roughness, metal, glass and IOR, clear coat, glow, water ripples).
+Where parts blend, materials mix linearly across the blend. A paint part recolours what it overlaps, with a softness (0 =
+a hard edge). A cut keeps the material of what it cuts. Different objects meet with a hard edge. There are no textures,
+no shared materials, no layers.
+
+## Materials: the design
+
+### 1. A material library (shared, named)
+- The scene gets a `materials` list; a part points at one by id. Edit "Polished brass" once and every part using it
+  changes. Old scenes keep working: an inline material becomes a library entry when the scene is opened.
+- A library panel with path-traced thumbnails (a small sphere each), drag a material onto a part to assign it.
+- Presets from measured values (physicallybased.info): brass, aluminium, chromium, gold, silver, copper, cast iron,
+  brick, marble, water, quartz, diamond, sapphire, and more as the database is read through. Note: its metals are listed
+  perfectly smooth; roughness is ours to choose.
+- A user library kept between scenes (`~/Documents/Chimera Modeler/materials.json`), so a good material is made once.
+
+### 2. Hard or soft boundaries, wherever two materials meet
+The rule that answers "one texture here, another there, and they must not bleed":
+- **Between objects:** already hard.
+- **Between parts of one object:** a per-part switch, *material edge: blend / hard*. The shapes can still flow into each
+  other with a fillet while the materials meet in a crisp line: take the material of whichever part is nearer, with no
+  mixing. Inigo Quilez's smooth-minimum returns a blend factor alongside the distance; "hard" just thresholds it.
+- **Paint regions:** softness 0 is already a hard edge. Paint becomes "assign a library material to this region".
+- **Layer masks** (below): each has a softness; 0 = hard.
+
+### 3. Layered ("nested") materials
+A material is a stack, following OpenPBR's model: a base, then optional coat, then optional fuzz/sheen, with layers
+stacked (`layer`) or mixed side by side (`mix`, a weighted blend). On top of that, Substance-style masked layers: another
+material shown only where a mask says so. Masks that a distance field gives us almost for free (a judgement, not from a
+source):
+- **Edges / curvature:** convex edges wear through the paint to the metal underneath; concave corners collect dirt.
+  Curvature comes from the field's second derivative at the hit point.
+- **Cavity (ambient occlusion):** grime in the crevices, from a few field samples along the normal.
+- **Facing up / facing down:** moss on the tops, snow on the ledges, from the normal.
+- **Height:** water stains near the ground, from position.
+- **Noise:** 3D fractal noise with scale, threshold and softness, for patchy weathering.
+- **Near another object:** a ring of rust where a pot stands, from the distance to the other object.
+- **Painted:** a paint part used as a mask, so you can place a region by hand.
+Each layer mask has threshold, softness (0 = hard) and invert; layers can nest (a mask on a mask).
+
+### 4. Textures without UVs
+A distance field has no UVs, so textures are defined in space, in each part's own frame so they move and turn with it:
+- **Solid procedural textures:** marble veins, wood rings and grain, granite, brushed metal, hammered metal, rust,
+  concrete. They have no seams at all. Their detail is limited to what the pixel can show (fewer noise octaves when far
+  away), which keeps them from shimmering.
+- **Image textures and normal maps:** biplanar mapping (Quilez): two texture reads instead of triplanar's three, blended by
+  the normal, with gradients taken before the axis choice so filtering stays correct. Remaining seams sit near the
+  diagonal directions.
+- **Bump:** procedural or image heights perturb the normal (the water ripples already work this way).
+
+### 5. In the path tracer
+- Layer stacks evaluated stochastically, the way the clear coat already is (pick a layer by its weight, then its lobe).
+- New lobes: sheen (dust, velvet, fabric).
+- **Subsurface scattering:** a random walk inside the field. That is what real marble, wax, jade and skin need. The marble
+  today looks like painted plaster for lack of it.
+
+### 6. The editor
+A Materials window: the library with thumbnails; the selected material's layer stack (add, reorder, nest); each layer's
+material and mask with live preview in the scene and on a sphere; assign by drag. Same live-preview pattern as the
+plant and architecture designers.
+
+### Build order
+1. Library + hard/soft material edges + measured presets + the library panel.
+2. Solid procedural textures in part space (marble, wood, granite, brushed, hammered, rust, concrete) with bump.
+3. Layer stacks with the field-based masks, and the Materials window.
+4. Image textures (biplanar) and normal maps; sheen; subsurface scattering.
+
+## Beyond materials: what a real modeler still needs (most important first)
+
+1. **Objects as things you move.** Today an object is a blending group, not a transform: move the urn and the palm stays
+   behind. Objects need a transform (move / turn / scale the whole object), parenting (the palm belongs to the urn),
+   multi-select, and the outliner as a tree.
+2. **Export to a mesh.** Marching cubes or dual contouring from the field to OBJ / STL / GLB: for 3D printing, Blender,
+   games. A modeler you can't get models out of is a viewer.
+3. **Instancing and arrays.** Linear, grid and radial arrays, and the distance field's own trick, domain repetition: a
+   colonnade of 40 columns costs about the same to draw as one.
+4. **Lights.** Area lights, point and spot lights sampled directly (glow parts light the scene today, but noisily), and
+   HDR environment maps for image-based lighting.
+5. **Camera.** Focal length, saved views, orthographic front / top / side, a turntable.
+6. **Placement.** Drop a part onto the surface under the cursor (put the urn on the ledge), snap to surfaces, align and
+   distribute, measure.
+7. **Animation.** Keyframes on parts and the camera, and rendering an image sequence: the David and Athene morph as a
+   film.
+8. **Sculpting.** Brushes that edit a mesh's field directly (add, carve, smooth, grab): "moving the little blobbies".
+9. **Speed for mesh-heavy scenes.** Mesh bricks in a 3D texture (one filtered read instead of eight) and adaptive sampling.
+10. **Agents in the native app.** The same commands as the web version's API, so an AI can build scenes in the app.
+11. **Assets and portability.** A browser for meshes, plants, architecture and materials; scenes that keep working when
+    moved to another Mac (relative paths, relinking missing meshes).
+12. **Web parity**, or a decision that the web version stays the light one.
+
+## Sources
+- OpenPBR 1.1.2 (layer and mix, coat, fuzz): https://academysoftwarefoundation.github.io/OpenPBR/ and
+  https://arxiv.org/abs/2512.23696
+- Substance 3D Painter, dynamic material layering:
+  https://experienceleague.adobe.com/en/docs/substance-3d-painter/using/features/dynamic-material-layering
+- Biplanar mapping: http://iquilezles.org/articles/biplanar/ · Filtering procedural patterns:
+  http://iquilezles.org/articles/filtering/ · Smooth minimum with a blend factor: http://iquilezles.org/articles/smin/
+- Unbound (per-model material, colour-only edits): https://docs.unbound.io/interface/sculpt-tab/
+- Dreams (SDF edits with soft blends): https://advances.realtimerendering.com/s2015/AlexEvans_SIGGRAPH-2015-sml.pdf
+- Womp (materials mix across blends): https://www.womp.com/blogs/500-photorealistic-3d-materials-instantly-apply-professional-textures-to-your-models
+- Measured material values: https://api.physicallybased.info/v2/materials
+- Not yet checked against a source: how MagicaCSG, Clayxels and Substance 3D Modeler store materials; the MaterialX
+  layer definitions; Blender's mix shader docs.
