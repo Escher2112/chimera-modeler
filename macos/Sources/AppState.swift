@@ -319,18 +319,21 @@ final class AppState: ObservableObject {
         let dt = min(now - smLast, 0.05)
         smLast = now
         let sm = SpaceMouse.shared
-        let a = sm.axes
+        let raw = sm.axes
         guard sm.active else {
             if smWasActive { smWasActive = false; interacting = false; if sm.movesPart && selectedIndex != nil { commit() } }
             return
         }
         if !smWasActive { smWasActive = true; interacting = true }
+        // the usual 3Dconnexion feel: a curved response (gentle near the centre, quicker only at full push) and modest
+        // speeds; at full deflection: pan 0.4 view-widths a second, zoom about 1.8x a second, turn about 60 degrees a second
+        let a: [Double] = raw.map { $0 * abs($0) }
         let k = sm.speed * dt
         let b = camera.basis
         if sm.movesPart, let i = selectedIndex {
-            let move = (b.right * a[0] + b.up * a[1] + b.back * a[2]) * (k * max(camera.distance, 0.3) * 0.5)
+            let move = (b.right * a[0] + b.up * a[1] + b.back * a[2]) * (k * max(camera.distance, 0.3) * 0.25)
             for j in 0..<3 { doc.parts[i].pos[j] = r4(doc.parts[i].pos[j] + move[j]) }
-            let rotv = (b.right * a[3] + b.up * a[4] + b.back * a[5]) * (k * 1.6)
+            let rotv = (b.right * a[3] + b.up * a[4] + b.back * a[5]) * (k * 1.0)
             let ang = simd_length(rotv)
             if ang > 1e-6 {
                 let q = simd_quatd(angle: ang, axis: rotv / ang)
@@ -342,10 +345,10 @@ final class AppState: ObservableObject {
             }
         } else {
             var c = camera
-            c.target -= (b.right * a[0] + b.up * a[1]) * (k * c.distance * 0.9)
-            c.distance = max(0.05, c.distance * exp(-a[2] * k * 1.4))
-            c.yaw -= a[4] * k * 1.8
-            c.pitch = max(-1.55, min(1.55, c.pitch + a[3] * k * 1.4))
+            c.target -= (b.right * a[0] + b.up * a[1]) * (k * c.distance * 0.4)
+            c.distance = max(0.05, c.distance * exp(-a[2] * k * 0.6))
+            c.yaw -= a[4] * k * 1.0
+            c.pitch = max(-1.55, min(1.55, c.pitch + a[3] * k * 0.8))
             camera = c
         }
     }

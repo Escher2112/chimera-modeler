@@ -168,7 +168,7 @@ final class SpaceMouse: ObservableObject {
         a = [a[0], a[1], -a[2], a[3], a[4], -a[5]]
         for i in 0..<6 {
             var x = a[i] / 350
-            if abs(x) < 0.04 { x = 0 }                              // a dead zone, so a resting cap doesn't drift
+            if abs(x) < 0.07 { x = 0 } else { x -= 0.07 * (x > 0 ? 1 : -1) }   // a dead zone (a resting cap never drifts), no jump past it
             a[i] = max(-1.5, min(1.5, invert[i] ? -x : x))
         }
         if dominant, let k = a.indices.max(by: { abs(a[$0]) < abs(a[$1]) }) {
