@@ -43,7 +43,7 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 |---|---|
 | `id` | unique text; made up if missing or repeated |
 | `name` | shown in the parts list |
-| `type` | `sphere`, `box`, `cylinder`, `capsule`, `torus`, `cone`, `ellipsoid`, `mesh`, `fabric` (`mesh` and `fabric` are macOS app only for now; the web version leaves them out) |
+| `type` | `sphere`, `box`, `cylinder`, `capsule`, `torus`, `cone`, `ellipsoid`, `mesh`, `fabric`, `extrude`, `revolve` (`mesh`, `fabric`, `extrude` and `revolve` are macOS app only for now; the web version leaves them out) |
 | `parent` | the CSG group it sits in (an `id` in the scene's `groups`). Missing or unknown: the part goes into the top-level group named by its `group` (made if needed), which is how scenes from before the tree open unchanged. `group` is still written: the name of its top-level group (what the web version, which knows only objects, reads) |
 | `link` | (2026-12-06 morning only) read once and folded into the tree: a top-level group whose parts all shared one becomes one piece; then dropped |
 | `fabric` | for a `fabric` part: its tiles and surface (below, "Fabric"). Other parts have no `fabric` field |
@@ -71,6 +71,8 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 | ellipsoid | radius x | radius y | radius z | pos.y = size[1] |
 | mesh | half width (x) | half height (y) | half depth (z) of the mesh's own box, in its own axes | pos.y = size[1] (unturned) |
 | fabric | half width of the sheet (x) | half thickness of one tile | half depth of the sheet (z) | the sheet's middle surface is at pos.y, its waves rise and fall around it |
+| extrude | stretches the profile's x (points at ±1 land at ±size[0]) | stretches the profile's y | half depth (along z) | the profile's lowest point at y = 0 |
+| revolve | stretches the profile's radius (1 lands at size[0]) | stretches its height | unused | the profile's lowest point at y = 0 |
 
 Settings for the macOS app's light and sky (the web version ignores them): `sunColor` (`#rrggbb`, default `#fff7ec`; warm
 it toward `#ffb46c` for golden hour), and for `env: "sky"` the clouds: `clouds` (cover, 0 to 1), `cloudSize`, `cloudSeed`
@@ -96,6 +98,25 @@ two groups, and D never touches A. Top-level groups join with blend 0: objects n
 | `op`, `blend`, `style` | how it joins what comes before it in its parent ("add", 0, "smooth") |
 | `hidden` | hides it and everything inside (false) |
 | `closed` | one piece: a click on any part inside selects the whole group (false; Group ⌘G makes one-piece groups) |
+
+## Profiles (`extrude`, `revolve`)
+```json
+{ "type": "extrude", "size": [0.5, 0.5, 0.12], "round": 0.03,
+  "profile": { "points": [[-1,-1], [-0.6,-1], [-0.6,0,1], [0.6,0], [0.6,-1], [1,-1], [1,0,-1], [-1,0]], "smooth": false } }
+```
+A closed chain of points in the part's own units: x and y from −1 to 1 (a revolve's x is the radius, 0 to 1; 0 is its
+axis). A point is `[x, y]` or `[x, y, bulge]`, where the bulge bends the segment from this point to the next into a true
+circular arc: 0 straight, ±1 a half circle, + bowing to the LEFT of the way the chain runs (this is the opposite sign
+from DXF). So the arch above is two legs, an inner half circle bowing up (+1, running left to right) and an outer one
+bowing up (−1, running right to left). Up to 64 points; at least 2 (two points with bulges ±1 make a disk).
+- `extrude`: the profile in the x-y plane, pushed out along z by ±size[2]; `round` rounds every edge (front, back and the
+  profile's own corners).
+- `revolve`: the profile spun round the part's y axis. It runs from the first point to the last and closes down the
+  axis; an arc that would bow across the axis is drawn straight.
+- `smooth: true`: a smooth curve through the points (Catmull-Rom), laid down as arcs; the bulges are then ignored.
+- An arc stays a circle when the part is stretched (size[0] ≠ size[1]): stretch an arch and its legs grow while its
+  crown stays a half circle of the stretched width. For an oval, use `smooth` points.
+- Distances are exact (lines and arcs, then extruded or revolved): no facets at any size.
 
 ## Fabric
 A sheet of rounded tiles (or square rings) with gaps between them, every tile lying flat on a smooth surface: one part, any

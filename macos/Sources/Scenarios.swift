@@ -521,6 +521,30 @@ func runScenarios(outDir: URL) -> Bool {
         if depthOf(knob) != 1 { R.fail("ungrouping did not bring the knob back to the top level's group (depth \(depthOf(knob)))") }
         R.act("undo, redo") { R.state.undo(); R.state.redo() }
     }
+    scene("profiles: extrude and revolve") {
+        let arch = R.add("extrude", [-1.2, 0.6, 0], [0.5, 0.6, 0.12], newObject: true) { $0.name = "arch"; $0.color = "#e2d6bc" }
+        R.edit("rounder edges") { $0.round = 0.04 }
+        for (name, pr) in extrudePresets { R.edit("extrude a \(name.lowercased())") { $0.profile = pr } }
+        R.edit("back to the arch") { $0.profile = extrudePresets[1].1 }
+        R.edit("move a point") { if var pr = $0.profile { pr.points[4] = [0.6, -0.8]; $0.profile = pr } }
+        R.edit("bend the top of the square into an arc") { $0.profile = extrudePresets[0].1; $0.profile?.points[2] = [1, 1, 0.6] }
+        R.edit("smooth it") { $0.profile?.smooth = true }
+        R.edit("straight again") { $0.profile?.smooth = false }
+        R.add("revolve", [0.6, 0.5, 0], [0.35, 0.5, 0.35], newObject: true) { $0.name = "vase"; $0.color = "#3a6fd0"; $0.mat = Mat(rough: 0.2, coat: 0.6) }
+        for (name, pr) in revolvePresets { R.edit("revolve a \(name.lowercased())") { $0.profile = pr } }
+        R.edit("back to the vase, smooth") { $0.profile = revolvePresets[0].1; $0.profile?.smooth = true }
+        R.add("cylinder", "subtract", [0.6, 0.95, 0], [0.22, 0.3, 0.22]) { $0.name = "hollow" }
+        R.act("size the vase with the handles' sums (taller)") {
+            if let i = R.state.doc.parts.firstIndex(where: { $0.name == "vase" }) { R.state.doc.parts[i].size = scaledSize("revolve", R.state.doc.parts[i].size, SIMD3(1, 1.3, 1), uniform: false); R.state.commit() }
+        }
+        R.act("group the arch and the vase, then turn them") {
+            R.state.clickPartItself(arch, extend: false)
+            if let v = R.state.doc.parts.first(where: { $0.name == "vase" }) { R.state.clickPartItself(v.id, extend: true) }
+            R.state.groupSelected()
+            R.state.applyToParts(R.state.selectedParts, pivot: R.state.selectionPivot, turn: simd_quatd(angle: .pi / 8, axis: SIMD3(0, 1, 0))); R.state.commit()
+        }
+        R.settings("studio, soft") { $0.env = "studio" }
+    }
     scene("a room with designed light fixtures") {
         R.add("box", [0, 2.85, 0], [3.2, 0.1, 2.4], newObject: true) { $0.color = "#e8e4dc"; $0.name = "ceiling" }      // its underside at 2.75
         R.add("box", [0, 1.4, -2.4], [3.2, 1.5, 0.1], newObject: true) { $0.color = "#c9b9a0"; $0.name = "back wall" }   // its face at z -2.3

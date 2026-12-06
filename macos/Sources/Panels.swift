@@ -150,6 +150,18 @@ struct Toolbox: View {
                         Text("Column…").font(.caption2)
                     }.frame(width: 64, height: 44)
                 }.buttonStyle(.bordered).help("Design a column, a vase or a balustrade and add it (⇧⌘A)")
+                Button { state.addPart("extrude") } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "square.stack.3d.forward.dottedline").font(.system(size: 18))
+                        Text("Extrude").font(.caption2)
+                    }.frame(width: 64, height: 44)
+                }.buttonStyle(.bordered).help("A 2D profile you draw, pushed out to a depth, with rounded edges")
+                Button { state.addPart("revolve") } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "rotate.3d").font(.system(size: 18))
+                        Text("Revolve").font(.caption2)
+                    }.frame(width: 64, height: 44)
+                }.buttonStyle(.bordered).help("A 2D profile you draw, spun round its axis: vases, bowls, bases, beads")
                 Button { state.select(nil); state.addPart("fabric") } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "square.grid.3x3.fill").font(.system(size: 18))
@@ -248,6 +260,9 @@ struct PartInspector: View {
                 MeshInfoView(state: state, part: p)
             } else if p.type == "fabric" {
                 Text("Fabric: a sheet of tiles riding a wave surface").font(.callout)
+            } else if p.type == "extrude" || p.type == "revolve" {
+                Text(p.type == "extrude" ? "Extrude: a 2D profile pushed out to its depth" : "Revolve: a 2D profile spun round its axis").font(.callout)
+                ProfileEditor(state: state, id: p.id)
             } else {
                 Picker("Shape", selection: Binding(get: { p.type }, set: { state.setType($0) })) {
                     ForEach(primitiveTypes, id: \.self) { Text(typeInfo[$0]!.label).tag($0) }

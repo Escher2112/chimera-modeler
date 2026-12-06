@@ -295,7 +295,7 @@ final class AppState: ObservableObject {
         commit()
     }
     func setType(_ type: String) {
-        guard let i = selectedIndex, doc.parts[i].type != type, !["mesh", "fabric"].contains(type), !["mesh", "fabric"].contains(doc.parts[i].type),
+        guard let i = selectedIndex, doc.parts[i].type != type, !["mesh", "fabric", "extrude", "revolve"].contains(type), !["mesh", "fabric", "extrude", "revolve"].contains(doc.parts[i].type),
               let info = typeInfo[type] else { return }
         let old = typeInfo[doc.parts[i].type]!.label
         let renamed = doc.parts[i].name.range(of: "^\(old)( \\d+)?$", options: .regularExpression) == nil

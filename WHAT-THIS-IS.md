@@ -59,6 +59,27 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 13:30: PROFILES: EXTRUDE AND REVOLVE (asked for: "you can design a profile in 2D and then rotate it
+around... You need an extrude command").**
+- Two new part types (Profiles.swift; Shaders.metal sdProfile / profileDist, types 9 and 10): `extrude` (a 2D profile
+  pushed out along the part's depth, every edge rounded by Rounding) and `revolve` (spun round the part's y axis).
+- **Arcs, not facets:** each segment is straight or a true circular arc (a bulge, as in CAD polylines). The GPU measures
+  the exact distance to lines and arcs (Quilez's sdPolygon plus arcs: crossings of the chords, flipped in each arc's
+  sliver), so an arch, a disk, a ball or a rounded corner is perfectly round at any size. "Smooth" lays a Catmull-Rom curve
+  through the points down as arcs (4 a span), after the part's stretch. The first try was straight segments only: the
+  round arch came out faceted (8-sided at 14 points), which is why arcs went in.
+- **The editor** (inspector, when an extrude or revolve is selected): the profile at the part's true proportions on a grid
+  of tenths; drag points; drag a segment's diamond to bend it into an arc (orange = bent; back onto the line snaps
+  straight); double-click to add a point (on an arc, both halves keep the curve); option-click to remove. Shape presets:
+  Square, Arch, Disk, Rounded square, Star, L, Blob / Vase, Bowl, Ball, Bead, Column base, Cylinder. Add panel: Extrude
+  and Revolve buttons. The wireframe draws the profile front and back (extrude) or four ways round plus rings (revolve).
+- **Checks:** self-test 161/161 (22 new: a square extrude is a box on all 3 axes, rounding leaves faces in place, a
+  triangle's apex and slant, a two-arc disk at 45 degrees, the arch's crown, opening and 45-degree crown, a one-arc ball,
+  a rounded square's corner arc, a smooth bead's top and waist, a revolve inside a group with a cut). Scenarios 27 / 818
+  / 0, incl. "profiles: extrude and revolve" (every preset, move, bend, smooth, a hollow, size by handles, group + turn).
+- Not yet: the goblet/lathe builder in Architecture.swift still builds from stacked parts; moving it onto `revolve` is a
+  follow-up. The web version doesn't draw these two types.
+
 **2026-12-06 12:35: THE CSG TREE (asked for: "make sure everything is additive and subtractive and that things don't get
 messy... how many levels of depth... pull things out and move them up a level").**
 - **Before:** a flat list; each part in an object; inside an object each part's op worked on everything above it (a left

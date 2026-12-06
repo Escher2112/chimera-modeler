@@ -7,7 +7,7 @@ import simd
 // "mesh" must stay eighth and "fabric" ninth: the shaders treat type 7 as a mesh (Mesh.swift) and 8 as a fabric (a sheet of
 // tiles on a wave surface, FabricSpec below). Neither is in the shape picker: meshes come in through File > Import Mesh,
 // a fabric from its own button.
-let partTypes = ["sphere", "box", "cylinder", "capsule", "torus", "cone", "ellipsoid", "mesh", "fabric"]
+let partTypes = ["sphere", "box", "cylinder", "capsule", "torus", "cone", "ellipsoid", "mesh", "fabric", "extrude", "revolve"]   // (14, 15: a group's rows)
 let primitiveTypes = Array(partTypes.prefix(7))
 let partOps = ["add", "subtract", "intersect", "paint"]
 let blendStyles = ["smooth", "smoother", "round", "chamfer", "goop"]
@@ -30,6 +30,10 @@ let typeInfo: [String: TypeInfo] = [
     "mesh": TypeInfo(label: "Mesh", size: [0.5, 0.5, 0.5], round: false, fields: [("Width", 0, 2), ("Height", 1, 2), ("Depth", 2, 2)]),
     // a fabric's size: half its width and depth (x, z), and half one tile's thickness (y)
     "fabric": TypeInfo(label: "Fabric", size: [1.5, 0.008, 1.5], round: false, fields: [("Width", 0, 2), ("Depth", 2, 2), ("Thickness", 1, 2)]),
+    // a profile pushed out along z (size: half width and height of the profile's box, half depth), or spun round y (size:
+    // radius, half height); Profiles.swift
+    "extrude": TypeInfo(label: "Extrude", size: [0.4, 0.4, 0.1], round: true, fields: [("Width", 0, 2), ("Height", 1, 2), ("Depth", 2, 2)]),
+    "revolve": TypeInfo(label: "Revolve", size: [0.3, 0.4, 0.3], round: false, fields: [("Radius", 0, 1), ("Height", 1, 2)]),
 ]
 
 // ------------------------------------------------------------ the fabric: a sheet of soft tiles riding a wave surface
@@ -484,6 +488,7 @@ struct Part: Codable, Equatable, Identifiable {
     var fabric: FabricSpec? // a fabric part's tiles and waves (nil for every other type, and then not saved at all)
     var link: String?       // (2026-12-06 morning only: a move-together group; read once, folded into the tree, then dropped)
     var parent = ""         // the CSG group it sits in (SceneDoc.groups); "" = the top-level group named by `group`
+    var profile: ProfileSpec?   // an extrude or revolve part's 2D profile (Profiles.swift; nil for every other type)
 
     init(type: String) {
         let info = typeInfo[type]!
@@ -492,9 +497,11 @@ struct Part: Codable, Equatable, Identifiable {
         round = info.round ? 0.04 : 0
         color = nextColor()
         if type == "fabric" { fabric = FabricSpec(); color = "#d6d2cb"; mat = Mat(rough: 0.28, metal: 1); blend = 0 }   // platinum-ish
+        if type == "extrude" { profile = extrudePresets[1].1; round = 0.02 }      // an arch
+        if type == "revolve" { profile = revolvePresets[0].1 }                    // a vase
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge, fabric, link, parent }
+    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge, fabric, link, parent, profile }
     struct Bad: Error { let why: String }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -520,6 +527,7 @@ struct Part: Codable, Equatable, Identifiable {
         if t == "fabric", let v = (try? c.decodeIfPresent(FabricSpec.self, forKey: .fabric)) ?? nil { fabric = v }
         if let v = c.str(.link), !v.isEmpty { link = String(v.prefix(32)) }
         if let v = c.str(.parent) { parent = String(v.prefix(40)) }
+        if t == "extrude" || t == "revolve", let v = (try? c.decodeIfPresent(ProfileSpec.self, forKey: .profile)) ?? nil, v.points.count >= 2 { profile = v }
     }
 
     // a sphere around the centre that holds the part at any rotation
@@ -528,6 +536,8 @@ struct Part: Codable, Equatable, Identifiable {
         switch type {
         case "sphere": return s[0]
         case "box", "mesh": return (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).squareRoot()
+        case "extrude": let r = profileReach(self); return (r * r + s[2] * s[2]).squareRoot()
+        case "revolve": return profileReach(self)
         case "cylinder": return (s[0] * s[0] + s[1] * s[1]).squareRoot()
         case "capsule": return s[1] + s[0]
         case "torus": return s[0] + s[1]
@@ -994,7 +1004,7 @@ func packScene(_ parts: [Part], groups: [CSGGroup] = [], library: [MaterialDef],
     let rows = pp.rows
     let base = out.count, layerBase = base + t.mats.count, fabricBase = layerBase + t.layers.count
     for k in rows.indices where rows[k] >= 0 { out[k * 8 + 6].x = Float(base) + out[k * 8 + 6].x * 6 }
-    for k in rows.indices where rows[k] >= 0 && parts[rows[k]].type == "fabric" { out[k * 8 + 7].x = Float(fabricBase) + out[k * 8 + 7].x }
+    for k in rows.indices where rows[k] >= 0 && ["fabric", "extrude", "revolve"].contains(parts[rows[k]].type) { out[k * 8 + 7].x = Float(fabricBase) + out[k * 8 + 7].x }
     for j in stride(from: 5, to: t.mats.count, by: 6) { t.mats[j].x = Float(layerBase) + t.mats[j].x * 2 }
     for j in stride(from: 0, to: t.layers.count, by: 2) { t.layers[j].x = Float(base) + t.layers[j].x * 6 }
     out += t.mats
@@ -1083,6 +1093,9 @@ func packParts(_ parts: [Part], groups: [CSGGroup] = [], meshSlots: [String: Int
             if p.type == "fabric" {                              // a fabric: row 7 .x is its block (packScene makes it a row)
                 out.append(SIMD4(Float(table.fabric.count), 0, 0, 0))   // its first row, counted from the start of the blocks
                 table.fabric += fabricGPU(p.fabric ?? FabricSpec(), halfThick: p.size[1])
+            } else if p.type == "extrude" || p.type == "revolve" {   // a profile: row 7 .x is its block, as a fabric's
+                out.append(SIMD4(Float(table.fabric.count), 0, 0, 0))
+                table.fabric += profileGPU(p.profile ?? ProfileSpec(extrudePresets[0].1.points), revolve: p.type == "revolve", size: p.size)
             } else {
                 out.append(SIMD4(f(p.mat.metal), f(p.mat.glass), f(p.mat.ior), f(p.mat.glow)))
             }

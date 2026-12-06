@@ -127,7 +127,7 @@ then joining its parent with its own op, blend and style; the outliner as a tree
 ("pull it out a level"), and a revolved or extruded part keeping its place wherever it is dropped. On the GPU the tree
 becomes a small stack program (push a group, combine, pop) with per-group bounds to skip work.
 
-**2. Profiles: extrude and revolve, natively.** A 2D profile editor (points, rounded corners, curves), then two part types:
+**2. Profiles: extrude and revolve, natively. DONE 2026-12-06 13:30 (true arcs too; see WHAT-THIS-IS.md; the lathe builder moving onto it is left).** A 2D profile editor (points, rounded corners, curves), then two part types:
 extrude (the profile pushed along its axis, with rounded or bevelled edges) and revolve (spun round an axis), both as exact
 distance functions of the 2D shape (iquilezles.org distfunctions2d: 3D from 2D by extrusion and revolution), so they stay
 live and editable instead of baked meshes. The lathe in the architecture designer would move onto this.

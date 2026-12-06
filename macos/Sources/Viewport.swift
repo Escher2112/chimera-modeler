@@ -45,6 +45,23 @@ func ghostLines(_ p: Part) -> [(SIMD3<Double>, SIMD3<Double>)] {
         ring { SIMD3(r1 * cos($0), -h, r1 * sin($0)) }
         if r2 > 1e-4 { ring { SIMD3(r2 * cos($0), h, r2 * sin($0)) } }
         for q in 0..<4 { let a = Double(q) * .pi / 2; out.append((SIMD3(r1 * cos(a), -h, r1 * sin(a)), SIMD3(r2 * cos(a), h, r2 * sin(a)))) }
+    case "extrude":                                       // the profile at the front and back, and its corners joined
+        let pr = p.profile ?? ProfileSpec(), poly = pr.outline(revolve: false, scale: SIMD2(s[0], s[1]), arcSteps: 8)
+        for k in poly.indices {
+            let a = poly[k], b = poly[(k + 1) % poly.count]
+            out.append((SIMD3(a.x, a.y, s[2]), SIMD3(b.x, b.y, s[2]))); out.append((SIMD3(a.x, a.y, -s[2]), SIMD3(b.x, b.y, -s[2])))
+        }
+        for c in pr.corners(revolve: false, scale: SIMD2(s[0], s[1])).prefix(32) { out.append((SIMD3(c.x, c.y, s[2]), SIMD3(c.x, c.y, -s[2]))) }
+    case "revolve":                                       // the profile turned to four sides, and a ring through each corner
+        let pr = p.profile ?? ProfileSpec(), poly = pr.outline(revolve: true, scale: SIMD2(s[0], s[1]), arcSteps: 8)
+        for q in 0..<4 {
+            let a0 = Double(q) * .pi / 2
+            for k in poly.indices {
+                let a = poly[k], b = poly[(k + 1) % poly.count]
+                out.append((SIMD3(a.x * cos(a0), a.y, a.x * sin(a0)), SIMD3(b.x * cos(a0), b.y, b.x * sin(a0))))
+            }
+        }
+        for c in pr.corners(revolve: true, scale: SIMD2(s[0], s[1])).prefix(24) where c.x > 1e-4 { ring { SIMD3(c.x * cos($0), c.y, c.x * sin($0)) } }
     default: break
     }
     return out
@@ -476,7 +493,8 @@ func scaledSize(_ type: String, _ s0: [Double], _ f: SIMD3<Double>, uniform: Boo
     let far = { (a: [Double]) in a.max { abs(log($0)) < abs(log($1)) } ?? 1 }
     switch type {
     case "sphere": let k = far([f.x, f.y, f.z]); return [c(s0[0] * k), c(s0[0] * k), c(s0[0] * k)]
-    case "box", "ellipsoid": return [c(s0[0] * f.x), c(s0[1] * f.y), c(s0[2] * f.z)]
+    case "box", "ellipsoid", "extrude": return [c(s0[0] * f.x), c(s0[1] * f.y), c(s0[2] * f.z)]
+    case "revolve": let k = far([f.x, f.z]); return [c(s0[0] * k), c(s0[1] * f.y), c(s0[0] * k)]
     case "cylinder", "capsule": let k = far([f.x, f.z]); return [c(s0[0] * k), c(s0[1] * f.y), s0[2]]
     case "cone": let k = far([f.x, f.z]); return [c(s0[0] * k), c(s0[1] * f.y), max(0, r4(s0[2] * k))]
     case "torus": let k = far([f.x, f.z]); return [c(s0[0] * k), c(s0[1] * f.y), 0]

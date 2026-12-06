@@ -360,7 +360,52 @@ float fabricDist(Ctx c, int i, float3 q, float3 s) {
   return d;
 }
 
-// Layout per part i (the WebGL texture rows, except the code's bits and row 7 of a fabric):
+// ---------- profiles: extrude and revolve (Profiles.swift) ----------
+// A profile's block: row 0 .x = corner count, then one corner a row: x, y (metres, in the part's own plane), and the bulge
+// of the segment to the next corner (0 straight; +-1 a half circle; + bows to the left of the way the chain runs). The
+// exact signed distance to the chain: the nearest segment or arc; inside by even-odd crossings of the chords, flipped
+// again inside each arc's sliver between its chord and the arc (Inigo Quilez's sdPolygon, extended with arcs). Then
+// extruded along z (edges rounded: the profile eroded by the rounding, thickened back with it round every edge) or
+// revolved round y.
+float sdProfile(device const float4* B, float2 p) {
+  int n = int(B[0].x + 0.5);
+  if (n < 2) return 1e9;
+  float d = 1e9;
+  bool inside = false;
+  for (int i = 0; i < n; i++) {
+    float4 ra = B[1 + i], rb = B[1 + (i + 1 == n ? 0 : i + 1)];
+    float2 a = ra.xy, b = rb.xy, e = b - a;
+    if ((a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * e.x / (b.y - a.y)) inside = !inside;
+    float bl = clamp(ra.z, -1.0, 1.0), L = length(e);
+    if (abs(bl) < 1e-3 || L < 1e-7) {                          // a straight segment
+      float2 w = p - a;
+      d = min(d, length(w - e * clamp(dot(w, e) / max(dot(e, e), 1e-12), 0.0, 1.0)));
+      continue;
+    }
+    float2 nrm = float2(-e.y, e.x) / L, m = (a + b) * 0.5;
+    float sg = bl * L * 0.5;                                     // the sagitta: the arc's height off its chord (signed)
+    float R = (L * L * 0.25 + sg * sg) / (2.0 * abs(sg));
+    float2 apex = m + nrm * sg, cc = apex - nrm * sign(sg) * R;
+    float2 u = p - cc, ua = a - cc, ub = b - cc, uc = apex - cc;
+    float turn = sign(ua.x * uc.y - ua.y * uc.x);                 // which way the arc turns from a
+    bool within = turn * (ua.x * u.y - ua.y * u.x) >= 0.0 && turn * (u.x * ub.y - u.y * ub.x) >= 0.0;   // at most a half circle
+    float lu = length(u);
+    d = min(d, within ? abs(lu - R) : min(length(p - a), length(p - b)));
+    if (lu < R && dot(p - m, nrm) * sg > 0.0) inside = !inside;  // in the sliver between the chord and the arc
+  }
+  return inside ? -d : d;
+}
+float profileDist(Ctx c, int i, float3 q, float3 s, float rnd, int type) {
+  device const float4* B = c.parts + int(T(c, i, 7).x + 0.5);
+  if (type == 9) {
+    float r = clamp(rnd, 0.0, s.z * 0.99);
+    float2 e = float2(sdProfile(B, q.xy) + r, abs(q.z) - s.z + r);
+    return min(max(e.x, e.y), 0.0) + length(max(e, float2(0.0))) - r;
+  }
+  return sdProfile(B, float2(length(q.xz), q.y));
+}
+
+// Layout per part i (the WebGL texture rows, except the code's bits and row 7 of a fabric, extrude or revolve):
 //  0: pos.xyz, mirror bits      1: code (type | op<<4 | style<<7 | 1024 if this part starts a new object | mesh slot<<11),
 //                                  zone, bound radius, k
 //  2: inverse rotation row 0, round      3: row 1, waves      4: row 2, wave size
@@ -371,6 +416,7 @@ float partDist(Ctx c, int i, float3 v, int code) {
   int type = code & 15;
   if (type == 7) return meshDist(c, code >> 11, q, s.xyz, r0.w);   // a mesh; its slot is in the code's top bits
   if (type == 8) return fabricDist(c, i, q, s.xyz);
+  if (type == 9 || type == 10) return profileDist(c, i, q, s.xyz, r0.w, type);
   return sdPrim(type, q, s.xyz, r0.w);
 }
 

@@ -259,6 +259,40 @@ enum Headless {
                                                       P("sphere") { $0.size = [0.2, 0.2, 0.2]; $0.pos = [0, 0.55, 0]; $0.group = "b" },
                                                       P("sphere") { $0.op = "subtract"; $0.size = [0.3, 0.3, 0.3]; $0.pos = [0, 0.5, 0]; $0.group = "a" }],
               along(Y), point: SIMD3(0, 0.75, 0), index: 1)
+        // ---------------------------------------------------------------- profiles: extrude and revolve
+        do {
+            let sq = ProfileSpec([[-1, -1], [1, -1], [1, 1], [-1, 1]])
+            let ext = P("extrude") { $0.profile = sq; $0.size = [0.5, 0.3, 0.2] }
+            check("extrude: a square is a box (+x)", [ext], along(X), point: SIMD3(0.5, 0, 0))
+            check("extrude: a square is a box (+y)", [ext], along(Y), point: SIMD3(0, 0.3, 0))
+            check("extrude: a square is a box (+z, its depth)", [ext], along(Z), point: SIMD3(0, 0, 0.2))
+            check("extrude: rounded edges leave the faces where they were", [P("extrude") { $0.profile = sq; $0.size = [0.5, 0.3, 0.2]; $0.round = 0.08 }], along(X), point: SIMD3(0.5, 0, 0))
+            let tri = P("extrude") { $0.profile = ProfileSpec([[-1, -1], [1, -1], [0, 1]]); $0.size = [0.5, 0.5, 0.2] }
+            check("extrude: a triangle's apex", [tri], along(Y), point: SIMD3(0, 0.5, 0))
+            check("extrude: a triangle's slanted side", [tri], along(X), point: SIMD3(0.25, 0, 0))
+            check("revolve: a rectangle is a cylinder (side)", [P("revolve") { $0.profile = revolvePresets.last!.1; $0.size = [0.4, 0.3, 0.4] }], along(X), point: SIMD3(0.4, 0, 0))
+            check("revolve: a rectangle is a cylinder (top)", [P("revolve") { $0.profile = revolvePresets.last!.1; $0.size = [0.4, 0.3, 0.4] }], along(Y), point: SIMD3(0, 0.3, 0))
+            let semi = ProfileSpec((0...32).map { k -> [Double] in let a = -Double.pi / 2 + Double.pi * Double(k) / 32; return [max(0, cos(a)), sin(a)] })
+            check("revolve: a half circle is a ball (side)", [P("revolve") { $0.profile = semi; $0.size = [0.5, 0.5, 0.5] }], along(Z), point: SIMD3(0, 0, 0.5))
+            check("revolve: a half circle is a ball (top)", [P("revolve") { $0.profile = semi; $0.size = [0.5, 0.5, 0.5] }], along(Y), point: SIMD3(0, 0.5, 0))
+            check("revolve: a smooth bead keeps its top on the axis", [P("revolve") { $0.profile = revolvePresets.first { $0.0 == "Bead" }!.1; $0.size = [0.3, 0.4, 0.3] }], along(Y), point: SIMD3(0, 0.4, 0))
+            check("revolve: a smooth bead's waist", [P("revolve") { $0.profile = revolvePresets.first { $0.0 == "Bead" }!.1; $0.size = [0.3, 0.4, 0.3] }], along(X), point: SIMD3(0.3, 0, 0))
+            let disk = P("extrude") { $0.profile = extrudePresets[2].1; $0.size = [0.4, 0.4, 0.1] }
+            let diag = simd_normalize(SIMD3<Double>(-1, -1, 0))
+            check("extrude: a disk of two arcs (+x)", [disk], along(X), point: SIMD3(0.4, 0, 0))
+            check("extrude: a disk of two arcs (diagonal: still radius 0.4)", [disk], along(diag), point: SIMD3(0.4 / 2.0.squareRoot(), 0.4 / 2.0.squareRoot(), 0))
+            let arch = P("extrude") { $0.profile = extrudePresets[1].1; $0.size = [0.5, 0.5, 0.1] }
+            check("extrude: the arch's crown is a true half circle (top 0.5)", [arch], along(Y), point: SIMD3(0, 0.5, 0))
+            check("extrude: the arch's opening (inner arc 0.3 up)", [arch], along(-Y, SIMD3(0, 0, 0)), point: SIMD3(0, 0.3, 0))
+            check("extrude: the arch's crown at 45 degrees", [arch], along(diag), point: SIMD3(0.5 / 2.0.squareRoot(), 0.5 / 2.0.squareRoot(), 0))
+            check("revolve: a ball of one arc (side)", [P("revolve") { $0.profile = revolvePresets[2].1; $0.size = [0.35, 0.35, 0.35] }], along(Z), point: SIMD3(0, 0, 0.35))
+            check("revolve: a ball of one arc (diagonal)", [P("revolve") { $0.profile = revolvePresets[2].1; $0.size = [0.35, 0.35, 0.35] }], along(diag), point: SIMD3(0.35 / 2.0.squareRoot(), 0.35 / 2.0.squareRoot(), 0))
+            let rsq = P("extrude") { $0.profile = extrudePresets[3].1; $0.size = [0.5, 0.5, 0.1] }
+            check("extrude: a rounded square's flat side", [rsq], along(X), point: SIMD3(0.5, 0, 0))
+            check("extrude: a rounded square's corner arc (radius 0.15)", [rsq], along(diag), point: SIMD3(0.35 + 0.15 / 2.0.squareRoot(), 0.35 + 0.15 / 2.0.squareRoot(), 0))
+            check("revolve: in a group with a cut", [P("revolve") { $0.profile = revolvePresets.last!.1; $0.size = [0.4, 0.3, 0.4] },
+                                                     P("box") { $0.op = "subtract"; $0.size = [0.5, 0.2, 0.5]; $0.pos = [0, 0.3, 0] }], along(Y), point: SIMD3(0, 0.1, 0))
+        }
         // ---------------------------------------------------------------- the CSG tree (groups inside groups)
         do {
             func G(_ id: String, _ parent: String = "", op: String = "add", blend: Double = 0, hidden: Bool = false) -> CSGGroup {
