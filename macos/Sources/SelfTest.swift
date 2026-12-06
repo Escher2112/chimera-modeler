@@ -130,7 +130,7 @@ enum Headless {
             print(ok ? "PASS" : "FAIL")
             return true
         }
-        if let i = args.firstIndex(of: "--fusion-test") {   // JSONDIR OBJDIR N out.txt [taper sign]: rebuild designs, score against Autodesk's meshes
+        if let i = args.firstIndex(of: "--fusion-test") {   // JSONDIR OBJDIR N out.txt: rebuild designs, score against Autodesk's meshes
             guard i + 4 < args.count else { print("usage: --fusion-test JSONDIR OBJDIR N out.txt"); return true }
             let jdir = URL(fileURLWithPath: args[i + 1]), odir = URL(fileURLWithPath: args[i + 2]), n = Int(args[i + 3]) ?? 50
             let files = ((try? FileManager.default.contentsOfDirectory(atPath: jdir.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted().prefix(n)
@@ -142,33 +142,27 @@ enum Headless {
                 guard let data = try? Data(contentsOf: jdir.appendingPathComponent(f)), let objText = try? String(contentsOfFile: obj, encoding: .utf8) else { lines.append("\(id)\tmissing files"); continue }
                 let des = FusionImport.design(data)
                 if des.parts.isEmpty { lines.append("\(id)\tno parts\t\(des.notes.joined(separator: "; "))"); ious.append(0); continue }
-                // Autodesk's own finished solid: its mesh's box (cm), the mesh part laid over it (metres)
+                // Autodesk's own finished solid: its mesh's box (cm in the file, metres here)
                 var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
                 for l in objText.split(whereSeparator: { $0.isNewline }) where l.hasPrefix("v ") {   // CRLF: "\\r\\n" is one Character
                     let v = l.split(separator: " ").dropFirst().compactMap { Double($0) }
                     if v.count >= 3 { let p = SIMD3(v[0], v[1], v[2]) * 0.01; lo = simd_min(lo, p); hi = simd_max(hi, p) }
                 }
                 guard lo.x.isFinite else { lines.append("\(id)\tempty mesh"); continue }
-                let c = (lo + hi) / 2, h = simd_max((hi - lo) / 2, SIMD3(repeating: 1e-4))
-                var gt = SceneDoc()
-                gt.meshes = [MeshRef(id: "gt", name: id, file: obj, resolution: 256)]
-                var mp = Part(type: "mesh"); mp.mesh = "gt"; mp.pos = [c.x, c.y, c.z]; mp.size = [h.x, h.y, h.z]; mp.rot = [0, 0, 0]
-                gt.parts = [mp]; gt.settings.floor = false; gt.normalizeTree()
+                let c = (lo + hi) / 2
                 var ours = SceneDoc(); ours.parts = des.parts; ours.settings.floor = false; ours.normalizeTree()
                 // the points: the design's box, a tenth wider
                 let span = (hi - lo) * 1.1, base = c - span / 2
                 let pts = (0..<30_000).map { _ in SIMD3<Float>(base + span * SIMD3(rng.uniform(), rng.uniform(), rng.uniform())) }
-                func measure(_ d: SceneDoc, bake: Bool) -> [Float] {
+                func measure(_ d: SceneDoc) -> [Float] {
                     let st = AppState(fresh: true)
                     st.load(d, url: nil)
-                    if bake { st.meshes.syncNow(st.doc.meshes) }
                     guard let r = makeRenderer(st) else { return [] }
                     return r.sdfProbe(pts)
                 }
                 // Autodesk's solid, exactly (rays against its triangles); ours, from the GPU
                 let refIn = ReferenceSolid.inside(pts.map { SIMD3<Double>($0) }, ReferenceSolid.triangles(obj: objText, scale: 0.01))
-                let b = measure(ours, bake: false)
-                _ = gt
+                let b = measure(ours)
                 guard b.count == pts.count else { lines.append("\(id)\tno GPU"); continue }
                 var inter = 0, uni = 0
                 for k in pts.indices { let ia = refIn[k], ib = b[k] < 0; if ia && ib { inter += 1 }; if ia || ib { uni += 1 } }
