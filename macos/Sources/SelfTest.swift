@@ -349,6 +349,62 @@ enum Headless {
             // feet and inches, the way plans are written
             let ft = parseLength("4' 6\"", "mm") ?? 0, cm = parseLength("3.5 cm", "mm") ?? 0, plain = parseLength("12", "in") ?? 0
             line(abs(ft - 1.3716) < 1e-9 && abs(cm - 0.035) < 1e-12 && abs(plain - 0.3048) < 1e-12, "sketch: lengths typed as 4' 6\", 3.5 cm, and 12 in a sketch in inches read right")
+            // the editing kit, each on a known shape
+            do {
+                // trim: a cross; clicking the right arm of the horizontal line removes it to the crossing
+                var t = Sketch()
+                let h = t.addLine(t.addPoint(-0.05, 0), t.addPoint(0.05, 0)); _ = t.addLine(t.addPoint(0, -0.05), t.addPoint(0, 0.05))
+                t.trim(h, at: SIMD2(0.03, 0.001))
+                let hl = t.curve(h)!
+                line(abs(t.P(hl.p[0]).x + 0.05) < 1e-12 && abs(t.P(hl.p[1]).x) < 1e-12 && t.curves.count == 2,
+                     "sketch tools: trim cuts a line back to where it crosses another")
+                // fillet: a 100 x 50 rectangle's corner rounded 10 mm: tangent, solved, the arc's radius held
+                var f = Sketch()
+                _ = f.addRectangle(SIMD2(0, 0), SIMD2(0.1, 0.05))
+                let corner = f.points.first { abs($0.x - 0.1) < 1e-12 && abs($0.y - 0.05) < 1e-12 }!.id
+                let arc = f.fillet(at: corner, radius: 0.01)
+                let rf = f.solve()
+                let ac = arc.flatMap { f.curve($0) }
+                line(rf.converged && ac != nil && abs(f.radius(ac!) - 0.01) < 1e-9 && simd_length(f.P(ac!.p[0]) - SIMD2(0.09, 0.04)) < 1e-9,
+                     "sketch tools: a fillet rounds a corner, tangent, radius 10 mm about (90, 40) mm")
+                // offset: that rectangle 5 mm outward: the copy spans 110 x 60 mm
+                var o = Sketch()
+                let rl = o.addRectangle(SIMD2(0, 0), SIMD2(0.1, 0.05))
+                let made = o.offset(rl, by: 0.005)
+                let pts = Set(made.flatMap { o.curve($0)!.p }).map { o.P($0) }
+                let lo = pts.reduce(SIMD2<Double>(1, 1)) { simd_min($0, $1) }, hi = pts.reduce(SIMD2<Double>(-1, -1)) { simd_max($0, $1) }
+                line(made.count == 4 && simd_length(lo - SIMD2(-0.005, -0.005)) < 1e-9 && simd_length(hi - SIMD2(0.105, 0.055)) < 1e-9,
+                     String(format: "sketch tools: offset 5 mm outward makes a 110 x 60 mm loop (%.1f x %.1f mm)", (hi - lo).x * 1000, (hi - lo).y * 1000))
+                // mirror: a slanted line mirrored in the y axis lands symmetric, and stays so after solving
+                var m = Sketch()
+                let axis = m.addLine(m.addPoint(0, -0.1), m.addPoint(0, 0.1), construction: true)
+                let sl = m.addLine(m.addPoint(0.02, 0), m.addPoint(0.06, 0.03))
+                let mm = m.mirror([sl], in: axis)
+                _ = m.solve()
+                let mc = m.curve(mm.first ?? "")
+                line(mc != nil && simd_length(m.P(mc!.p[1]) - SIMD2(-0.06, 0.03)) < 1e-9, "sketch tools: mirror copies a line across the axis, held symmetric")
+                // patterns: 4 holes in a row 20 mm apart; 6 holes round a centre
+                var pt = Sketch()
+                let hole = pt.addCircle(centre: pt.addPoint(0, 0), r: 0.003)
+                let row = pt.patternLinear([hole], count: 4, step: SIMD2(0.02, 0))
+                let ring = pt.patternCircular([hole], count: 6, centre: SIMD2(0, -0.05), total: 2 * .pi)
+                let lastRow = pt.P(pt.curve(row.last!)!.p[0])
+                line(row.count == 3 && ring.count == 5 && abs(lastRow.x - 0.06) < 1e-12, "sketch tools: a linear pattern (4 in a row, 20 mm apart) and a circular one (6 round a centre)")
+            }
+            // drawings in: a DXF (a closed polyline with one bulged side, in millimetres, and a circle) and an SVG
+            do {
+                let dxf = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n90\n4\n70\n1\n10\n0\n20\n0\n10\n100\n20\n0\n42\n1\n10\n100\n20\n50\n10\n0\n20\n50\n0\nCIRCLE\n10\n30\n20\n25\n40\n10\n0\nENDSEC\n0\nEOF\n"
+                let d = DrawingImport.dxf(dxf)
+                let segs = d?.segments ?? []
+                let reachX = segs.flatMap { s in (0...16).map { arcPoint(s.0, s.1, s.2, Double($0) / 16).x } }.max() ?? 0
+                line(d != nil && d!.curves.count == 5 && abs(reachX - 0.125) < 1e-6,
+                     String(format: "drawings in: a DXF outline with a bulged side (a half circle out to x = 125 mm: %.3f) and a hole", reachX * 1000))
+                let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='100mm' height='50mm' viewBox='0 0 100 50'><rect x='0' y='0' width='100' height='50'/><circle cx='70' cy='25' r='10'/><path d='M10 10 L30 10 A10 10 0 0 1 30 30 L10 30 Z'/></svg>"
+                let v = DrawingImport.svg(svg.data(using: .utf8)!)
+                let circ = v?.curves.first { $0.kind == "circle" }
+                line(v != nil && circ != nil && abs(circ!.r - 0.01) < 1e-9 && abs(v!.P(circ!.p[0]).y + 0.025) < 1e-9,
+                     "drawings in: an SVG in millimetres (viewBox), y turned up: a rectangle, a 10 mm circle at (70, -25) mm, a path with an arc")
+            }
             // the shape: a 100 x 60 mm plate with a 20 mm hole, extruded 10 mm: the GPU sees through the hole and not beside it
             var pl = Sketch()
             let r0 = pl.addPoint(-0.05, -0.03), r1 = pl.addPoint(0.05, -0.03), r2 = pl.addPoint(0.05, 0.03), r3 = pl.addPoint(-0.05, 0.03)
