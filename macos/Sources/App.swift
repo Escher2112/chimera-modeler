@@ -5,7 +5,10 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var state: AppState?
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_ notification: Notification) { state?.autosaveNow() }
+    func applicationWillTerminate(_ notification: Notification) {
+        state?.autosaveNow()
+        DesktopRender.shared.cancel()                   // a desktop picture still rendering: the app's own child, stopped with it
+    }
 }
 
 @main
@@ -39,6 +42,7 @@ struct ChimeraModelerApp: App {
                 Button("Architecture…") { state.showArchitecture = true }.keyboardShortcut("a", modifiers: [.command, .shift])
                 Divider()
                 Button("SpaceMouse…") { state.showSpaceMouse = true }
+                OpenDesktopsButton()
                 Divider()
                 Button("Open the Demo") { state.loadBuiltIn(demoScene()) }
                 Button("Open the Pool") { state.loadBuiltIn(poolScene()) }
@@ -72,5 +76,9 @@ struct ChimeraModelerApp: App {
                 Button("Into the Group Above") { state.intoGroupAbove() }
             }
         }
+        Window("Desktop Backgrounds", id: "desktops") {       // Desktops.swift: a picture per monitor
+            DesktopsView(state: state)
+        }
+        .defaultSize(width: 1040, height: 880)
     }
 }

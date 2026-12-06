@@ -72,6 +72,10 @@ wider picture shows more at the sides, never more above and below.
 - Render at the screen's exact size (a 16:10 laptop and a 16:9 monitor frame differently: check both).
 - Keep the main subject out of the menu bar (top strip), the Dock (bottom strip) and the desktop icons (right edge): use
   `--frame --wallpaper`. Dark backgrounds are easier on the eye and keep the icons readable.
+- Every monitor gets its own picture, composed for its own shape: a vertical monitor is not a cropped landscape. In the
+  app, Desktop Backgrounds (shift-command-B) lists each monitor's own pixels; "Compose for it in the 3D view" draws its
+  frame over the view, and "Render the Open Scene" renders exactly that frame at that size. Headless: give the scene a
+  camera "fov" and render at the monitor's pixels (tools/backgrounds/three_desks.py does three at once).
 
 5. HOW TO WORK
 - Preview small, look at it, change ONE thing, preview again. Name what is wrong before fixing it.
@@ -96,7 +100,7 @@ func projectToFrame(_ cam: OrbitCamera, _ p: SIMD3<Double>, aspect: Double) -> (
 // ground). Sizes and distances are in frame heights (1 = the picture's height), so they read the same at any resolution.
 func frameReport(_ doc: SceneDoc, width: Int, height: Int, wallpaper: Bool) -> [String] {
     var cam = OrbitCamera()
-    if let c = doc.camera { cam.set(pos: c.pos, target: c.target) }
+    if let c = doc.camera { cam.apply(c) }
     let aspect = Double(width) / Double(max(height, 1)), t = tan(cam.fov * .pi / 360)
     struct S { let name: String; let x, y, r, depth: Double }
     var subs: [S] = []

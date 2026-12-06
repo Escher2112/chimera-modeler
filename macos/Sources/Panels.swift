@@ -17,6 +17,7 @@ private let axisTint: [Color] = [Color(hex: "#ff8c1a"), Color(hex: "#eeeeee"), C
 
 struct ContentView: View {
     @ObservedObject var state: AppState
+    @Environment(\.openWindow) private var openWindow
     var body: some View {
         let _ = Perf.shared.count("ui")
         VStack(spacing: 0) {
@@ -73,6 +74,7 @@ struct ContentView: View {
         .onAppear {                                       // for screenshots of the designer and the SpaceMouse panel
             if CommandLine.arguments.contains("--show-architecture") { state.showArchitecture = true }
             if CommandLine.arguments.contains("--show-spacemouse") { state.showSpaceMouse = true }
+            if CommandLine.arguments.contains("--show-desktops") { openWindow(id: "desktops") }
             let args = CommandLine.arguments            // the UI monkey (UIMonkey.swift): works N real controls at random
             if let i = args.firstIndex(of: "--ui-monkey") { UIMonkey.start(state: state, actions: i + 1 < args.count ? Int(args[i + 1]) ?? 300 : 300) }
             // --open scene.json (autosave off: the user's own scene is never touched), --select NAME (a group, or a part, by
@@ -96,7 +98,10 @@ struct ContentView: View {
                 NSApp.appearance = NSAppearance(named: .aqua)   // drawn light: a picture of the views has a white ground
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                     // the window's views drawn into a picture by the app itself: nothing else on screen is captured
-                    if let w = NSApp.windows.first(where: { $0.isVisible && !($0 is NSPanel) }), let v = w.contentView,
+                    // --snapshot-title T: that window (e.g. "Desktop Backgrounds"), else the first one showing
+                    let want = args.firstIndex(of: "--snapshot-title").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+                    let shown = NSApp.windows.filter { $0.isVisible && !($0 is NSPanel) }
+                    if let w = shown.first(where: { want != nil && $0.title == want }) ?? shown.first, let v = w.contentView,
                        let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
                         v.cacheDisplay(in: v.bounds, to: rep)
                         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))

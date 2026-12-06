@@ -5,6 +5,7 @@
 import AppKit
 import MetalKit
 import simd
+import SwiftUI
 
 enum Headless {
     static func makeRenderer(_ state: AppState) -> Renderer? {
@@ -102,7 +103,7 @@ enum Headless {
             // it will be seen there, resting on the fabric. A few rounds: the ray through that spot of the picture meets the
             // height the part rests at, which moves a little as it settles.
             var cam = OrbitCamera()
-            if let c = doc.camera { cam.set(pos: c.pos, target: c.target) }
+            if let c = doc.camera { cam.apply(c) }
             var aspect = 1.6
             if let sz = arg("--size") { let q = sz.split(separator: "x").compactMap { Double($0) }; if q.count == 2 { aspect = q[0] / q[1] } }
             for k in args.indices where args[k] == "--part" && k + 3 < args.count && args[k + 2] == "--at" {
@@ -128,6 +129,32 @@ enum Headless {
             let out = i + 1 < args.count ? args[i + 1] : "scenarios"
             let ok = runScenarios(outDir: URL(fileURLWithPath: out))
             print(ok ? "PASS" : "FAIL")
+            return true
+        }
+        if let i = args.firstIndex(of: "--desktops-snapshot"), i + 1 < args.count {   // out.png: the Desktop Backgrounds window, drawn off screen
+            let out = args[i + 1]
+            let state = AppState(fresh: true)
+            let size = NSSize(width: 1040, height: 880)
+            let host = NSHostingView(rootView: DesktopsView(state: state).frame(width: size.width, height: size.height)
+                .background(Color(nsColor: .windowBackgroundColor)))
+            host.frame = NSRect(origin: .zero, size: size)
+            // a real window (controls only draw in one), parked beyond the right edge of every display: nothing shows, and
+            // as an accessory app with no Dock icon it never becomes active, so it never takes the keyboard. The run loop
+            // turns a while so the monitors' pictures and the library's thumbnails (loaded on background queues) arrive.
+            NSApplication.shared.setActivationPolicy(.accessory)
+            let far = NSScreen.screens.reduce(CGFloat(0)) { max($0, $1.frame.maxX) } + 4000
+            let win = NSWindow(contentRect: NSRect(x: far, y: 0, width: size.width, height: size.height), styleMask: [.borderless], backing: .buffered, defer: false)
+            win.contentView = host
+            win.setFrameOrigin(NSPoint(x: far, y: 0))
+            win.orderFrontRegardless()
+            RunLoop.main.run(until: Date().addingTimeInterval(4))
+            host.layoutSubtreeIfNeeded()
+            if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+                print("wrote \(out)")
+            }
+            win.orderOut(nil)
             return true
         }
         if let i = args.firstIndex(of: "--fusion-test") {   // JSONDIR OBJDIR N out.txt: rebuild designs, score against Autodesk's meshes
@@ -1105,6 +1132,31 @@ enum Headless {
                 lines.append(String(format: "%@ tiles: a tile's middle %.3f (white), a grout line %.3f (black)", ok ? "ok  " : "FAIL", tile, grout))
                 allOK = allOK && ok
                 state.doc.materials = []
+            }
+            // ------------------------------------------------------------ desktop backgrounds (Desktops.swift)
+            do {
+                // the frame rule: a vertical monitor in a wide view keeps the view's field; a wider one narrows it to the
+                // frame's share of the height. Checked against the frame drawn over the view, worked out on its own.
+                let f1 = monitorFov(viewFov: 40, viewAspect: 1.6, monitorAspect: 1080.0 / 1920)
+                let f2 = monitorFov(viewFov: 40, viewAspect: 1.6, monitorAspect: 16.0 / 9)
+                let r1 = monitorFrameRect(viewAspect: 1.6, monitorAspect: 1080.0 / 1920), r2 = monitorFrameRect(viewAspect: 1.6, monitorAspect: 16.0 / 9)
+                let okFov = abs(f1 - 40) < 1e-9 && abs(tan(f2 * .pi / 360) - r2.h * tan(20 * .pi / 180)) < 1e-12 && abs(r2.w - 1) < 1e-12 && abs(r1.h - 1) < 1e-12
+                let okShape = abs(r1.w * 1.6 / r1.h - 0.5625) < 1e-12 && abs(r2.w * 1.6 / r2.h - 16.0 / 9) < 1e-12
+                    && abs(r1.x - (1 - r1.w) / 2) < 1e-12 && abs(r2.y - (1 - r2.h) / 2) < 1e-12
+                // a saved field of view comes back; a file without one gives 40; the default camera saves none
+                var cam = OrbitCamera(); cam.set(pos: [1, 2, 3], target: [0, 0, 0]); cam.fov = 28.5
+                var c2 = OrbitCamera(); if let b = try? JSONDecoder().decode(CameraState.self, from: JSONEncoder().encode(cam.state)) { c2.apply(b) }
+                var c3 = OrbitCamera(); c3.fov = 70
+                if let o = try? JSONDecoder().decode(CameraState.self, from: Data(#"{"pos":[1,2,3],"target":[0,0,0]}"#.utf8)) { c3.apply(o) }
+                let okCam = abs(c2.fov - 28.5) < 1e-9 && c3.fov == 40 && OrbitCamera().state.fov == nil
+                // the monitors: each found, with its panel's own pixels turned the way the monitor is, and a UUID of its own
+                let ms = Monitor.all()
+                let okMon = !ms.isEmpty && Set(ms.map(\.id)).count == ms.count
+                    && ms.allSatisfy { $0.pixelW > 0 && $0.pixelH > 0 && ($0.pixelH > $0.pixelW) == ($0.frame.height > $0.frame.width) && $0.menuShare >= 0 && $0.menuShare < 0.1 }
+                let ok = okFov && okShape && okCam && okMon
+                lines.append("\(ok ? "ok  " : "FAIL") desktops: the monitor's frame and the render's field agree (vertical keeps 40, 16:9 in a 1.6 view gives \(String(format: "%.3f", f2))), a saved field of view round-trips, \(ms.count) monitors: "
+                             + ms.map { "\($0.name) \($0.pixelW)x\($0.pixelH) menu bar \(String(format: "%.3f", $0.menuShare))\($0.main ? " main" : "")" }.joined(separator: ", "))
+                allOK = allOK && ok
             }
             // ------------------------------------------------------------ the Fusion 360 Gallery test (only where its data is kept)
             do {

@@ -20,6 +20,9 @@ instead of crashing the page.
 }
 ```
 
+`camera` may also carry `"fov"`: the vertical field of view in degrees (absent = 40, the app's default; the macOS app
+saves it only when it differs). A desktop background for a narrow or very wide monitor uses it to frame exactly.
+
 ## Units and axes
 - Metres if you like. Nothing depends on the unit, but the floor grid is 1 unit (with quarter lines), and the defaults
   (contact shading reach, light softness) suit things from about 0.1 to 5 units.

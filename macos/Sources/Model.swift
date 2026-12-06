@@ -634,7 +634,7 @@ struct Settings: Codable, Equatable {
     }
 }
 
-struct CameraState: Codable, Equatable { var pos: [Double]; var target: [Double] }
+struct CameraState: Codable, Equatable { var pos: [Double]; var target: [Double]; var fov: Double? = nil }   // fov: vertical degrees, absent = 40
 
 struct SceneDoc: Codable, Equatable {
     var format = "chimera-sdf"

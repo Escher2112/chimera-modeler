@@ -21,7 +21,7 @@ extension OrbitCamera {
 struct OrbitCamera: Equatable {
     var target = SIMD3<Double>(0, 0.45, 0)
     var yaw = 0.65, pitch = 0.38, distance = 4.0
-    let fov = 40.0                                     // vertical, degrees (same as the web version)
+    var fov = 40.0                                     // vertical, degrees (same as the web version); a scene may save its own
 
     var position: SIMD3<Double> {
         target + distance * SIMD3(cos(pitch) * sin(yaw), sin(pitch), cos(pitch) * cos(yaw))
@@ -36,7 +36,12 @@ struct OrbitCamera: Equatable {
     var state: CameraState {
         let p = position
         let r = { (v: Double) in (v * 10000).rounded() / 10000 }
-        return CameraState(pos: [r(p.x), r(p.y), r(p.z)], target: [r(target.x), r(target.y), r(target.z)])
+        return CameraState(pos: [r(p.x), r(p.y), r(p.z)], target: [r(target.x), r(target.y), r(target.z)], fov: abs(fov - 40) > 1e-9 ? r(fov) : nil)
+    }
+    // a saved camera: where it stands, what it looks at, and its field of view (40 degrees when the file gives none)
+    mutating func apply(_ c: CameraState) {
+        set(pos: c.pos, target: c.target)
+        fov = min(max(c.fov ?? 40, 1), 150)
     }
     // right-handed, Y up; the camera looks down its own -Z (as three.js does)
     var basis: (right: SIMD3<Double>, up: SIMD3<Double>, back: SIMD3<Double>) {
@@ -96,7 +101,12 @@ final class AppState: ObservableObject {
     @Published var showCutters = true { didSet { touch() } }
     // the photographer's guides drawn over the view (never into an exported or rendered picture); Composition.swift has the
     // same lines for agents (--frame)
-    struct Guides: Equatable { var thirds = false, golden = false, diagonals = false, centre = false, horizon = false, vanishing = false, wallpaper = false }
+    struct Guides: Equatable {
+        var thirds = false, golden = false, diagonals = false, centre = false, horizon = false, vanishing = false, wallpaper = false
+        // composing for a monitor (Desktops.swift): its frame's shape (0 = off), its menu bar and Dock as shares of its
+        // height, and whether the desktop icons' column is on it (the main display)
+        var frameAspect = 0.0, frameTop = 0.0, frameBottom = 0.0, frameIcons = false
+    }
     @Published var guides = Guides() { didSet { touch() } }
     // more parts selected besides selId (shift-click, the list, a group): moved, turned and sized together (Grouping.swift)
     @Published var extraSel: [String] = [] { didSet { touch() } }
@@ -222,7 +232,7 @@ final class AppState: ObservableObject {
         committed = snapshot()
         updateUndoFlags()
         dirty = dirtyAfter
-        if let c = s.camera { camera.set(pos: c.pos, target: c.target) }
+        if let c = s.camera { camera.apply(c) }
         if !camera.isSane { frameAll() }                  // a broken saved camera: show the scene instead of the void
     }
     var selectedIndex: Int? { selId.flatMap { id in doc.parts.firstIndex { $0.id == id } } }

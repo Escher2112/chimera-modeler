@@ -246,24 +246,50 @@ final class ModelerView: MTKView {
         let g = state.guides
         guard g != AppState.Guides() else { return }
         let cam = state.camera, b = cam.basis, t = tan(cam.fov * .pi / 360), asp = aspect
-        func at(_ x: Double, _ y: Double) -> SIMD3<Double> { cam.position - b.back + b.right * ((x * 2 - 1) * t * asp) + b.up * ((1 - y * 2) * t) }
+        func viewAt(_ x: Double, _ y: Double) -> SIMD3<Double> { cam.position - b.back + b.right * ((x * 2 - 1) * t * asp) + b.up * ((1 - y * 2) * t) }
+        // composing for a monitor: its frame (the largest of its shape inside the view) is drawn, the outside hatched, and
+        // every guide below is laid inside the frame (x, y are then shares of the frame)
+        let composing = g.frameAspect > 0
+        let fr = composing ? monitorFrameRect(viewAspect: asp, monitorAspect: g.frameAspect) : (x: 0.0, y: 0.0, w: 1.0, h: 1.0)
+        func at(_ x: Double, _ y: Double) -> SIMD3<Double> { viewAt(fr.x + x * fr.w, fr.y + y * fr.h) }
         func line(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double, _ c: SIMD4<Float>, _ w: Float = 1) { add(at(x0, y0), at(x1, y1), c, w) }
+        func toFrame(_ x: Double, _ y: Double) -> (Double, Double) { ((x - fr.x) / fr.w, (y - fr.y) / fr.h) }
+        if composing {
+            let edge = SIMD4<Float>(1, 0.85, 0.35, 0.9), hatch = SIMD4<Float>(0.6, 0.6, 0.6, 0.16)
+            func vline(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double, _ c: SIMD4<Float>, _ w: Float) { add(viewAt(x0, y0), viewAt(x1, y1), c, w) }
+            vline(fr.x, fr.y, fr.x + fr.w, fr.y, edge, 2); vline(fr.x + fr.w, fr.y, fr.x + fr.w, fr.y + fr.h, edge, 2)
+            vline(fr.x + fr.w, fr.y + fr.h, fr.x, fr.y + fr.h, edge, 2); vline(fr.x, fr.y + fr.h, fr.x, fr.y, edge, 2)
+            if fr.w < 1 {                                   // outside a narrow (vertical) frame: upright hatching
+                for x in stride(from: 0.0, to: fr.x, by: 0.02) { vline(x, 0, x, 1, hatch, 1); vline(1 - x, 0, 1 - x, 1, hatch, 1) }
+            }
+            if fr.h < 1 {                                   // above and below a wide frame
+                for y in stride(from: 0.0, to: fr.y, by: 0.03) { vline(0, y, 1, y, hatch, 1); vline(0, 1 - y, 1, 1 - y, hatch, 1) }
+            }
+            let bar = SIMD4<Float>(0.8, 0.8, 0.8, 0.45)     // that monitor's own menu bar, Dock and icons' column
+            if g.frameTop > 0 { line(0, g.frameTop, 1, g.frameTop, bar) }
+            if g.frameBottom > 0 { line(0, 1 - g.frameBottom, 1, 1 - g.frameBottom, bar) }
+            if g.frameIcons { line(0.9, g.frameTop, 0.9, 1 - g.frameBottom, bar) }
+        }
+        let fa = composing ? g.frameAspect : asp            // the guides' own picture shape
         let white = SIMD4<Float>(1, 1, 1, 0.45), amber = SIMD4<Float>(1, 0.75, 0.3, 0.55), blue = SIMD4<Float>(0.45, 0.7, 1, 0.75)
         let violet = SIMD4<Float>(0.78, 0.6, 1, 0.6), grey = SIMD4<Float>(0.8, 0.8, 0.8, 0.35)
         if g.thirds { for v in [1.0 / 3, 2.0 / 3] { line(v, 0, v, 1, white); line(0, v, 1, v, white) } }
         if g.golden { for v in [0.382, 0.618] { line(v, 0, v, 1, amber); line(0, v, 1, v, amber) } }
         if g.diagonals { line(0, 0, 1, 1, grey); line(1, 0, 0, 1, grey) }
-        if g.centre { line(0.5 - 0.015 / asp, 0.5, 0.5 + 0.015 / asp, 0.5, white, 1.5); line(0.5, 0.485, 0.5, 0.515, white, 1.5) }
+        if g.centre { line(0.5 - 0.015 / fa, 0.5, 0.5 + 0.015 / fa, 0.5, white, 1.5); line(0.5, 0.485, 0.5, 0.515, white, 1.5) }
         var level = -b.back; level.y = 0
         if g.horizon, simd_length(level) > 1e-6 {               // eye level: where any level ground meets the sky
             let h = projectToFrame(cam, cam.position + simd_normalize(level) * 1e5, aspect: asp)
-            if h.depth > 0 && h.y > -0.5 && h.y < 1.5 { line(-0.5, h.y, 1.5, h.y, blue, 1.5) }
+            let hy = toFrame(0, h.y).1
+            if h.depth > 0 && hy > -0.5 && hy < 1.5 { line(-0.5, hy, 1.5, hy, blue, 1.5) }
         }
         if g.vanishing {                                        // where the world's x, z (and up / down) lines all meet
             for d in [SIMD3<Double>(1, 0, 0), SIMD3(-1, 0, 0), SIMD3(0, 0, 1), SIMD3(0, 0, -1), SIMD3(0, 1, 0), SIMD3(0, -1, 0)] {
-                let v = projectToFrame(cam, cam.position + d * 1e5, aspect: asp)
+                let pv = projectToFrame(cam, cam.position + d * 1e5, aspect: asp)
+                let (vx, vy) = toFrame(pv.x, pv.y)
+                let v = (x: vx, y: vy, depth: pv.depth)
                 guard v.depth > 0, v.x > -2, v.x < 3, v.y > -2, v.y < 3 else { continue }
-                let r = 0.012
+                let r = 0.012, asp = fa
                 line(v.x - r / asp, v.y, v.x, v.y - r, violet, 2); line(v.x, v.y - r, v.x + r / asp, v.y, violet, 2)
                 line(v.x + r / asp, v.y, v.x, v.y + r, violet, 2); line(v.x, v.y + r, v.x - r / asp, v.y, violet, 2)
                 for k in 0..<9 {                                // a fan of perspective lines through the view
@@ -273,7 +299,7 @@ final class ModelerView: MTKView {
                 }
             }
         }
-        if g.wallpaper {                                        // a Mac desktop: the menu bar, the Dock, the icons' column
+        if g.wallpaper && !composing {                          // a Mac desktop: the menu bar, the Dock, the icons' column
             line(0, 0.033, 1, 0.033, grey); line(0, 0.925, 1, 0.925, grey); line(0.9, 0.033, 0.9, 0.925, grey)
         }
     }

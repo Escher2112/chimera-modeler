@@ -59,6 +59,32 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 (commit time below): DESKTOP BACKGROUNDS, ONE PER MONITOR.**
+- **Asked for** (17:31, three monitors now: a vertical 24" for code, a 24" above the Mac, the Mac): a different background
+  for each, and a program to assign them; "one is a vertical and one is a different setup".
+- **The window** (Desktops.swift; Chimera menu "Desktop Backgrounds…", shift-command-B): the monitors drawn the way macOS
+  arranges them, each showing its picture now; the library (`~/Documents/Chimera Modeler/Desktop Pictures`); click a
+  monitor, then click a picture (or drag a picture onto a monitor); Fill or Fit per monitor; a name per monitor; "Put Them
+  All Back" sets every remembered picture again. Pictures are set with NSWorkspace (as System Settings does: the Space
+  showing on that monitor now). Monitors are known by display UUID (a name and a picture stay with the physical monitor);
+  their own pixels come from the mode macOS marks native (kDisplayModeNativeFlag): 3456x2234, 1920x1080, 1080x1920 here.
+- **Render for a monitor:** "Render the Open Scene at WxH" runs the app itself headless (`--capture ... --gentle`) as a child
+  process the app owns (stopped when the app quits), into the library. "Compose for it in the 3D view" draws the monitor's
+  frame over the view (the largest rectangle of its shape that fits; the outside hatched; its own menu bar, Dock and icons'
+  column inside), and the render narrows the field of view to match: hs = 1 if the monitor is narrower than the view,
+  else viewAspect / monitorAspect; fov' = 2 atan(hs tan(fov / 2)). Checked in the self-test against the frame worked out on
+  its own, both ways.
+- **The camera's field of view is now saved** (`camera.fov`, SCENE-FORMAT.md; absent = 40, so old files are unchanged).
+- **Three backgrounds** (tools/backgrounds/three_desks.py, from scenes already made; renders in the library): Sea Gate at
+  Sundown 1920x1080 (the ruin's gate on the right third, the sun setting through it, the horizon on the lower third); David
+  in Low-Key Light 1080x1920 (Blob David, a warm key from high at the side, a cold rim; local only, CC BY-SA); Forested Island
+  at Sundown 3456x2234 (the island on the left third, the sun on the horizon at the right). The first island camera turned
+  the wrong way: a HIGHER azimuth is LEFT in the picture (the view's right is its azimuth minus 90).
+- **Checks:** self-test 221/221 (new: desktops: the frame and field rule, the saved field of view both ways, every monitor
+  found with its native pixels the way it is turned and a UUID of its own); the window drawn by the app itself
+  (`--desktops-snapshot out.png`, a real window parked beyond every display, never active, so it never shows or takes the
+  keyboard). NOT tested by me: setting a picture on a monitor (that changes his desktop: his first click is the first test).
+
 **2026-12-06 17:12: BLOB DAVID, AND THE FUSION 360 GALLERY TEST.**
 - BLOB DAVID (BlobFit.swift; `--blob-david in.json out.json [blobs] [blend]`): the scan rebuilt from the modeler's own
   ellipsoids, blended "goop" (base-2 log-sum-exp: exactly associative, so the fit optimises exactly what renders, however
