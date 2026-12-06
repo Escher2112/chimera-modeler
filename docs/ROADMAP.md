@@ -117,6 +117,38 @@ plant and architecture designers.
     Home's cap-helper holds it exclusively. The cap should follow whichever app is in front, with no key press. Touches Mina
     Home (another project): ask first.
 
+## The next big pieces (asked for 2026-12-06; researched the same day)
+
+**1. A real CSG tree.** Today a scene is a flat list: each part belongs to an object, and inside an object each part's
+add / subtract / intersect works on everything above it (a left fold). One level of objects, plus groups (`link`) that only
+move together. So (A - B) + (C - D) in one object can't be said: D also cuts A. The fix is the Blobtree idea (leaves are
+shapes, inner nodes are operations): groups inside groups to any depth (8 or more), each group combining its children and
+then joining its parent with its own op, blend and style; the outliner as a tree with drag and drop, indent / outdent
+("pull it out a level"), and a revolved or extruded part keeping its place wherever it is dropped. On the GPU the tree
+becomes a small stack program (push a group, combine, pop) with per-group bounds to skip work.
+
+**2. Profiles: extrude and revolve, natively.** A 2D profile editor (points, rounded corners, curves), then two part types:
+extrude (the profile pushed along its axis, with rounded or bevelled edges) and revolve (spun round an axis), both as exact
+distance functions of the 2D shape (iquilezles.org distfunctions2d: 3D from 2D by extrusion and revolution), so they stay
+live and editable instead of baked meshes. The lathe in the architecture designer would move onto this.
+
+**3. Water that is water.** What the open water does today: ten fixed sine waves bend the normals of a perfectly flat plane;
+every crest the same shape and steepness; the regular interference reads as a grid. Best practice (Tessendorf's FFT ocean
+and its successors in games and film): thousands of waves drawn from an ocean spectrum (JONSWAP; Phillips is the classic)
+with random phases, made by an inverse FFT into a tiling patch of heights and slopes; two or three cascades of different
+sizes, turned against each other, to hide the tiling; choppy horizontal displacement; foam where the surface folds over
+(the Jacobian of the displacement <= 0); light through thin crests (subsurface tint); the surface's real height marched
+near the camera, normals only far away, and roughness rising with distance so the far sea stays right.
+
+**4. Terrain.** Ryan Bliss's landscapes: Vue (Vue d'Esprit) for scenes, Plant Factory for trees, Gaea and World Machine for
+terrain. Their recipe: a fractal height field (fBm, ridged multifractal), then erosion (hydraulic: water carves gullies and
+deposits sediment; thermal: slopes slump), staged and recomputed when an upstream number changes. Here: a terrain part (a
+height field computed on the CPU, marched like the fabric's slab bound), materials by slope and height (layer masks exist).
+
+**5. Forests.** Plant generators (Plant Factory, SpeedTree; our L-systems) and ecosystem scattering: density from masks
+(slope, altitude, moisture), Poisson-disk spacing, varied size and turn per plant; drawn as instances (one shape, many
+placements), not thousands of parts.
+
 ## Sources
 - OpenPBR 1.1.2 (layer and mix, coat, fuzz): https://academysoftwarefoundation.github.io/OpenPBR/ and
   https://arxiv.org/abs/2512.23696
