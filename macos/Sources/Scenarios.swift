@@ -269,6 +269,15 @@ func runScenarios(outDir: URL) -> Bool {
             R.state.select(nil)
             R.act("a \(shape)") { R.state.addArchitecture(s, material: "Terracotta", resolution: 512) }
         }
+        s.kind = ArchKind.vase.rawValue; s.setShape("goblet")
+        R.state.camera.target = SIMD3(2.2, 0, 1.4); R.state.select(nil)
+        R.act("a glass goblet") { R.state.addArchitecture(s, material: "Glass", resolution: 1024) }
+        if let g = R.state.selectedPart {                     // hollow: a ray down its middle stops at the bowl's floor (0.555 of its height)
+            R.state.meshes.syncNow(R.state.doc.meshes)
+            let y = R.renderer.pick(ro: SIMD3(g.pos[0], 2, g.pos[2]), rd: SIMD3(0, -1, 0)).point?.y ?? 9
+            let fy = R.state.doc.settings.floorY
+            if !(y > fy + 0.2 * 0.5 && y < fy + 0.2 * 0.62) { R.fail("the goblet is not hollow: a ray down its middle stopped at y \(y)") }
+        }
         s.kind = ArchKind.balustrade.rawValue; s.length = 3.5
         R.state.camera.target = SIMD3(0, 0, -1.2)
         R.state.select(nil)

@@ -9,7 +9,7 @@ import simd
 enum ArchKind: String, CaseIterable, Identifiable { case column, vase, balustrade; var id: String { rawValue } }
 enum ColumnOrder: String, CaseIterable, Identifiable { case tuscan, doric, ionic, corinthian; var id: String { rawValue } }
 enum ColumnBase: String, CaseIterable, Identifiable { case none, tuscan, attic; var id: String { rawValue } }
-enum VaseShape: String, CaseIterable, Identifiable { case urn, amphora, krater; var id: String { rawValue } }
+enum VaseShape: String, CaseIterable, Identifiable { case urn, amphora, krater, goblet; var id: String { rawValue } }
 
 struct ArchSpec: Equatable, Codable {
     var kind = ArchKind.column.rawValue
@@ -52,6 +52,7 @@ struct ArchSpec: Equatable, Codable {
         case .urn: vaseHeight = 0.6; belly = 0.3; neck = 0.22; foot = 0.17; handles = true
         case .amphora: vaseHeight = 1.0; belly = 0.24; neck = 0.075; foot = 0.07; handles = true
         case .krater: vaseHeight = 0.55; belly = 0.3; neck = 0.3; foot = 0.14; handles = true
+        case .goblet: vaseHeight = 0.2; belly = 0.045; neck = 0.04; foot = 0.038; handles = false   // a wine goblet, real size
         }
     }
 
@@ -241,6 +242,14 @@ enum ArchBuilder {
         case .krater:
             prof = [(0, 0), (F, 0), (F, 0.06 * H), (F * 0.55, 0.12 * H), (F * 0.5, 0.2 * H), (B * 0.55, 0.3 * H), (B * 0.8, 0.45 * H),
                     (B * 0.92, 0.62 * H), (B * 1.0, 0.8 * H), (B * 1.08, 0.94 * H), (B * 1.12, H), (B * 1.04, H), (0, H * 0.95)]
+        case .goblet:
+            // a hollow cup: up the outside (foot, stem with a knob, bowl), over the rim (belly = the bowl's widest, neck = the
+            // rim), and back down the inside to the bowl's floor; walls 6% of the bowl's radius (at least 2.5 mm)
+            let S = F * 0.16, w = max(0.0025, 0.06 * B)
+            prof = [(0, 0), (F, 0), (F, 0.02 * H), (F * 0.45, 0.05 * H), (S, 0.09 * H), (S, 0.38 * H), (S * 1.9, 0.42 * H), (S, 0.46 * H),
+                    (S, 0.5 * H), (B * 0.35, 0.53 * H), (B * 0.75, 0.6 * H), (B * 0.97, 0.72 * H), (B, 0.82 * H), (N, H),
+                    (N - w, H), (B - w, 0.82 * H), (B * 0.97 - w, 0.72 * H), (B * 0.75 - w, 0.61 * H), (B * 0.35 - w * 0.5, 0.56 * H),
+                    (0, 0.555 * H)]
         }
         var parts: [(String, Tris)] = [("body", lathe(prof, seg: 72))]
         if s.handles {

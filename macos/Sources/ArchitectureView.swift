@@ -11,7 +11,7 @@ struct ArchitectureView: View {
     @State private var tris: [SIMD3<Float>] = []
     @State private var material = "Marble"
     @State private var resolution = 1024
-    private let materials = ["Marble", "Stone", "Brass", "Bronze", "Terracotta"]
+    private let materials = ["Marble", "Stone", "Brass", "Bronze", "Terracotta", "Glass", "Gold", "Silver"]
 
     var body: some View {
         HStack(spacing: 0) {
@@ -77,7 +77,7 @@ struct ArchitectureView: View {
         if spec.order == "corinthian" { intRow("Leaf rows", $spec.leafRows, 1...3) }
     }
     @ViewBuilder private var vaseControls: some View {
-        Picker("Shape", selection: Binding(get: { spec.shape }, set: { spec.setShape($0) })) { Text("Urn").tag("urn"); Text("Amphora").tag("amphora"); Text("Krater").tag("krater") }
+        Picker("Shape", selection: Binding(get: { spec.shape }, set: { spec.setShape($0) })) { Text("Urn").tag("urn"); Text("Amphora").tag("amphora"); Text("Krater").tag("krater"); Text("Goblet").tag("goblet") }
             .pickerStyle(.segmented)
         row("Height (m)", $spec.vaseHeight, 0.15...2)
         row("Belly", $spec.belly, 0.05...0.8)

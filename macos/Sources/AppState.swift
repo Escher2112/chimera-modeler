@@ -487,7 +487,8 @@ final class AppState: ObservableObject {
             let c = (lo + hi) / 2, h = simd_max((hi - lo) / 2, SIMD3(repeating: 1e-4))
             let looks: [String: (String, Mat)] = ["Marble": ("#ece6dc", Mat(rough: 0.32, coat: 0.2)), "Stone": ("#e2d6bc", Mat(rough: 0.8)),
                                                   "Brass": ("#dcae58", Mat(rough: 0.24, metal: 1)), "Bronze": ("#a8743f", Mat(rough: 0.35, metal: 1)),
-                                                  "Terracotta": ("#b8643c", Mat(rough: 0.85))]
+                                                  "Terracotta": ("#b8643c", Mat(rough: 0.85)), "Glass": ("#ffffff", Mat(rough: 0, glass: 1, ior: 1.5)),
+                                                  "Gold": ("#ffe39e", Mat(rough: 0.15, metal: 1)), "Silver": ("#e6e8ec", Mat(rough: 0.08, metal: 1))]
             let (color, mat) = looks[material] ?? looks["Marble"]!
             let label: String
             switch ArchKind(rawValue: spec.kind) ?? .column {

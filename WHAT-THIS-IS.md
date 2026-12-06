@@ -76,7 +76,11 @@ version for any computer.
   darker and rougher; tiles vary 8% in tone; a mosaic's rows are staggered and its tesserae take colours between the two.
   Self-test: white tiles, black grout in a glowing world: a tile 0.937, a grout line 0.013. In the ocean scenario: a tiled
   platform and a mosaic column.
-- Not yet: goblets (a lathe shape), foam, a sun glitter path check.
+- **Goblets** (Architecture.swift, vase shape "goblet"): a hollow cup turned on the lathe: up the outside (foot, stem with a
+  knob, bowl), over the rim, back down the inside to the bowl's floor; walls 6% of the bowl (at least 2.5 mm); real size
+  by default (20 cm). The designer's materials gain Glass, Gold and Silver. Checked in the architecture scenario: a ray
+  down a glass goblet's middle stops at its bowl's floor (it is hollow).
+- Not yet: foam on the water, a sun glitter path check.
 
 **2026-12-06 11:55: REPETITION.** A part or a selection (inspector: REPEAT) repeats as a grid (rows x across, every N feet
 or metres, from where it is) or as a ring of N round the upright line through the view's centre (double-click to centre
