@@ -59,7 +59,7 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-06 (commit time below): BLOB DAVID, AND THE FUSION 360 GALLERY TEST.**
+**2026-12-06 17:12: BLOB DAVID, AND THE FUSION 360 GALLERY TEST.**
 - BLOB DAVID (BlobFit.swift; `--blob-david in.json out.json [blobs] [blend]`): the scan rebuilt from the modeler's own
   ellipsoids, blended "goop" (base-2 log-sum-exp: exactly associative, so the fit optimises exactly what renders, however
   the blobs are grouped). The GPU measures the scan's distance at ~470,000 points (new sdfProbeKernel / Renderer.sdfProbe);
