@@ -498,6 +498,14 @@ func runScenarios(outDir: URL) -> Bool {
         R.settings("haze along the horizon") { $0.haze = 0.012; $0.hazeHeight = 40; $0.hazeColor = "#d8b89a" }
         R.settings("thick haze, then clear again") { $0.haze = 0.2; $0.hazeHeight = 5 }
         R.settings("back to a light haze") { $0.haze = 0.012; $0.hazeHeight = 40 }
+        R.act("the platform in floor tiles") {
+            var t = MaterialDef("Terrace tiles", "#d8cbb0", Mat(rough: 0.7), pattern: "tiles", color2: "#5a5248", scale: 0.3)
+            t.id = "terrace"; R.state.addToLibrary(t, assignTo: R.state.doc.parts[0].id)
+        }
+        R.act("a mosaic on a column") {
+            var m = MaterialDef("Sea mosaic", "#2a6f8f", Mat(rough: 0.35), pattern: "mosaic", color2: "#c9e4ea", scale: 0.04)
+            m.id = "seamosaic"; R.state.addToLibrary(m, assignTo: R.state.doc.parts[1].id)
+        }
         R.state.camera.set(pos: [0, 1.6, 5.5], target: [-0.6, 1.4, -6]); R.keepCamera = true
     }
     scene("a big random scene") {

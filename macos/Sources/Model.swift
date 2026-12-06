@@ -276,7 +276,10 @@ struct Mat: Codable, Equatable {
 // part's own frame, so it moves and turns with the part), and up to four masked layers: another library material shown
 // where its mask says (edges, cavity, facing up or down, height, noise, everywhere), with a threshold and a softness (0 =
 // a hard line). On the GPU a layer's material uses its own base and pattern, not its own layers.
-let materialPatterns = ["none", "marble", "wood", "granite", "brushed", "hammered", "rust", "concrete", "checker", "noise"]
+// tiles and mosaic (2026-12-06) are laid on the face a surface turns toward (Shaders.metal surfaceDetail), so floors and
+// walls both tile; their size is the pattern scale, the second colour is the grout (tiles) or the other end of the tiles'
+// colours (mosaic)
+let materialPatterns = ["none", "marble", "wood", "granite", "brushed", "hammered", "rust", "concrete", "checker", "noise", "tiles", "mosaic"]
 let layerMasks = ["everywhere", "edges", "cavity", "facing up", "facing down", "height", "noise"]
 
 struct MaterialLayer: Codable, Equatable, Identifiable {

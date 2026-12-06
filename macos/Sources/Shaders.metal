@@ -595,6 +595,25 @@ void surfaceDetail(Ctx c, float3 p, thread float3& n, int idx, thread Mat& m) {
   }
   float4 e2 = c.parts[r + 2], e3 = c.parts[r + 3], e4 = c.parts[r + 4];
   int pat = int(e2.w + 0.5);
+  if (pat == 10 || pat == 11) {
+    // tiles (10) and mosaic (11): laid flat on the face the surface turns toward, in the part's own frame: its two axes
+    // across that face, divided by the tile size (the pattern scale). Grout: 6% of a tile, darker and rougher; each tile
+    // a little different in tone; a mosaic's rows are staggered and its tesserae take colours between the two.
+    float3 nl = float3(dot(T(c, idx, 2).xyz, n), dot(T(c, idx, 3).xyz, n), dot(T(c, idx, 4).xyz, n)), an = abs(nl);
+    float2 uv = (an.y >= an.x && an.y >= an.z) ? q.xz : (an.x >= an.z ? q.zy : q.xy);
+    uv /= max(e3.w, 1e-4);
+    if (pat == 11) uv.x += 0.5 * hash31(float3(floor(uv.y), 7.1, 3.3));
+    float2 cell = floor(uv), f = fract(uv);
+    float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
+    float grout = 1.0 - smoothstep(0.03, 0.045, edge);
+    float h1 = hash31(float3(cell, 1.7)), h2 = hash31(float3(cell, 9.3));
+    float3 tile = pat == 10 ? m.col * (0.92 + 0.16 * h1) : mix(m.col, e3.rgb, h1) * (0.85 + 0.3 * h2);
+    float3 groutCol = pat == 10 ? e3.rgb : 0.3 * (m.col + e3.rgb) * 0.5;
+    m.col = mix(tile, groutCol, grout);
+    m.rough = mix(m.rough, 0.95, grout);
+    m.metal *= 1.0 - grout;
+    return;
+  }
   if (pat > 0 && abs(e4.y) > 1e-5) {          // bump: the pattern's height, 5% of the feature size per unit
     float sc = max(e3.w, 1e-4), eps = 0.01, h0, hx, hy, hz;
     float3 x = q / sc;

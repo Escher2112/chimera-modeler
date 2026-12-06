@@ -679,6 +679,22 @@ enum Headless {
                 allOK = allOK && ok
                 state.doc.settings.haze = 0
             }
+            // tiles: white tiles 20 cm across with black grout, on a floor slab, in that glowing world: a tile's middle shows its
+            // white (about 1, give or take its 8% tone), a grout line its black (only the surface's own small shine)
+            do {
+                state.doc.lights = []
+                state.doc.materials = [MaterialDef("Tiles", "#ffffff", Mat(rough: 1), pattern: "tiles", color2: "#000000", scale: 0.2, id: "tl")]
+                state.doc.parts = [P("box") { $0.size = [3, 0.5, 3]; $0.pos = [0, -0.5, 0]; $0.material = "tl" }]
+                func at(_ x: Double, _ z: Double) -> Double {
+                    let v = renderer.ptProbe(ro: SIMD3(x, 1, z), rd: SIMD3(0, -1, 0), samples: 512) { u in u.flags.z = 3; u.flags.x = 0; u.powers.x = 0; u.powers.y = 1 }
+                    return Double(v.x + v.y + v.z) / 3
+                }
+                let tile = at(0.1, 0.1), grout = at(0.2, 0.1)
+                ok = tile > 0.75 && grout < 0.15
+                lines.append(String(format: "%@ tiles: a tile's middle %.3f (white), a grout line %.3f (black)", ok ? "ok  " : "FAIL", tile, grout))
+                allOK = allOK && ok
+                state.doc.materials = []
+            }
             // open water, calm, seen from straight above in that same glowing world: the surface reflects F = ((1.33-1)/(2.33))^2
             // of it, and the rest enters the matte body, which gives back its colour: F + (1 - F) x the colour (#808080)
             do {

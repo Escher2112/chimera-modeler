@@ -71,7 +71,12 @@ version for any computer.
   body. Self-test: calm water from above in a world glowing 1 = F + (1-F) colour, 0.2308 vs 0.2316.
 - Uniforms grew two float4 each (haze, hazeCol, water, waterCol): 3 x 64 + 22 x 16 bytes.
 - Scenario "an ocean at golden hour, in haze" (12 steps); all scenarios 25 / 758 / 0; self-test 129/129.
-- Not yet: tiles and mosaics (material patterns), goblets (a lathe shape), foam, a sun glitter path check.
+- **Tiles and mosaic** (material patterns 10 and 11; Shaders.metal surfaceDetail): laid on the face the surface turns
+  toward (the part's two axes across it), so floors and walls both tile; tile size = the pattern scale; grout 6% of a tile,
+  darker and rougher; tiles vary 8% in tone; a mosaic's rows are staggered and its tesserae take colours between the two.
+  Self-test: white tiles, black grout in a glowing world: a tile 0.937, a grout line 0.013. In the ocean scenario: a tiled
+  platform and a mosaic column.
+- Not yet: goblets (a lathe shape), foam, a sun glitter path check.
 
 **2026-12-06 11:55: REPETITION.** A part or a selection (inspector: REPEAT) repeats as a grid (rows x across, every N feet
 or metres, from where it is) or as a ring of N round the upright line through the view's centre (double-click to centre
