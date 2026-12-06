@@ -59,7 +59,7 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-06 (commit time below): NX-CLASS: SKETCH PLANES, SKETCH ON A FACE, SWEEP, LOFT.**
+**2026-12-06 15:50: NX-CLASS: SKETCH PLANES, SKETCH ON A FACE, SWEEP, LOFT.**
 - Sketch on the floor, facing front, from the side, or ON A FACE: Sketch > On a face, then click any part; the GPU's
   pick now returns the surface normal, the new sketch is placed on that plane (rotation built from the normal: the part's
   z lands on it within 0.00012 from any direction), in the same group right after the part, so Cut cuts into it.
