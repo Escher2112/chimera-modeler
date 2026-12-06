@@ -547,10 +547,15 @@ struct Settings: Codable, Equatable {
     var env = "studio", sunSize = 2.5, sunPower = 1.0, skyPower = 1.0, exposure = 1.0, bounces = 6.0, aperture = 0.0, maxSamples = 512.0
     var sunColor = "#fff7ec"                     // the sun's colour (#fff7ec is the white-gold it always was); warm it for golden hour
     var clouds = 0.0, cloudSize = 1.0, cloudSeed = 0.0   // clouds in the open-sky world: cover 0..1, size, which pattern
+    // haze (aerial perspective): how thick it is at the ground (per metre; 0 = none), the height over which it thins to a
+    // third, and its colour (what the haze itself glows with: the sky's light it scatters toward you)
+    var haze = 0.0, hazeHeight = 4.0, hazeColor = "#9aa7b8"
+    // the floor as open water to the horizon: its body's colour (deep water), and its waves (strength, size in metres)
+    var water = false, waterColor = "#0b2a33", waterWaves = 0.8, waterWaveSize = 1.5
     init() {}
     enum CodingKeys: String, CodingKey {
         case floor, floorY, floorColor, grid, shadows, ao, lightAz, lightEl, bg, res, env, sunSize, sunPower, skyPower, exposure, bounces, aperture, maxSamples
-        case sunColor, clouds, cloudSize, cloudSeed
+        case sunColor, clouds, cloudSize, cloudSeed, haze, hazeHeight, hazeColor, water, waterColor, waterWaves, waterWaveSize
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -565,6 +570,11 @@ struct Settings: Codable, Equatable {
         aperture = c.num(.aperture) ?? z.aperture; maxSamples = clampD((c.num(.maxSamples) ?? z.maxSamples).rounded(), 1, 100000)
         if let v = c.str(.sunColor), v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { sunColor = v.lowercased() }
         clouds = clampD(c.num(.clouds) ?? 0, 0, 1); cloudSize = clampD(c.num(.cloudSize) ?? 1, 0.05, 20); cloudSeed = c.num(.cloudSeed) ?? 0
+        haze = clampD(c.num(.haze) ?? 0, 0, 10); hazeHeight = clampD(c.num(.hazeHeight) ?? 4, 0.05, 10000)
+        if let v = c.str(.hazeColor), v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { hazeColor = v.lowercased() }
+        water = c.bool(.water) ?? false
+        if let v = c.str(.waterColor), v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { waterColor = v.lowercased() }
+        waterWaves = clampD(c.num(.waterWaves) ?? 0.8, 0, 3); waterWaveSize = clampD(c.num(.waterWaveSize) ?? 1.5, 0.05, 100)
     }
 }
 

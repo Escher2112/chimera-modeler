@@ -486,6 +486,20 @@ func runScenarios(outDir: URL) -> Bool {
         R.settings("night: no sun, a dim world") { $0.env = "dark"; $0.sunPower = 0; $0.skyPower = 0.05; $0.floorColor = "#8a8378"; $0.grid = false }
         R.state.camera.set(pos: [2.6, 1.5, 3.6], target: [-0.2, 1.4, -0.6]); R.keepCamera = true
     }
+    scene("an ocean at golden hour, in haze") {
+        R.add("box", [-1.4, 0.25, -2.5], [1.6, 0.25, 1.1], newObject: true) { $0.color = "#e2d6bc"; $0.mat.rough = 0.8; $0.name = "platform" }
+        R.add("cylinder", [-2.4, 1.55, -2.6], [0.18, 1.05, 0.18], newObject: true) { $0.color = "#ece6dc"; $0.name = "column" }
+        R.act("repeat the column: 2 across, 6 feet apart") { R.state.repeatGrid(rows: 1, cols: 2, dx: 1.8288, dz: 1) }
+        R.settings("open sky, sun low in the west") { $0.env = "sky"; $0.lightAz = 250; $0.lightEl = 9; $0.sunColor = "#ffc88a"; $0.clouds = 0.35 }
+        R.settings("the floor becomes open water") { $0.floor = true; $0.floorY = 0; $0.water = true }
+        R.settings("bigger waves") { $0.waterWaves = 1.4; $0.waterWaveSize = 3 }
+        R.settings("calm water") { $0.waterWaves = 0 }
+        R.settings("a little wind again, deep teal") { $0.waterWaves = 0.9; $0.waterWaveSize = 2; $0.waterColor = "#0b3a40" }
+        R.settings("haze along the horizon") { $0.haze = 0.012; $0.hazeHeight = 40; $0.hazeColor = "#d8b89a" }
+        R.settings("thick haze, then clear again") { $0.haze = 0.2; $0.hazeHeight = 5 }
+        R.settings("back to a light haze") { $0.haze = 0.012; $0.hazeHeight = 40 }
+        R.state.camera.set(pos: [0, 1.6, 5.5], target: [-0.6, 1.4, -6]); R.keepCamera = true
+    }
     scene("a big random scene") {
         var g = SystemRandomNumberGenerator()
         let lib = starterMaterials()

@@ -28,6 +28,10 @@ struct Uniforms {
   float4 gridX;       // x the margin every left-out part is at least that far beyond its cell
   int4 gridN;         // cells along x, y, z; w = 1 when the grid is in use
   float4 lights;      // x first light row in the parts buffer, y light count (Model.swift appendLights)
+  float4 haze;        // x thickness at the ground (per metre, 0 = none), y the height over which it thins to 1/e
+  float4 hazeCol;     // rgb: the haze's own light (linear)
+  float4 water;       // x 1 = the floor is open water, y wave strength, z wave size (metres)
+  float4 waterCol;    // rgb: the water body's colour (linear)
 };
 
 constant float PI = 3.14159265358979;
@@ -735,6 +739,25 @@ float3 PBRNeutralToneMapping(float3 color) {
 float3 toSRGB(float3 c) { return mix(c * 12.92, 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055, step(float3(0.0031308), c)); }
 float3 finish(Ctx c, float3 col) { return toSRGB(clamp(PBRNeutralToneMapping(max(col * c.U.powers.z, float3(0.0))), 0.0, 1.0)); }
 
+// ---------- haze (aerial perspective) ----------
+// Thickness sigma(y) = sigma0 exp(-y / H): thick at the ground, thinning with height. Along a ray from height y0 going up at
+// dy per unit, over a distance t, the optical depth is the integral of sigma: sigma0 H e^(-y0/H) (1 - e^(-t dy / H)) / dy
+// (and sigma0 e^(-y0/H) t when level). What reaches the eye: the scene times e^(-depth), plus the haze's own light times
+// the rest. A ray to the sky (t = infinity) going up crosses a finite depth (the zenith stays clear); one going level or down
+// is swallowed whole (the horizon fades into the haze).
+float hazeDepth(Ctx c, float3 ro, float3 rd, float t) {
+  float s0 = c.U.haze.x, H = max(c.U.haze.y, 1e-3), dy = rd.y;
+  float base = s0 * exp(-ro.y / H);
+  if (abs(dy) < 1e-5) return t > 1e8 ? 1e9 : base * t;
+  if (t > 1e8) return dy > 0.0 ? base * H / dy : 1e9;
+  return base * H * (1.0 - exp(-t * dy / H)) / dy;
+}
+float3 applyHaze(Ctx c, float3 col, float3 ro, float3 rd, float t) {
+  if (c.U.haze.x <= 0.0) return col;
+  float T = exp(-min(hazeDepth(c, ro, rd, t), 80.0));
+  return col * T + c.U.hazeCol.rgb * (1.0 - T);
+}
+
 // ---------- the studio view ----------
 float softShadow(Ctx c, float3 ro, float3 rd, float k) {
   if (c.U.counts.z <= 0 || c.U.bound.w <= 0.0) return 1.0;
@@ -894,7 +917,32 @@ float3 shadePart(Ctx c, float3 p, float3 n, float3 rd, Mat m) {
   return col;
 }
 
+float fresnelDielectric(float cosi, float eta);
+// Open water's waves: ten wave trains, wavelengths from 4x the wave size down to a tenth of it, each as steep for its size
+// (height 1.2% of its length), mostly running with one wind (spread +-0.55 rad round it). A train shorter than a few
+// pixels at this distance fades out (foot = one pixel's width there), so far water doesn't shimmer.
+float3 waterNormal(Ctx c, float3 p, float foot) {
+  float2 g = float2(0.0), x = p.xz;
+  float size = max(c.U.water.z, 0.05);
+  for (int i = 0; i < 10; i++) {
+    float fi = float(i);
+    float L = size * 4.0 * pow(0.68, fi), k = 2.0 * PI / L, amp = 0.012 * L;
+    float ang = 0.35 + 0.55 * sin(fi * 4.08);
+    float2 d = float2(cos(ang), sin(ang));
+    float fade = smoothstep(4.0 * foot, 8.0 * foot, L);
+    g += fade * amp * k * d * cos(k * dot(d, x) + fi * 1.3);
+  }
+  return normalize(float3(-g.x * c.U.water.y, 1.0, -g.y * c.U.water.y));
+}
 float3 shadeFloor(Ctx c, float3 p, float3 rd, float t, float fwv) {
+  if (c.U.water.x > 0.5) {                               // open water: the sky mirrored by Fresnel over the deep colour
+    float3 n = waterNormal(c, p, c.U.res.z * t), r = reflect(rd, n);
+    r.y = abs(r.y);
+    float F = fresnelDielectric(clamp(dot(-rd, n), 0.0, 1.0), 1.0 / 1.33);
+    float3 L = normalize(c.U.lightDir.xyz);
+    float3 body = c.U.waterCol.rgb * (float3(0.30, 0.33, 0.40) * c.U.powers.y + max(L.y, 0.0) * keyCol(c) * c.U.powers.x);
+    return mix(body, envSky(c, r), F);
+  }
   float3 alb = floorAlbedo(c, p.xz, fwv);
   float3 L = normalize(c.U.lightDir.xyz);
   float sh = 1.0, ao = 1.0;
@@ -964,9 +1012,10 @@ fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buff
   if (U.lights.y > 0.5) {                                 // a bulb or panel in front of everything else
     float tE; int kE;
     float3 Le = emitterHit(c, ro, rd, h.tHit > 0.0 ? h.tHit : (h.tFloor > 0.0 ? h.tFloor : 1e9), tE, kE);
-    if (any(Le > 0.0)) return float4(finish(c, Le), 1.0);
+    if (any(Le > 0.0)) return float4(finish(c, applyHaze(c, Le, ro, rd, tE)), 1.0);
   }
   float3 col;
+  float tSeen = h.tHit > 0.0 ? h.tHit : (h.tFloor > 0.0 ? h.tFloor : 1e9);
   if (h.tHit > 0.0) {
     float3 p = ro + rd * h.tHit;
     Mat m; int idx;
@@ -984,11 +1033,11 @@ fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buff
     float3 p = ro + rd * h.tFloor;
     float2 fwv = fwidth(p.xz);
     col = shadeFloor(c, p, rd, h.tFloor, max(fwv.x, fwv.y));
-    col += floorAlbedo(c, p.xz, max(fwv.x, fwv.y)) * causticAt(P, caus, p.xz) * (1.0 / 3.0) * (1.0 - clamp(1.0 - exp(-0.035 * h.tFloor), 0.0, 1.0));
+    if (U.water.x < 0.5) col += floorAlbedo(c, p.xz, max(fwv.x, fwv.y)) * causticAt(P, caus, p.xz) * (1.0 / 3.0) * (1.0 - clamp(1.0 - exp(-0.035 * h.tFloor), 0.0, 1.0));
   } else {
     col = envSky(c, rd) * U.powers.w;
   }
-  return float4(finish(c, col), 1.0);
+  return float4(finish(c, applyHaze(c, col, ro, rd, tSeen)), 1.0);
 }
 
 // picking: one ray, answer (part row | -1 nothing | -2 floor, hit x, y, z)
@@ -1209,6 +1258,8 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
   // otherwise lastPdf is how likely the last bounce was to send it this way (for the weights, multiple importance sampling)
   bool inside = false, lastDelta = true, covered = false;
   float lastPdf = 0.0;
+  float3 ro0 = ro, rd0 = rd;
+  float tFirst = 1e9;                                    // how far the camera's first stretch went (the haze lies along it)
   float pSun = 1.0 / (2.0 * PI * max(1.0 - c.U.lightDir.w, 1e-7));   // the sun's light sampling: uniform over its disc
   float3 sd = normalize(c.U.lightDir.xyz);
   float floorY = c.U.floorCol.w;
@@ -1232,6 +1283,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       if (any(Le > 0.0)) {
         if (gA.w == 0.0) { gA = float4(1.0, 1.0, 1.0, 1.0); gB = float4(-rd, travelled + tE); }
         L += thr * Le * (lastDelta ? 1.0 : misW(lastPdf, lightPdfHit(c, kE, ro, rd, tE)));
+        if (b == 0) tFirst = tE;
         break;
       }
     }
@@ -1246,10 +1298,30 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
     }
     bool isFloor = tH < 0.0;
     float t = isFloor ? tF : tH;
+    if (b == 0) tFirst = t;
     float3 p = ro + rd * t;
     if (inside) { Mat md; int i2; mapM(c, ro, md, i2); thr *= pow(max(md.col, float3(0.002)), float3(t * P.b.w)); }
     Mat m; float3 n;
-    if (isFloor) {
+    bool waterBody = false;                              // under open water's surface: a purely matte body of its colour
+    if (isFloor && c.U.water.x > 0.5) {
+      // Open water: with the chance F (Fresnel, IOR 1.33, on the wave's own normal) the ray bounces off the surface (a
+      // mirror; a wave can't send it under, so it is kept going up); otherwise it enters the body, which glows with the
+      // light it gets, by its colour. Grazing rays nearly always bounce: the horizon is the sky, mirrored.
+      float3 nw = waterNormal(c, p, max(c.U.res.z * t, 1e-4));
+      float F = fresnelDielectric(clamp(dot(-rd, nw), 0.0, 1.0), 1.0 / 1.33);
+      travelled += t;
+      if (gA.w == 0.0) { gA = float4(max(c.U.waterCol.rgb, float3(0.02)), 1.0); gB = float4(0.0, 1.0, 0.0, travelled); }
+      if (rnd(seed) < F) {
+        rd = reflect(rd, nw); rd.y = abs(rd.y); rd = normalize(rd);
+        ro = p + float3(0.0, 1.0, 0.0) * max(2e-3, c.U.res.z * t);
+        lastDelta = true; covered = false;
+        continue;
+      }
+      travelled -= t;                                    // counted again below, with the body
+      n = float3(0.0, 1.0, 0.0);
+      m = Mat{c.U.waterCol.rgb, 1.0, 0.0, 0.0, 1.33, 0.0, 0.0, 0.0, 1.0};
+      waterBody = true;
+    } else if (isFloor) {
       n = float3(0.0, 1.0, 0.0);
       m = Mat{floorAlbedo(c, p.xz, c.U.res.z * t * 1.5), 1.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 1.0};
       L += thr * m.col / PI * causticAt(P, caus, p.xz);
@@ -1296,8 +1368,8 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       }
     }
     float3 F0 = mix(float3(0.04), m.col, m.metal);
-    float3 Fv = F0 + (1.0 - F0) * pow(1.0 - NoV, 5.0);
-    float pSpec = m.metal > 0.999 ? 1.0 : clamp(max(Fv.r, max(Fv.g, Fv.b)) * (1.0 - m.metal) + m.metal, 0.06, 0.94);
+    float3 Fv = waterBody ? float3(0.0) : F0 + (1.0 - F0) * pow(1.0 - NoV, 5.0);
+    float pSpec = waterBody ? 0.0 : (m.metal > 0.999 ? 1.0 : clamp(max(Fv.r, max(Fv.g, Fv.b)) * (1.0 - m.metal) + m.metal, 0.06, 0.94));
     float3 diffAlb = m.col * (1.0 - m.metal) * (1.0 - Fv);
     if (!isFloor && P.hash.y > 0.0) {                    // the hit is up to a pixel's width off the surface: step back onto it first
       float3 ps = p - nf * max(mapD(c, p), 0.0);
@@ -1307,6 +1379,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
     // a perfect mirror lobe (roughness about 0.045 or less) is never found by aiming at a light: it stays pure reflection.
     // (Before 2026-12-06 everything smoother than roughness 0.2 counted as a mirror, and small lights came out grainy.)
     bool delta = a <= 0.0021;
+    bool specOn = !delta && !waterBody;                  // the matte water body has no shiny lobe of its own
     // sunlight onto a smooth metal that a photon-mapped surface already received by this mirror: don't count it twice
     bool sunInMap = covered && m.metal > 0.5 && m.rough < 0.2;
     if (c.U.powers.x > 0.0 && env != 3 && (pSpec < 1.0 || !delta) && !sunInMap) {
@@ -1314,13 +1387,13 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       float cw = dot(nf, ws);
       if (cw > 0.0 && !occluded(c, p + nf * eps, ws)) {
         float3 f = diffAlb / PI;
-        if (!delta) {
+        if (specOn) {
           float3 hh = normalize(ws + wo);
           float NoH = max(dot(nf, hh), 0.0), a2 = a * a, dd = NoH * NoH * (a2 - 1.0) + 1.0;
           float3 Fh = F0 + (1.0 - F0) * pow(1.0 - clamp(dot(ws, hh), 0.0, 1.0), 5.0);
           f += Fh * (a2 / (PI * dd * dd)) * smithG1(NoV, a) * smithG1(cw, a) / (4.0 * NoV * cw);
         }
-        L += thr * f * cw * sunIrr(c) * misW(pSun, bsdfPdf(nf, wo, ws, a, pSpec, !delta));
+        L += thr * f * cw * sunIrr(c) * misW(pSun, bsdfPdf(nf, wo, ws, a, pSpec, specOn));
       }
     }
     if (c.U.lights.y > 0.5 && (pSpec < 1.0 || !delta)) {   // the scene's lights, the same way as the sun
@@ -1329,13 +1402,13 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       float cw = dot(nf, wl);
       if (cw > 0.0 && any(El > 0.0)) {
         float3 f = diffAlb / PI;
-        if (!delta) {
+        if (specOn) {
           float3 hh = normalize(wl + wo);
           float NoH = max(dot(nf, hh), 0.0), a2 = a * a, dd = NoH * NoH * (a2 - 1.0) + 1.0;
           float3 Fh = F0 + (1.0 - F0) * pow(1.0 - clamp(dot(wl, hh), 0.0, 1.0), 5.0);
           f += Fh * (a2 / (PI * dd * dd)) * smithG1(NoV, a) * smithG1(cw, a) / (4.0 * NoV * cw);
         }
-        L += thr * f * cw * El * (mis ? misW(pl, bsdfPdf(nf, wo, wl, a, pSpec, !delta)) : 1.0);
+        L += thr * f * cw * El * (mis ? misW(pl, bsdfPdf(nf, wo, wl, a, pSpec, specOn)) : 1.0);
       }
     }
     if (rnd(seed) < pSpec) {
@@ -1348,14 +1421,14 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       thr *= F * smithG1(NoL, a) / pSpec;
       rd = wi;
       lastDelta = delta;
-      lastPdf = bsdfPdf(nf, wo, wi, a, pSpec, !delta);
+      lastPdf = bsdfPdf(nf, wo, wi, a, pSpec, specOn);
       if (!(m.metal > 0.5 && m.rough < 0.2)) covered = false;   // the photons' mirrors are smooth metals only
     } else {
       rd = cosineSample(nf, seed);
       thr *= diffAlb / (1.0 - pSpec);
       lastDelta = false;
-      lastPdf = bsdfPdf(nf, wo, rd, a, pSpec, !delta);
-      covered = isFloor ? P.recv.w > 0.0 : P.hash.y > 0.0;
+      lastPdf = bsdfPdf(nf, wo, rd, a, pSpec, specOn);
+      covered = waterBody ? false : (isFloor ? P.recv.w > 0.0 : P.hash.y > 0.0);
     }
     ro = p + nf * eps;
     if (b >= 3) {
@@ -1364,7 +1437,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       thr /= q;
     }
   }
-  return L;
+  return applyHaze(c, L, ro0, rd0, tFirst);
 }
 
 kernel void ptKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], constant PTParams& P [[buffer(2)]],

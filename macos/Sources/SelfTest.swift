@@ -662,6 +662,36 @@ enum Headless {
                 lines.append(String(format: "%@ sun (MIS): overhead on white matte: radiance got %.4f want %.4f", ok ? "ok  " : "FAIL", gotS, wantS))
                 allOK = allOK && ok
             }
+            // haze, against its own formula: in a world that glows 1 everywhere, with haze 0.3 per metre at the ground thinning over
+            // 2 m and coloured #808080 (0.2159 linear): a level ray into the sky is swallowed (the haze's colour); a ray straight
+            // up from 1 m crosses depth 0.3 x 2 x e^-0.5 = 0.3639, so it shows e^-0.3639 of the world plus the rest in haze
+            do {
+                state.doc.parts = []; state.doc.lights = []
+                state.doc.settings.haze = 0.3; state.doc.settings.hazeHeight = 2; state.doc.settings.hazeColor = "#808080"
+                func hz(_ rd: SIMD3<Double>) -> Double {
+                    let v = renderer.ptProbe(ro: SIMD3(0, 1, 0), rd: rd, samples: 64) { u in u.flags.z = 3; u.flags.x = 0; u.powers.x = 0; u.powers.y = 1 }
+                    return Double(v.x + v.y + v.z) / 3
+                }
+                let hc = Double(hexToLinear("#808080").x), T = exp(-0.3 * 2 * exp(-0.5))
+                let level = hz(SIMD3(1, 0, 0)), up = hz(SIMD3(0, 1, 0))
+                ok = abs(level - hc) < 1e-3 && abs(up - (T + hc * (1 - T))) < 1e-3
+                lines.append(String(format: "%@ haze: level into the sky %.4f (want its colour %.4f); straight up %.4f (want %.4f)", ok ? "ok  " : "FAIL", level, hc, up, T + hc * (1 - T)))
+                allOK = allOK && ok
+                state.doc.settings.haze = 0
+            }
+            // open water, calm, seen from straight above in that same glowing world: the surface reflects F = ((1.33-1)/(2.33))^2
+            // of it, and the rest enters the matte body, which gives back its colour: F + (1 - F) x the colour (#808080)
+            do {
+                state.doc.parts = []; state.doc.lights = []
+                state.doc.settings.floor = true; state.doc.settings.floorY = 0; state.doc.settings.water = true
+                state.doc.settings.waterWaves = 0; state.doc.settings.waterColor = "#808080"
+                let v = renderer.ptProbe(ro: SIMD3(0, 1, 0), rd: SIMD3(0, -1, 0), samples: 8192) { u in u.flags.z = 3; u.flags.x = 1; u.powers.x = 0; u.powers.y = 1 }
+                let got = Double(v.x + v.y + v.z) / 3, F = pow(0.33 / 2.33, 2), albedo = Double(hexToLinear("#808080").x), want = F + (1 - F) * albedo
+                ok = abs(got / want - 1) < 0.015
+                lines.append(String(format: "%@ open water, calm, from above in a glowing world: got %.4f want F + (1-F) colour = %.4f", ok ? "ok  " : "FAIL", got, want))
+                allOK = allOK && ok
+                state.doc.settings.water = false; state.doc.settings.floor = false
+            }
             // (10 W: a sample is capped at the firefly limit, 20, and a 100 W panel seen head-on is 31.8; both are pure white)
             panel.visible = true; panel.power = 10
             let seen = probe([panel], ro: SIMD3(0, 1, 0), rd: SIMD3(0, 1, 0), samples: 64)

@@ -402,6 +402,13 @@ struct SceneInspector: View {
                                                        set: { state.doc.settings.floorColor = $0.hex }), supportsOpacity: false)
         toggle("Grid lines", \.grid)
         NumberRow(label: "Floor height", value: sb(\.floorY), range: -2...2, commit: state.commit)
+        toggle("The floor is open water (an ocean to the horizon)", \.water)
+        if state.doc.settings.water {
+            ColorPicker("Water colour", selection: Binding(get: { Color(hex: state.doc.settings.waterColor) }, set: { state.doc.settings.waterColor = $0.hex; state.commit() }),
+                        supportsOpacity: false).help("the deep water's own colour; the surface mirrors the sky over it")
+            NumberRow(label: "Waves", value: sb(\.waterWaves), range: 0...2, hard: 0...3, digits: 2, commit: state.commit)
+            NumberRow(label: "Wave size", value: sb(\.waterWaveSize), range: 0.2...10, hard: 0.05...100, digits: 2, tip: "metres", commit: state.commit)
+        }
         toggle("Shadows", \.shadows)
         toggle("Contact shading", \.ao)
         NumberRow(label: "Light angle", value: sb(\.lightAz), range: 0...360, digits: 0, commit: state.commit)
@@ -420,6 +427,14 @@ struct SceneInspector: View {
             NumberRow(label: "Cloud pattern", value: sb(\.cloudSeed), range: 0...20, hard: -1000...1000, digits: 0, tip: "a different sky", commit: state.commit)
         }
         NumberRow(label: "Background", value: sb(\.bg), range: 0.2...3, hard: 0...10, digits: 2, commit: state.commit)
+        NumberRow(label: "Haze", value: sb(\.haze), range: 0...0.5, hard: 0...10, digits: 3,
+                  tip: "aerial perspective: how thick the air is at the ground (0 = clear); far things fade into the haze's colour", commit: state.commit)
+        if state.doc.settings.haze > 0 {
+            NumberRow(label: "Haze height", value: sb(\.hazeHeight), range: 0.5...50, hard: 0.05...10000, digits: 1,
+                      tip: "metres over which the haze thins with height (the sky overhead stays clear)", commit: state.commit)
+            ColorPicker("Haze colour", selection: Binding(get: { Color(hex: state.doc.settings.hazeColor) }, set: { state.doc.settings.hazeColor = $0.hex; state.commit() }),
+                        supportsOpacity: false)
+        }
         Picker("Sharpness", selection: Binding(get: { state.doc.settings.res }, set: { state.doc.settings.res = $0; state.commit() })) {
             Text("Fast (0.75×)").tag(0.75); Text("Normal (1×)").tag(1.0); Text("Sharp (1.5×)").tag(1.5); Text("Retina (2×)").tag(2.0)
         }

@@ -59,6 +59,20 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 12:20: HAZE AND THE OCEAN (scene builders from the 2026-12-05 list).**
+- **Haze** (settings haze, hazeHeight, hazeColor; Shaders.metal hazeDepth / applyHaze): thickness sigma0 e^(-y/H) along
+  the camera's first stretch, integrated exactly; what reaches the eye is the scene x e^(-depth) plus the haze's colour
+  for the rest. Level and downward rays to the sky are swallowed (the horizon fades), upward ones cross a finite depth (the
+  zenith stays clear). Both views. Self-test: level ray = the haze colour, straight up = e^-0.3639 world + rest haze, exact.
+- **Open water** (settings water, waterColor, waterWaves, waterWaveSize; the floor becomes an ocean to the horizon): with
+  chance F (Fresnel, IOR 1.33, on the wave normal) a ray bounces off the surface (kept going up), else it enters a purely
+  matte body of the water's colour (no shine of its own: the surface is the shine). Ten wind-driven wave trains, 4x to a
+  tenth of the wave size, short ones fading where they'd be under a few pixels. Studio view: sky by Fresnel over the
+  body. Self-test: calm water from above in a world glowing 1 = F + (1-F) colour, 0.2308 vs 0.2316.
+- Uniforms grew two float4 each (haze, hazeCol, water, waterCol): 3 x 64 + 22 x 16 bytes.
+- Scenario "an ocean at golden hour, in haze" (12 steps); all scenarios 25 / 758 / 0; self-test 129/129.
+- Not yet: tiles and mosaics (material patterns), goblets (a lathe shape), foam, a sun glitter path check.
+
 **2026-12-06 11:55: REPETITION.** A part or a selection (inspector: REPEAT) repeats as a grid (rows x across, every N feet
 or metres, from where it is) or as a ring of N round the upright line through the view's centre (double-click to centre
 there), each copy turned to face the centre the same way. Each copy is its own object (neighbours never melt together)

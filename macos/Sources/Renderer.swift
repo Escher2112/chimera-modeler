@@ -31,6 +31,10 @@ struct Uniforms {
     var gridX = SIMD4<Float>.zero                      // x margin
     var gridN = SIMD4<Int32>.zero                      // cells per axis, w = 1 when on
     var lights = SIMD4<Float>.zero         // x first light row in the parts buffer, y light count (appendLights)
+    var haze = SIMD4<Float>.zero           // x thickness at the ground (per metre), y the height it thins over; colour (linear) in hazeCol
+    var hazeCol = SIMD4<Float>.zero
+    var water = SIMD4<Float>.zero          // x 1 = the floor is open water, y wave strength, z wave size
+    var waterCol = SIMD4<Float>.zero       // rgb: the water body's colour (linear)
 }
 // Must match `struct PTParams` in Shaders.metal (6 x 16 bytes).
 struct PTParams {
@@ -156,7 +160,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         dd.usage = [.shaderRead, .shaderWrite]
         guard let dt = dev.makeTexture(descriptor: dd) else { return nil }
         dummyAux = dt
-        precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 18 * 16, "Uniforms layout changed: update Shaders.metal too")
+        precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 22 * 16, "Uniforms layout changed: update Shaders.metal too")
         precondition(MemoryLayout<PTParams>.stride == 6 * 16, "PTParams layout changed: update Shaders.metal too")
         precondition(MemoryLayout<MeshInfoGPU>.stride == 112, "MeshInfoGPU layout changed: update MeshInfo in Shaders.metal too")
         super.init()
@@ -236,6 +240,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             u.gridN = SIMD4(grid.dims.x, grid.dims.y, grid.dims.z, 1)
         }
         u.lights = SIMD4(Float(lightInfo.first), Float(lightInfo.count), 0, 0)
+        let hc = hexToLinear(s.hazeColor)
+        u.haze = SIMD4(Float(s.haze), Float(s.hazeHeight), 0, 0); u.hazeCol = SIMD4(hc.x, hc.y, hc.z, 0)
+        let wc = hexToLinear(s.waterColor)
+        u.water = SIMD4(s.water ? 1 : 0, Float(s.waterWaves), Float(s.waterWaveSize), 0); u.waterCol = SIMD4(wc.x, wc.y, wc.z, 0)
         return u
     }
 
