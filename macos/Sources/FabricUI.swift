@@ -12,9 +12,10 @@ extension AppState {
         f(&s)
         doc.parts[i].fabric = s
     }
-    // Put the dent (and the ripples' centre) under another part, then drop that part onto the tiles: it comes to rest on
-    // their tops as a ball would (a sphere by its radius, anything else by its half height). The sums are done in the
-    // sheet's own frame, so a moved or turned sheet works too.
+    // Put a dent under another part (each part gets its own; the first dent is also where ripples spread from), then drop
+    // that part onto the tiles: it comes to rest on their tops as a ball would (a sphere by its radius, anything else by
+    // its half height). The sums are done in the sheet's own frame, so a moved or turned sheet works too. Resting several
+    // parts: rest each once, then each again, so every ball also feels its neighbours' dents.
     func restOnFabric(_ partId: String, fabric fabricId: String) {
         guard let fi = doc.parts.firstIndex(where: { $0.id == fabricId }), let pi = doc.parts.firstIndex(where: { $0.id == partId }),
               fi != pi, doc.parts[fi].type == "fabric" else { return }
@@ -24,12 +25,23 @@ extension AppState {
                         R[0][1] * rel.x + R[1][1] * rel.y + R[2][1] * rel.z,
                         R[0][2] * rel.x + R[1][2] * rel.y + R[2][2] * rel.z)
         var spec = fab.fabric ?? FabricSpec()
-        spec.sagAt = [r4(loc.x), r4(loc.z)]
-        doc.parts[fi].fabric = spec
         let p = doc.parts[pi]
         let radius = p.type == "sphere" ? p.size[0] : restHeight(p.type, p.size)
-        let y = fabricRestHeight(spec, size: fab.size, x: spec.sagAt[0], z: spec.sagAt[1], radius: radius)
-        let l = SIMD3(spec.sagAt[0], y, spec.sagAt[1])
+        let at = [r4(loc.x), r4(loc.z)]
+        // its own dent: the one it already has moves under it; else the first dent if no part has it yet; else a new one,
+        // sized to the ball (a sixth of its radius deep, 1.3 radii wide)
+        if spec.dentParts.count != spec.dents.count { spec.dentParts = spec.dents.indices.map { $0 < spec.dentParts.count ? spec.dentParts[$0] : "" } }
+        if spec.sagPart == partId || spec.sagPart.isEmpty {
+            spec.sagAt = at; spec.sagPart = partId
+            if spec.sag == 0 { spec.sag = r4(radius / 6); spec.sagRadius = r4(radius * 1.3) }
+        } else if let k = spec.dentParts.firstIndex(of: partId) {
+            spec.dents[k][0] = at[0]; spec.dents[k][1] = at[1]
+        } else if spec.dents.count < 8 {
+            spec.dents.append([at[0], at[1], r4(radius / 6), r4(radius * 1.3)]); spec.dentParts.append(partId)
+        }
+        doc.parts[fi].fabric = spec
+        let y = fabricRestHeight(spec, size: fab.size, x: at[0], z: at[1], radius: radius)
+        let l = SIMD3(at[0], y, at[1])
         let w = SIMD3(R[0][0] * l.x + R[0][1] * l.y + R[0][2] * l.z, R[1][0] * l.x + R[1][1] * l.y + R[1][2] * l.z, R[2][0] * l.x + R[2][1] * l.y + R[2][2] * l.z)
         doc.parts[pi].pos = [r4(fab.pos[0] + w.x), r4(fab.pos[1] + w.y), r4(fab.pos[2] + w.z)]
         commit()

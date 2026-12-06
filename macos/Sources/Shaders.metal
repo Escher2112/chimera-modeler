@@ -238,8 +238,10 @@ float3 mirrorP(float3 p, float3 c, int m) {
 // Block rows (fabricGPU): F0 pitch, tile (strand) half size, corner radius, edge rounding; F1 wave kind, height, wavenumber,
 // direction; F2 dent centre x, z, depth, radius; F3 hole half size, slab, L, hole corner radius; F4 pattern (0 tiles,
 // 1 weave), the weave's rise and dip.
-// The surface's height at the sheet's own (x, z) and its slope g: the same maths as Model.swift fabricHeight.
-float fabricH(float4 F1, float4 F2, float2 x, thread float2& g) {
+// The surface's height at the sheet's own (x, z) and its slope g: the same maths as Model.swift fabricHeight. B is the
+// part's block (B[1] the wave, B[2] the first dent, B[4].z how many more dents follow from B[5]).
+float fabricH(device const float4* B, float2 x, thread float2& g) {
+  float4 F1 = B[1], F2 = B[2];
   float h = 0.0;
   g = float2(0.0);
   int kind = int(F1.x + 0.5);
@@ -266,11 +268,14 @@ float fabricH(float4 F1, float4 F2, float2 x, thread float2& g) {
     h = amp * cos(k * r) * e;
     g = amp * e * (-k * sin(k * r) - cos(k * r) / D) * dd / r;
   }
-  if (F2.z != 0.0) {                                 // the dent
-    float2 dd = x - F2.xy;
-    float R2 = F2.w * F2.w, e = exp(-dot(dd, dd) / R2);
-    h -= F2.z * e;
-    g += F2.z * 2.0 * e / R2 * dd;
+  int nd = int(B[4].z + 0.5);
+  for (int m = -1; m < nd; m++) {                    // the dents: the first, then the others
+    float4 D = m < 0 ? F2 : B[5 + m];
+    if (D.z == 0.0) continue;
+    float2 dd = x - D.xy;
+    float R2 = D.w * D.w, e = exp(-dot(dd, dd) / R2);
+    h -= D.z * e;
+    g += D.z * 2.0 * e / R2 * dd;
   }
   return h;
 }
@@ -290,12 +295,12 @@ float tileDist(float2 uw, float v, float4 F0, float4 F3, float ht) {
 // opposite; each a rounded ribbon (half width F0.y, half thickness s.y, edges F0.w), measured upright on its own slope.
 // The map to surface coordinates is close to, not exactly, a distance-keeping one: the 0.8 keeps the steps short of it.
 float rbox2(float2 p, float2 b, float r) { float2 q = abs(p) - b + r; return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r; }
-float weaveDist(float3 q, float3 s, float h, float2 g, float4 F0, float4 F1, float4 F2, float4 F4) {
+float weaveDist(device const float4* B, float3 q, float3 s, float h, float2 g, float4 F0, float4 F4) {
   float p = F0.x, hw = F0.y, re = F0.w, ht = s.y, a = F4.y, k = PI / p;
   float L = sqrt(1.0 + dot(g, g));
   float w = (q.y - h) / L;
   float2 uv = q.xz + w * g / L, g2;
-  float h2 = fabricH(F1, F2, uv, g2);
+  float h2 = fabricH(B, uv, g2);
   w = dot(q - float3(uv.x, h2, uv.y), normalize(float3(-g2.x, 1.0, -g2.y)));
   int2 n = int2(floor(s.xz / p + 1e-4));
   float2 ends = float2(n) * p + hw;                   // where the strands stop
@@ -320,13 +325,14 @@ float weaveDist(float3 q, float3 s, float h, float2 g, float4 F0, float4 F1, flo
 // distance to the nine tiles around q; any other tile is at least a pitch away across, farther than one of these.
 float fabricDist(Ctx c, int i, float3 q, float3 s) {
   int r = int(T(c, i, 7).x + 0.5);
-  float4 F0 = c.parts[r], F1 = c.parts[r + 1], F2 = c.parts[r + 2], F3 = c.parts[r + 3], F4 = c.parts[r + 4];
+  device const float4* B = c.parts + r;
+  float4 F0 = B[0], F3 = B[3], F4 = B[4];
   float pitch = F0.x;
   float2 g;
-  float h = fabricH(F1, F2, q.xz, g);
+  float h = fabricH(B, q.xz, g);
   float far = max((abs(q.y - h) - F3.y) / F3.z, length(max(abs(q.xz) - (s.xz + pitch), float2(0.0))));
   if (far > 0.5 * pitch) return far;
-  if (F4.x > 0.5) return weaveDist(q, s, h, g, F0, F1, F2, F4);
+  if (F4.x > 0.5) return weaveDist(B, q, s, h, g, F0, F4);
   int2 n = int2(floor(s.xz / pitch + 1e-4));        // tiles run from -n to n
   int2 b = clamp(int2(round(q.xz / pitch)), -n, n);
   float d = 1e9;
@@ -334,7 +340,7 @@ float fabricDist(Ctx c, int i, float3 q, float3 s) {
     int2 t = b + int2(k, j);
     if (abs(t.x) > n.x || abs(t.y) > n.y) continue;
     float2 cxz = float2(t) * pitch, gt;
-    float hc = fabricH(F1, F2, cxz, gt);
+    float hc = fabricH(B, cxz, gt);
     float3 nrm = normalize(float3(-gt.x, 1.0, -gt.y)), t1 = normalize(float3(1.0, gt.x, 0.0)), t2 = cross(t1, nrm);
     float3 dv = q - float3(cxz.x, hc, cxz.y);
     d = min(d, tileDist(float2(dot(dv, t1), dot(dv, t2)), dot(dv, nrm), F0, F3, s.y));

@@ -93,6 +93,10 @@ final class AppState: ObservableObject {
     @Published var fileURL: URL?
     @Published var dirty = false
     @Published var showCutters = true { didSet { touch() } }
+    // the photographer's guides drawn over the view (never into an exported or rendered picture); Composition.swift has the
+    // same lines for agents (--frame)
+    struct Guides: Equatable { var thirds = false, golden = false, diagonals = false, centre = false, horizon = false, vanishing = false, wallpaper = false }
+    @Published var guides = Guides() { didSet { touch() } }
     @Published var status = ""
     @Published var canUndo = false
     @Published var canRedo = false

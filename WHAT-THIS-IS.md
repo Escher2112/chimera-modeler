@@ -59,6 +59,26 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 10:20: COMPOSING LIKE A PHOTOGRAPHER; DENTS FOR EVERY BALL; GUIDES IN THE VIEW.**
+- **Asked for:** think like a photographer on every render (the first background was barely off centre), and bake the
+  rules into the app so an agent is told them; toggles in the view for the rule of thirds, eye line, vanishing points.
+- **The rendering guide** (Composition.swift renderingGuide; `--guide`; docs/RENDERING-GUIDE.md is generated from it):
+  how to render from the command line, then the rules: thirds, odds, triangles, leading lines, visual weight and balance,
+  negative space, edges and mergers, depth; three-point and low-key light, glass and caustics, metal; colour; desktop
+  backgrounds (menu bar, Dock, icons); how to work (preview, one change at a time, `--frame` before a final).
+- **The framing check** (`--frame scene.json --size WxH [--wallpaper]`): where every subject lands (thirds lines and
+  points, sizes in frame heights), balance, edges, mergers, even counts, equal sizes, the horizon; plain warnings.
+- **Placing by the picture** (`--settle ... --part NAME --at 0.333,0.667 ... --size WxH`): moves a part to where it shows at
+  that spot of the picture and rests it on the fabric; lands within 0.001 frame heights.
+- **Dents for every ball** (FabricSpec `dents` + `sagPart` / `dentParts`): each part rested on a fabric gets its own dent
+  (the first dent, then up to 8 more); resting it again moves its own dent. GPU block = 5 rows + one per extra dent.
+- **Guides over the view** (toolbar grid button, G for thirds): rule of thirds, golden ratio, diagonals, centre, horizon
+  (eye level), vanishing points of the world's axes with a fan of perspective lines, the desktop's menu bar, Dock and
+  icon column. Drawn as lines one unit in front of the camera; never in an exported or rendered picture.
+- **Checks:** self-test 116/116 (three dents: shader vs CPU tile tops), scenarios 22 scenes, 699 steps, 0 problems.
+- **Background:** tools/backgrounds/three_balls.py: blue on the lower-left thirds point, amber on the upper-right, a small
+  violet one closing the triangle, each in its own dent, on a deeper swell of woven platinum (or tiles).
+
 **2026-12-06 09:55: THE WEAVE.** The fabric can be `pattern: "weave"`: strands over and under (plain weave), the same idea
 as CGMatter's woven-basket method in Blender (the Tissue add-on puts one woven square on every face of a surface). Here a
 point is moved into the surface's own coordinates (its foot on the surface, and its height along the normal, one

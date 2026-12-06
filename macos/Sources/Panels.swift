@@ -47,6 +47,20 @@ struct ContentView: View {
                     Label("Render", systemImage: "sparkles")
                 }.help("path-traced render: light bounces, soft shadows, reflections, glass, caustics; refines while nothing moves (P)")
                 Button { state.exportPNG() } label: { Image(systemName: "camera") }.help("Export the picture as a PNG")
+                Menu {
+                    Toggle("Rule of thirds (G)", isOn: $state.guides.thirds)
+                    Toggle("Golden ratio", isOn: $state.guides.golden)
+                    Toggle("Diagonals", isOn: $state.guides.diagonals)
+                    Toggle("Centre", isOn: $state.guides.centre)
+                    Divider()
+                    Toggle("Horizon (eye level)", isOn: $state.guides.horizon)
+                    Toggle("Vanishing points", isOn: $state.guides.vanishing)
+                    Divider()
+                    Toggle("Desktop: menu bar, Dock, icons", isOn: $state.guides.wallpaper)
+                    Divider()
+                    Button("All off") { state.guides = AppState.Guides() }
+                } label: { Image(systemName: "squareshape.split.3x3") }
+                    .help("Photographer's guides over the view: thirds, golden ratio, horizon, vanishing points (never in the picture you export)")
             }
         }
         .sheet(isPresented: $state.showArchitecture) { ArchitectureView(state: state) }

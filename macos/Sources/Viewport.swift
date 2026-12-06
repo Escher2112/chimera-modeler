@@ -202,7 +202,46 @@ final class ModelerView: MTKView {
                 add(s.a, s.b, col, hot ? 3.5 : 2.5)
             }
         }
+        guideSegments(add)
         return segs
+    }
+
+    // The photographer's guides, laid on the picture itself: each line is drawn between two points one unit in front of the
+    // camera, so it sits still on the screen while the scene moves behind it. x, y are shares of the view (0, 0 = top left).
+    private func guideSegments(_ add: (SIMD3<Double>, SIMD3<Double>, SIMD4<Float>, Float) -> Void) {
+        let g = state.guides
+        guard g != AppState.Guides() else { return }
+        let cam = state.camera, b = cam.basis, t = tan(cam.fov * .pi / 360), asp = aspect
+        func at(_ x: Double, _ y: Double) -> SIMD3<Double> { cam.position - b.back + b.right * ((x * 2 - 1) * t * asp) + b.up * ((1 - y * 2) * t) }
+        func line(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double, _ c: SIMD4<Float>, _ w: Float = 1) { add(at(x0, y0), at(x1, y1), c, w) }
+        let white = SIMD4<Float>(1, 1, 1, 0.45), amber = SIMD4<Float>(1, 0.75, 0.3, 0.55), blue = SIMD4<Float>(0.45, 0.7, 1, 0.75)
+        let violet = SIMD4<Float>(0.78, 0.6, 1, 0.6), grey = SIMD4<Float>(0.8, 0.8, 0.8, 0.35)
+        if g.thirds { for v in [1.0 / 3, 2.0 / 3] { line(v, 0, v, 1, white); line(0, v, 1, v, white) } }
+        if g.golden { for v in [0.382, 0.618] { line(v, 0, v, 1, amber); line(0, v, 1, v, amber) } }
+        if g.diagonals { line(0, 0, 1, 1, grey); line(1, 0, 0, 1, grey) }
+        if g.centre { line(0.5 - 0.015 / asp, 0.5, 0.5 + 0.015 / asp, 0.5, white, 1.5); line(0.5, 0.485, 0.5, 0.515, white, 1.5) }
+        var level = -b.back; level.y = 0
+        if g.horizon, simd_length(level) > 1e-6 {               // eye level: where any level ground meets the sky
+            let h = projectToFrame(cam, cam.position + simd_normalize(level) * 1e5, aspect: asp)
+            if h.depth > 0 && h.y > -0.5 && h.y < 1.5 { line(-0.5, h.y, 1.5, h.y, blue, 1.5) }
+        }
+        if g.vanishing {                                        // where the world's x, z (and up / down) lines all meet
+            for d in [SIMD3<Double>(1, 0, 0), SIMD3(-1, 0, 0), SIMD3(0, 0, 1), SIMD3(0, 0, -1), SIMD3(0, 1, 0), SIMD3(0, -1, 0)] {
+                let v = projectToFrame(cam, cam.position + d * 1e5, aspect: asp)
+                guard v.depth > 0, v.x > -2, v.x < 3, v.y > -2, v.y < 3 else { continue }
+                let r = 0.012
+                line(v.x - r / asp, v.y, v.x, v.y - r, violet, 2); line(v.x, v.y - r, v.x + r / asp, v.y, violet, 2)
+                line(v.x + r / asp, v.y, v.x, v.y + r, violet, 2); line(v.x, v.y + r, v.x - r / asp, v.y, violet, 2)
+                for k in 0..<9 {                                // a fan of perspective lines through the view
+                    let e = Double(k) / 8
+                    let target: (Double, Double) = abs(v.y - 0.5) > abs(v.x - 0.5) ? (e * 1.4 - 0.2, v.y < 0.5 ? 1.2 : -0.2) : (v.x < 0.5 ? 1.2 : -0.2, e * 1.4 - 0.2)
+                    line(v.x, v.y, target.0, target.1, SIMD4(violet.x, violet.y, violet.z, 0.25))
+                }
+            }
+        }
+        if g.wallpaper {                                        // a Mac desktop: the menu bar, the Dock, the icons' column
+            line(0, 0.033, 1, 0.033, grey); line(0, 0.925, 1, 0.925, grey); line(0.9, 0.033, 0.9, 0.925, grey)
+        }
     }
 
     // ------------------------------------------------------------ mouse
@@ -360,6 +399,7 @@ final class ModelerView: MTKView {
         case "f": state.focusSelected()
         case "p": state.renderMode = state.renderMode == .path ? .studio : .path
         case "a": state.frameAll()
+        case "g": state.guides.thirds.toggle()
         case "h": state.toggleHidden()
         case "[": state.moveSelected(-1)
         case "]": state.moveSelected(1)

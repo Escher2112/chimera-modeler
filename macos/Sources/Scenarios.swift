@@ -383,6 +383,14 @@ func runScenarios(outDir: URL) -> Bool {
             if s.sagAt != [0.4, -0.2] { R.fail("the dent is not under the ball: \(s.sagAt)") }
             if !(b.pos[1] > 0.3 && b.pos[1] < 0.3 + 0.12 + 0.3 + 0.02) { R.fail("the ball did not come to rest on the sheet: y \(b.pos[1])") }
         }
+        let ball2 = R.add("sphere", [-0.6, 1.2, 0.5], [0.2, 0.2, 0.2], newObject: true) { $0.color = "#e89a2c"; $0.mat = Mat(rough: 0, glass: 1, ior: 1.5) }
+        R.act("rest a second ball: it gets a dent of its own") { R.state.restOnFabric(ball2, fabric: fab) }
+        if let s = R.state.doc.parts.first(where: { $0.id == fab })?.fabric {
+            if s.dents.count != 1 || s.dentParts != [ball2] || s.sagAt != [0.4, -0.2] { R.fail("the second ball did not get its own dent (dents \(s.dents), first dent at \(s.sagAt))") }
+        }
+        R.act("rest it again: its dent moves, no new one") { R.state.restOnFabric(ball2, fabric: fab) }
+        if R.state.doc.parts.first(where: { $0.id == fab })?.fabric?.dents.count != 1 { R.fail("resting the same ball twice made a second dent") }
+        R.act("guides on and off") { R.state.guides.thirds = true; R.state.guides.vanishing = true; R.state.guides = AppState.Guides() }
         R.act("a big soft panel") { R.state.addLight("area") }
         if let i = R.state.doc.lights.firstIndex(where: { $0.id == R.state.selLight }) {
             R.state.doc.lights[i].pos = [-1.2, 2.4, 0.8]; R.state.doc.lights[i].rot = [20, 0, -25]; R.state.doc.lights[i].size = [1.6, 1.0]

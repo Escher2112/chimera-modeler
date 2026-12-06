@@ -59,8 +59,11 @@ struct FabricSpec: Codable, Equatable {
     var sagAt: [Double] = [0, 0]      // its centre in the sheet's own x, z; ripples spread from here too
     var pattern = "tiles"             // "tiles" (rounded tiles, or rings with `hole`) or "weave" (strands over and under)
     var lift = 1.05                   // weave: how far each strand rises and dips, in strand half thicknesses (1 = they just touch)
+    var dents: [[Double]] = []        // more dents, each [x, z, depth, radius] (the sheet's own x, z): one under every ball, up to 8
+    var sagPart = ""                  // the part the first dent is under ("" = none: "Rest a part on it" takes it first)
+    var dentParts: [String] = []      // the part each other dent is under, in the same order as `dents`
     init() {}
-    enum CodingKeys: String, CodingKey { case pitch, gap, corner, bevel, hole, wave, amp, length, angle, sag, sagRadius, sagAt, pattern, lift }
+    enum CodingKeys: String, CodingKey { case pitch, gap, corner, bevel, hole, wave, amp, length, angle, sag, sagRadius, sagAt, pattern, lift, dents, sagPart, dentParts }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         pitch = clampD(c.num(.pitch) ?? 0.1, 0.005, 10); gap = clampD(c.num(.gap) ?? 0.12, 0.02, 0.9)
@@ -71,7 +74,14 @@ struct FabricSpec: Codable, Equatable {
         if let v = c.nums(.sagAt), v.count == 2 { sagAt = v }
         if let v = c.str(.pattern), fabricPatterns.contains(v) { pattern = v }
         lift = clampD(c.num(.lift) ?? 1.05, 0, 6)
+        let ds = ((try? c.decodeIfPresent([[Double]].self, forKey: .dents)) ?? nil) ?? []
+        dents = Array(ds.filter { $0.count == 4 && $0.allSatisfy(\.isFinite) }.map { [$0[0], $0[1], clampD($0[2], -10, 10), clampD($0[3], 0.01, 100)] }.prefix(8))
+        sagPart = String((c.str(.sagPart) ?? "").prefix(32))
+        let dp = ((try? c.decodeIfPresent([String].self, forKey: .dentParts)) ?? nil) ?? []
+        dentParts = dents.indices.map { $0 < dp.count ? String(dp[$0].prefix(32)) : "" }
     }
+    // every dent: the first (sag, sagRadius, sagAt), then the others; each (x, z, depth, radius)
+    var allDents: [[Double]] { (sag != 0 ? [[sagAt[0], sagAt[1], sag, sagRadius]] : []) + dents }
 }
 // the swell's three waves: weight, wavenumber (times the base), phase; each turned a golden angle from the last
 private let swellW = [1.0, 0.55, 0.3], swellM = [1.0, 1.43, 2.07], swellPh = [0.0, 1.7, 4.1], swellSum = 1.85, goldenAngle = 2.39996
@@ -99,10 +109,10 @@ func fabricHeight(_ f: FabricSpec, _ x: Double, _ z: Double) -> (h: Double, gx: 
         gx = dh * dx / r; gz = dh * dz / r
     default: break
     }
-    if f.sag != 0 {
-        let dx = x - f.sagAt[0], dz = z - f.sagAt[1], R = max(f.sagRadius, 1e-4)
+    for d in f.allDents {
+        let dx = x - d[0], dz = z - d[1], R = max(d[3], 1e-4)
         let e = exp(-(dx * dx + dz * dz) / (R * R))
-        h -= f.sag * e; gx += f.sag * 2 * e / (R * R) * dx; gz += f.sag * 2 * e / (R * R) * dz
+        h -= d[2] * e; gx += d[2] * 2 * e / (R * R) * dx; gz += d[2] * 2 * e / (R * R) * dz
     }
     return (h, gx, gz)
 }
@@ -126,8 +136,10 @@ func fabricShape(_ f: FabricSpec, halfThick ht: Double) -> FabricShape {
         G = A * (k + 1 / D); K = A * (k * k + 2 * k / D + 1 / (D * D)) + G / eps
     default: break
     }
-    let R = max(f.sagRadius, 1e-4)
-    G += abs(f.sag) * 0.8578 / R; K += 2 * abs(f.sag) / (R * R)       // the dent: max slope sqrt(2) e^-1/2 sag / R, curvature 2 sag / R^2
+    for d in f.allDents {                                              // a dent: max slope sqrt(2) e^-1/2 depth / R, curvature 2 depth / R^2
+        let R = max(d[3], 1e-4)
+        G += abs(d[2]) * 0.8578 / R; K += 2 * abs(d[2]) / (R * R)
+    }
     G *= 1.05; K *= 1.05                                               // a margin over the bounds
     let hs = f.pitch * (1 - f.gap) / 2, hi = f.hole * hs
     let rc = f.corner * hs, ri = f.corner * hi
@@ -158,19 +170,20 @@ func weaveTop(_ f: FabricSpec, size s: [Double], u: Double, v: Double) -> Double
     }
     return top
 }
-// the number of float4 rows in one fabric block
+// the fixed float4 rows of a fabric block (then one per extra dent)
 let fabricRows = 5
 // the GPU block for one fabric part: 5 float4 (Shaders.metal fabricDist)
 //  0 pitch, tile (or strand) half size, corner radius, edge rounding   1 wave kind, height, wavenumber, direction (radians)
-//  2 dent centre x, z, depth, radius                        3 hole half size, slab, L, hole corner radius
-//  4 pattern (0 tiles, 1 weave), the weave's rise and dip a
+//  2 the first dent's centre x, z, depth, radius            3 hole half size, slab, L, hole corner radius
+//  4 pattern (0 tiles, 1 weave), the weave's rise and dip a, the number of other dents   5... one row per other dent
 func fabricGPU(_ f: FabricSpec, halfThick ht: Double) -> [SIMD4<Float>] {
     let s = fabricShape(f, halfThick: ht), g = { (v: Double) in Float(v) }
     return [SIMD4(g(f.pitch), g(s.hs), g(s.rc), g(s.re)),
             SIMD4(Float(fabricWaves.firstIndex(of: f.wave) ?? 0), g(f.amp), g(2 * .pi / f.length), g(f.angle * .pi / 180)),
             SIMD4(g(f.sagAt[0]), g(f.sagAt[1]), g(f.sag), g(max(f.sagRadius, 1e-4))),
             SIMD4(g(s.hi), g(s.slab), g(s.L), g(s.ri)),
-            SIMD4(Float(fabricPatterns.firstIndex(of: f.pattern) ?? 0), g(s.a), 0, 0)]
+            SIMD4(Float(fabricPatterns.firstIndex(of: f.pattern) ?? 0), g(s.a), Float(f.dents.count), 0)]
+        + f.dents.map { SIMD4(g($0[0]), g($0[1]), g($0[2]), g(max($0[3], 1e-4))) }
 }
 // The tile under the sheet's own (x, z): its index, and its frame (centre, along-x, along-z, up), as the shader builds it.
 func fabricTile(_ f: FabricSpec, size s: [Double], i: Int, j: Int) -> (c: SIMD3<Double>, t1: SIMD3<Double>, t2: SIMD3<Double>, n: SIMD3<Double>) {
@@ -512,7 +525,7 @@ struct Part: Codable, Equatable, Identifiable {
         case "cone": let r = max(s[0], s[2]); return (r * r + s[1] * s[1]).squareRoot()
         case "fabric":                                   // the sheet's corners at the top of its highest wave (+ a tile)
             let f = fabric ?? FabricSpec()
-            let x = s[0] + f.pitch, z = s[2] + f.pitch, y = f.amp + abs(f.sag) + fabricShape(f, halfThick: s[1]).slab + f.pitch
+            let x = s[0] + f.pitch, z = s[2] + f.pitch, y = f.amp + f.allDents.reduce(0) { $0 + abs($1[2]) } + fabricShape(f, halfThick: s[1]).slab + f.pitch
             return (x * x + y * y + z * z).squareRoot()
         default: return max(s[0], s[1], s[2])
         }
@@ -752,7 +765,7 @@ func buildPartGrid(_ parts: [Part], rows: [Int], minParts: Int = 12, targetCells
 //  4 contrast, bump, sheen, subsurface   5 first layer, layer count
 // Library materials come first (in library order), then one entry per part that keeps its own material.
 struct MaterialTable { var mats: [SIMD4<Float>] = []; var layers: [SIMD4<Float>] = []; var index: [String: Int] = [:]
-    var fabric: [SIMD4<Float>] = []        // the fabric parts' blocks (fabricRows each), packed after the layers
+    var fabric: [SIMD4<Float>] = []        // the fabric parts' blocks (fabricRows + one per extra dent), after the layers
 }
 func gpuMaterial(_ color: String, _ m: Mat, pattern: String = "none", color2: String = "#808080", scale: Double = 0.25, contrast: Double = 1,
                  bump: Double = 0, sheen: Double = 0, subsurface: Double = 0, layerStart: Int = 0, layerCount: Int = 0) -> [SIMD4<Float>] {
@@ -789,7 +802,7 @@ func packScene(_ parts: [Part], library: [MaterialDef], meshSlots: [String: Int]
     let rows = packParts(parts, meshSlots: meshSlots, table: &t, into: &out)
     let base = out.count, layerBase = base + t.mats.count, fabricBase = layerBase + t.layers.count
     for k in 0..<rows.count { out[k * 8 + 6].x = Float(base) + out[k * 8 + 6].x * 6 }
-    for k in 0..<rows.count where parts[rows[k]].type == "fabric" { out[k * 8 + 7].x = Float(fabricBase) + out[k * 8 + 7].x * Float(fabricRows) }
+    for k in 0..<rows.count where parts[rows[k]].type == "fabric" { out[k * 8 + 7].x = Float(fabricBase) + out[k * 8 + 7].x }
     for j in stride(from: 5, to: t.mats.count, by: 6) { t.mats[j].x = Float(layerBase) + t.mats[j].x * 2 }
     for j in stride(from: 0, to: t.layers.count, by: 2) { t.layers[j].x = Float(base) + t.layers[j].x * 6 }
     out += t.mats
@@ -826,7 +839,7 @@ func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], table: inout Mat
         if p.material.isEmpty || mi < 0 { mi = table.mats.count / 6; table.mats += gpuMaterial(p.color, p.mat) }
         out.append(SIMD4(Float(mi), c.x, c.y, c.z))         // the material's number in the table (packScene makes it a row)
         if p.type == "fabric" {                              // a fabric: row 7 .x is its block (packScene makes it a row)
-            out.append(SIMD4(Float(table.fabric.count / fabricRows), 0, 0, 0))
+            out.append(SIMD4(Float(table.fabric.count), 0, 0, 0))   // its first row, counted from the start of the blocks
             table.fabric += fabricGPU(p.fabric ?? FabricSpec(), halfThick: p.size[1])
         } else {
             out.append(SIMD4(f(p.mat.metal), f(p.mat.glass), f(p.mat.ior), f(p.mat.glow)))

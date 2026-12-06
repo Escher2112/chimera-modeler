@@ -65,8 +65,23 @@ enum Headless {
             }
             return true
         }
-        // --settle scene.json --part NAME --on FABRIC [--out file.json]: rest a part on a fabric (Rest a part on it, in the
-        // inspector) and write the scene back, for scripted scenes
+        // --guide: the rendering guide (Composition.swift); --frame scene.json --size WxH [--wallpaper]: the framing check
+        if args.contains("--guide") { print(renderingGuide); return true }
+        if let i = args.firstIndex(of: "--frame"), i + 1 < args.count {
+            guard let d = try? Data(contentsOf: URL(fileURLWithPath: args[i + 1])), let doc = try? JSONDecoder().decode(SceneDoc.self, from: d) else {
+                print("couldn't read \(args[i + 1])"); return true
+            }
+            var w = 1600, h = 1000
+            if let j = args.firstIndex(of: "--size"), j + 1 < args.count {
+                let p = args[j + 1].split(separator: "x").compactMap { Int($0) }
+                if p.count == 2 { w = p[0]; h = p[1] }
+            }
+            print(frameReport(doc, width: w, height: h, wallpaper: args.contains("--wallpaper")).joined(separator: "\n"))
+            return true
+        }
+        // --settle scene.json --part NAME [--at X,Y] [--part NAME [--at X,Y] ...] --on FABRIC [--size WxH] [--out file.json]:
+        // rest parts on a fabric (Rest a part on it, in the inspector), each in its own dent, and write the scene back. With
+        // --at, the part is first moved to where it shows at that spot of the picture (0.333,0.667 = the lower-left thirds point).
         if let i = args.firstIndex(of: "--settle"), i + 1 < args.count {
             func arg(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
             let path = args[i + 1]
@@ -75,13 +90,36 @@ enum Headless {
             }
             let state = AppState(fresh: true)
             state.load(doc, url: nil)
-            guard let pn = arg("--part"), let fn = arg("--on"), let p = state.doc.parts.first(where: { $0.name == pn }),
-                  let f = state.doc.parts.first(where: { $0.name == fn && $0.type == "fabric" }) else { print("--part NAME --on FABRIC-NAME (part names)"); return true }
-            state.restOnFabric(p.id, fabric: f.id)
+            // --part may be given several times: each part gets its own dent; two rounds, so each also feels the others' dents
+            let names = args.indices.filter { args[$0] == "--part" && $0 + 1 < args.count }.map { args[$0 + 1] }
+            let ps = names.compactMap { n in state.doc.parts.first { $0.name == n } }
+            guard !ps.isEmpty, ps.count == names.count, let fn = arg("--on"), let f = state.doc.parts.first(where: { $0.name == fn && $0.type == "fabric" }) else {
+                print("--part NAME [--part NAME ...] --on FABRIC-NAME (part names)"); return true
+            }
+            // --at x,y after a --part (shares of the picture, 0,0 = top left; with --size WxH for its shape): place that part where
+            // it will be seen there, resting on the fabric. A few rounds: the ray through that spot of the picture meets the
+            // height the part rests at, which moves a little as it settles.
+            var cam = OrbitCamera()
+            if let c = doc.camera { cam.set(pos: c.pos, target: c.target) }
+            var aspect = 1.6
+            if let sz = arg("--size") { let q = sz.split(separator: "x").compactMap { Double($0) }; if q.count == 2 { aspect = q[0] / q[1] } }
+            for k in args.indices where args[k] == "--part" && k + 3 < args.count && args[k + 2] == "--at" {
+                let xy = args[k + 3].split(separator: ",").compactMap { Double($0) }
+                guard xy.count == 2, let p = state.doc.parts.first(where: { $0.name == args[k + 1] }) else { continue }
+                let b = cam.basis, t = tan(cam.fov * .pi / 360)
+                let d = simd_normalize(-b.back + b.right * ((xy[0] * 2 - 1) * t * aspect) + b.up * ((1 - xy[1] * 2) * t))
+                for _ in 0..<6 {
+                    guard let i = state.doc.parts.firstIndex(where: { $0.id == p.id }), d.y < -1e-6 else { break }
+                    let py = state.doc.parts[i].pos[1], hit = cam.position + d * ((py - cam.position.y) / d.y)
+                    state.doc.parts[i].pos = [r4(hit.x), py, r4(hit.z)]
+                    state.restOnFabric(p.id, fabric: f.id)
+                }
+            }
+            for _ in 0..<2 { for p in ps { state.restOnFabric(p.id, fabric: f.id) } }
             var out = state.doc
             out.camera = doc.camera
             try? state.encoded(out).write(to: URL(fileURLWithPath: arg("--out") ?? path))
-            print(String(format: "%@ rests at y %.4f on %@", pn, state.doc.parts.first { $0.id == p.id }!.pos[1], fn))
+            for p in ps { print(String(format: "%@ rests at y %.4f on %@", p.name, state.doc.parts.first { $0.id == p.id }!.pos[1], fn)) }
             return true
         }
         if let i = args.firstIndex(of: "--scenarios") {   // twenty scenes modelled step by step, checked after every step
@@ -419,6 +457,14 @@ enum Headless {
                 let cx = Double(i) * f.pitch, cz = Double(j) * f.pitch, c = fabricHeight(f, cx, cz)
                 let top = c.h + 0.008 * (1 + c.gx * c.gx + c.gz * c.gz).squareRoot()
                 check("fabric: tile (\(i), \(j)) top, shader vs CPU", [sheet], along(Y, SIMD3(cx, top, cz)), point: SIMD3(cx, top, cz))
+            }
+            // several dents (one per ball): the shader reads the extra ones from rows after the block's fixed five
+            var fm = f; fm.dents = [[-0.4, 0.3, 0.06, 0.25], [0.5, -0.5, 0.04, 0.2]]; fm.dentParts = ["a", "b"]
+            let sheetM = fab { $0 = fm }
+            for (i, j) in [(-4, 3), (5, -5), (-3, 2)] {
+                let cx = Double(i) * fm.pitch, cz = Double(j) * fm.pitch, c = fabricHeight(fm, cx, cz)
+                let top = c.h + 0.008 * (1 + c.gx * c.gx + c.gz * c.gz).squareRoot()
+                check("fabric with 3 dents: tile (\(i), \(j)) top, shader vs CPU", [sheetM], along(Y, SIMD3(cx, top, cz)), point: SIMD3(cx, top, cz))
             }
             let flat = fab { $0.wave = "flat" }
             check("fabric: a ray down the gap between two tiles goes through", [flat], along(Y, SIMD3(0.5 * f.pitch, 0, 0)), none: true)
