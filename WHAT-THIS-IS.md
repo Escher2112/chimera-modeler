@@ -59,7 +59,7 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-06 (see the commit): THE SKETCHER, PARTS 2 AND 3: THE EDITING KIT AND THE SKETCHER WINDOW.**
+**2026-12-06 15:22: THE SKETCHER, PARTS 2 AND 3: THE EDITING KIT AND THE SKETCHER WINDOW.**
 - SketchOps.swift (part 2): intersections; trim; extend; fillet and chamfer that keep a VIRTUAL SHARP (the corner stays
   as a point on both lines, lengths given to the lines become distances to it, so rounding never moves the part's
   sizes, as NX / Fusion do); offset of line/arc chains and circles (lines held parallel at the distance); mirror (held
