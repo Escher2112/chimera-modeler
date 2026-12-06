@@ -63,7 +63,13 @@ struct FabricEditor: View {
     var body: some View {
         let s = spec
         VStack(alignment: .leading, spacing: 6) {
-            Picker("Made of", selection: Binding(get: { s.pattern }, set: { v in state.editFabric(id) { $0.pattern = v }; state.commit() })) {
+            Picker("Made of", selection: Binding(get: { s.pattern }, set: { v in
+                state.editFabric(id) { f in
+                    f.pattern = v
+                    // woven starts from the look chosen 2026-12-06: soft half-oval strands, two parts air to one part strand
+                    if v == "weave" { f.bevel = max(f.bevel, 1.5); f.gap = max(f.gap, 0.667); f.lift = max(f.lift, 1.2) }
+                }
+                state.commit() })) {
                 Text("Tiles").tag("tiles"); Text("Woven strands").tag("weave")
             }.pickerStyle(.segmented).padding(.top, 8)
             let weave = s.pattern == "weave"
@@ -75,8 +81,8 @@ struct FabricEditor: View {
             if weave {
                 NumberRow(label: "Over and under", value: fb(\.lift), range: 0...3, hard: 0...6, digits: 2,
                           tip: "how far each strand rises and dips as it crosses the others, in half thicknesses: 1 and they just touch", commit: state.commit)
-                NumberRow(label: "Round edges", value: fb(\.bevel), range: 0...1, hard: 0...1, digits: 2,
-                          tip: "0 a flat ribbon with square edges, 1 rounded edges (a strand as wide as it is thick becomes a round wire)", commit: state.commit)
+                NumberRow(label: "Round edges", value: fb(\.bevel), range: 0...2, hard: 0...2, digits: 2,
+                          tip: "0 a flat ribbon with square edges, 1 rounded edges, 2 fully oval: curved all the way across, no edge anywhere", commit: state.commit)
             } else {
                 NumberRow(label: "Round corners", value: fb(\.corner), range: 0...1, hard: 0...1, digits: 2,
                           tip: "the tiles seen from above: 0 square, 1 as round as they go", commit: state.commit)

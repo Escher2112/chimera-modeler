@@ -509,6 +509,14 @@ enum Headless {
             allOK = allOK && wok
             lines.append(String(format: "%@ weave on the CPU: tops %.4f, %.4f, %.4f, an opening; a 0.3 m ball rests at %.4f (want %.4f)",
                                 wok ? "ok  " : "FAIL", cpuTops[0] ?? -1, cpuTops[1] ?? -1, cpuTops[2] ?? -1, rw, wa + wht + 0.3))
+            // oval strands (Round edges 2) and half-oval (1.5): the same tops at a crossing and halfway along, and the openings
+            for bev in [1.5, 2.0] {
+                var wo = wf; wo.bevel = bev; wo.gap = 0.667
+                let ov = P("fabric") { p in p.fabric = wo; p.size = [1.0, wht, 1.0] }
+                check("weave, round edges \(bev): at a crossing", [ov], along(Y, SIMD3(0, 0, 0)), point: SIMD3(0, wa + wht, 0))
+                check("weave, round edges \(bev): halfway along a strand", [ov], along(Y, SIMD3(0.05, 0, 0)), point: SIMD3(0.05, wmid, 0))
+                check("weave, round edges \(bev): an opening", [ov], along(Y, SIMD3(0.05, 0, 0.05)), none: true)
+            }
             // on a swell, coming in along the surface's normal at a crossing: the top is a + ht out along that normal
             var sw = wf; sw.wave = "swell"; sw.amp = 0.08; sw.length = 1.1; sw.angle = 20
             let wovenS = P("fabric") { p in p.fabric = sw; p.size = [1.0, wht, 1.0] }

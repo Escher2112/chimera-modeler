@@ -91,13 +91,14 @@ the sheet's own x and z, out to `size[0]` and `size[2]`.
 | `pitch` | from one tile's centre to the next, world units (0.1) |
 | `gap` | the gap between tiles as a share of the pitch, 0.02 to 0.9 (0.12) |
 | `corner` | the tiles' corners seen from above: 0 square, 1 as round as they go (0.45) |
-| `bevel` | the tiles' edges: 0 sharp, 1 fully rounded, a pillow (1) |
+| `bevel` | the edges: 0 sharp, 1 fully rounded, a pillow (1). A weave's strands go up to 2: past 1 their cross-section turns from a rounded ribbon into a full oval, curved all the way across with no flat face and no edge |
 | `hole` | 0 solid tiles; up to 0.85: each tile is a square ring with a hole this share of its size, a see-through mesh (0) |
 | `wave` | the surface: `flat`, `swell` (three waves crossing, each a golden angle from the last), `eggcrate`, `ripples` (spreading from `sagAt`, fading over two wavelengths) ("swell") |
 | `amp` | how high the waves go, world units (0.08) |
 | `length` | wavelength, world units (1.2) |
 | `angle` | the waves' direction, degrees (25) |
 | `pattern` | `tiles` (rounded tiles, or rings with `hole`) or `weave`: strands going over and under, warp along x and weft along z, laid in the surface's own coordinates so they bend with the waves. Strand width = pitch x (1 - gap), half thickness = `size[1]`, `bevel` rounds their edges ("tiles") |
+| `dents`, `sagPart`, `dentParts` | more dents beyond the first, each `[x, z, depth, radius]`, and which part sits in each (the first dent's part is `sagPart`). "Rest a part on it" gives every part its own; up to 8 more |
 | `lift` | `weave` only: how far each strand rises and dips as it crosses, in half thicknesses; 1 and they just touch (1.05) |
 | `sag`, `sagRadius`, `sagAt` | a dent: depth (negative = a bump), width, and its centre in the sheet's own x, z. "Rest a part on it" in the panel puts it under a part and drops the part onto the tiles (0, 0.35, [0, 0]) |
 

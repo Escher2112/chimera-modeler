@@ -295,6 +295,14 @@ float tileDist(float2 uw, float v, float4 F0, float4 F3, float ht) {
 // opposite; each a rounded ribbon (half width F0.y, half thickness s.y, edges F0.w), measured upright on its own slope.
 // The map to surface coordinates is close to, not exactly, a distance-keeping one: the 0.8 keeps the steps short of it.
 float rbox2(float2 p, float2 b, float r) { float2 q = abs(p) - b + r; return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r; }
+// a strand's cross-section: a rounded ribbon, blended toward a full oval (no flat face, no edge anywhere) by `oval`; the oval
+// is the same close estimate as the ellipsoid shape's (sdPrim), good to march near the strand
+float strand2(float2 p, float2 b, float r, float oval) {
+  float d = rbox2(p, b, r);
+  if (oval <= 0.0) return d;
+  float k0 = length(p / b), k1 = length(p / (b * b));
+  return mix(d, k1 < 1e-9 ? -min(b.x, b.y) : k0 * (k0 - 1.0) / k1, oval);
+}
 float weaveDist(device const float4* B, float3 q, float3 s, float h, float2 g, float4 F0, float4 F4) {
   float p = F0.x, hw = F0.y, re = F0.w, ht = s.y, a = F4.y, k = PI / p;
   float L = sqrt(1.0 + dot(g, g));
@@ -310,12 +318,12 @@ float weaveDist(device const float4* B, float3 q, float3 s, float h, float2 g, f
     int j = clamp(j0 + t, -n.y, n.y);                 // a strand along x
     float sg = (j & 1) == 0 ? 1.0 : -1.0;
     float wc = a * sg * cos(k * uv.x), sl = a * sg * k * sin(k * uv.x);
-    float dd = rbox2(float2(uv.y - float(j) * p, (w - wc) / sqrt(1.0 + sl * sl)), float2(hw, ht), re);
+    float dd = strand2(float2(uv.y - float(j) * p, (w - wc) / sqrt(1.0 + sl * sl)), float2(hw, ht), re, F4.w);
     d = min(d, max(dd, abs(uv.x) - ends.x));
     int i = clamp(i0 + t, -n.x, n.x);                 // a strand along z
     sg = (i & 1) == 0 ? 1.0 : -1.0;
     wc = -a * sg * cos(k * uv.y); sl = a * sg * k * sin(k * uv.y);
-    dd = rbox2(float2(uv.x - float(i) * p, (w - wc) / sqrt(1.0 + sl * sl)), float2(hw, ht), re);
+    dd = strand2(float2(uv.x - float(i) * p, (w - wc) / sqrt(1.0 + sl * sl)), float2(hw, ht), re, F4.w);
     d = min(d, max(dd, abs(uv.y) - ends.y));
   }
   return 0.8 * d;

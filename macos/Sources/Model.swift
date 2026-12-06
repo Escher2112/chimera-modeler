@@ -48,7 +48,7 @@ struct FabricSpec: Codable, Equatable {
     var pitch = 0.1                   // from one tile's centre to the next (m)
     var gap = 0.12                    // the dark gap between tiles, as a share of the pitch
     var corner = 0.45                 // the tiles' corners seen from above: 0 square, 1 as round as they go
-    var bevel = 1.0                   // the tiles' edges: 0 sharp, 1 fully rounded (a pillow)
+    var bevel = 1.0                   // the edges: 0 sharp, 1 fully rounded (a pillow); a weave's strands up to 2: fully oval
     var hole = 0.0                    // 0 solid tiles; above 0 each tile is a square ring with a hole this share of its size
     var wave = "swell"
     var amp = 0.08                    // how high the waves go (m)
@@ -67,7 +67,7 @@ struct FabricSpec: Codable, Equatable {
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         pitch = clampD(c.num(.pitch) ?? 0.1, 0.005, 10); gap = clampD(c.num(.gap) ?? 0.12, 0.02, 0.9)
-        corner = clampD(c.num(.corner) ?? 0.45, 0, 1); bevel = clampD(c.num(.bevel) ?? 1, 0, 1); hole = clampD(c.num(.hole) ?? 0, 0, 0.85)
+        corner = clampD(c.num(.corner) ?? 0.45, 0, 1); bevel = clampD(c.num(.bevel) ?? 1, 0, 2); hole = clampD(c.num(.hole) ?? 0, 0, 0.85)
         if let v = c.str(.wave), fabricWaves.contains(v) { wave = v }
         amp = clampD(c.num(.amp) ?? 0.08, 0, 10); length = clampD(c.num(.length) ?? 1.2, 0.01, 1000); angle = c.num(.angle) ?? 25
         sag = clampD(c.num(.sag) ?? 0, -10, 10); sagRadius = clampD(c.num(.sagRadius) ?? 0.35, 0.01, 100)
@@ -143,12 +143,12 @@ func fabricShape(_ f: FabricSpec, halfThick ht: Double) -> FabricShape {
     G *= 1.05; K *= 1.05                                               // a margin over the bounds
     let hs = f.pitch * (1 - f.gap) / 2, hi = f.hole * hs
     let rc = f.corner * hs, ri = f.corner * hi
-    var re = f.bevel * min(ht, hs)
+    var re = min(f.bevel, 1) * min(ht, hs)
     if hi > 0 { re = min(re, (hs - hi) / 2 * 0.95) }
     let L = (1 + G * G).squareRoot(), reach = hs * 2.squareRoot() + ht
     if f.pattern == "weave" {
         let a = f.lift * ht, slope = a * Double.pi / f.pitch, wmax = a + ht * (1 + slope * slope).squareRoot()
-        return FabricShape(hs: hs, rc: 0, re: f.bevel * min(ht, hs), hi: 0, ri: 0, G: G, K: K, slab: wmax * L + 0.5 * K * wmax * wmax + 1e-4, L: L, a: a)
+        return FabricShape(hs: hs, rc: 0, re: min(f.bevel, 1) * min(ht, hs), hi: 0, ri: 0, G: G, K: K, slab: wmax * L + 0.5 * K * wmax * wmax + 1e-4, L: L, a: a)
     }
     return FabricShape(hs: hs, rc: rc, re: re, hi: hi, ri: ri, G: G, K: K, slab: ht * L + 0.5 * K * reach * reach + 1e-4, L: L, a: 0)
 }
@@ -160,11 +160,12 @@ func weaveTop(_ f: FabricSpec, size s: [Double], u: Double, v: Double) -> Double
     let n = (Int((s[0] / p + 1e-4).rounded(.down)), Int((s[2] / p + 1e-4).rounded(.down)))
     var top: Double? = nil
     let j = Int((v / p).rounded()), i = Int((u / p).rounded())
-    if abs(j) <= n.1, abs(v - Double(j) * p) <= sh.hs - sh.re, abs(u) <= Double(n.0) * p + sh.hs {
+    let mid = f.bevel > 1 ? 0.3 * sh.hs : sh.hs - sh.re        // an oval strand is full height only near its middle
+    if abs(j) <= n.1, abs(v - Double(j) * p) <= mid, abs(u) <= Double(n.0) * p + sh.hs {
         let sg = j % 2 == 0 ? 1.0 : -1.0, wc = sh.a * sg * cos(k * u), sl = sh.a * sg * k * sin(k * u)
         top = max(top ?? -.infinity, wc + ht * (1 + sl * sl).squareRoot())
     }
-    if abs(i) <= n.0, abs(u - Double(i) * p) <= sh.hs - sh.re, abs(v) <= Double(n.1) * p + sh.hs {
+    if abs(i) <= n.0, abs(u - Double(i) * p) <= mid, abs(v) <= Double(n.1) * p + sh.hs {
         let sg = i % 2 == 0 ? 1.0 : -1.0, wc = -sh.a * sg * cos(k * v), sl = sh.a * sg * k * sin(k * v)
         top = max(top ?? -.infinity, wc + ht * (1 + sl * sl).squareRoot())
     }
@@ -175,14 +176,15 @@ let fabricRows = 5
 // the GPU block for one fabric part: 5 float4 (Shaders.metal fabricDist)
 //  0 pitch, tile (or strand) half size, corner radius, edge rounding   1 wave kind, height, wavenumber, direction (radians)
 //  2 the first dent's centre x, z, depth, radius            3 hole half size, slab, L, hole corner radius
-//  4 pattern (0 tiles, 1 weave), the weave's rise and dip a, the number of other dents   5... one row per other dent
+//  4 pattern (0 tiles, 1 weave), the weave's rise and dip a, the number of other dents, how oval the strands are (0-1)
+//  5... one row per other dent
 func fabricGPU(_ f: FabricSpec, halfThick ht: Double) -> [SIMD4<Float>] {
     let s = fabricShape(f, halfThick: ht), g = { (v: Double) in Float(v) }
     return [SIMD4(g(f.pitch), g(s.hs), g(s.rc), g(s.re)),
             SIMD4(Float(fabricWaves.firstIndex(of: f.wave) ?? 0), g(f.amp), g(2 * .pi / f.length), g(f.angle * .pi / 180)),
             SIMD4(g(f.sagAt[0]), g(f.sagAt[1]), g(f.sag), g(max(f.sagRadius, 1e-4))),
             SIMD4(g(s.hi), g(s.slab), g(s.L), g(s.ri)),
-            SIMD4(Float(fabricPatterns.firstIndex(of: f.pattern) ?? 0), g(s.a), Float(f.dents.count), 0)]
+            SIMD4(Float(fabricPatterns.firstIndex(of: f.pattern) ?? 0), g(s.a), Float(f.dents.count), g(max(0, f.bevel - 1)))]
         + f.dents.map { SIMD4(g($0[0]), g($0[1]), g($0[2]), g(max($0[3], 1e-4))) }
 }
 // The tile under the sheet's own (x, z): its index, and its frame (centre, along-x, along-z, up), as the shader builds it.

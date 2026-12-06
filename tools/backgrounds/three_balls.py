@@ -14,26 +14,36 @@ colours walk the eye around the picture; a light behind them throws each ball's 
 import json
 import sys
 
-BALLS = [  # name, radius, glass colour (where each goes in the picture is given to --settle with --at)
-    ("Blue", 0.42, "#2f6fe0"),
-    ("Amber", 0.27, "#e89a2c"),
-    ("Violet", 0.18, "#b49af2"),
-]
-SHEET = {
-    "woven": dict(pattern="weave", lift=1.1, pitch=0.036, gap=0.26, corner=0, bevel=0.7, hole=0, thick=0.0034),
-    "tiles": dict(pattern="tiles", lift=1.05, pitch=0.045, gap=0.14, corner=0.55, bevel=1.0, hole=0, thick=0.0055),
+# Each variant: the sheet, its metal, its surface, and the balls: name, radius, glass colour. Where each ball goes in the
+# picture is given to --settle with --at (see the commands above, and LAYOUTS below).
+WOVEN_H = dict(pattern="weave", lift=1.2, pitch=0.036, gap=0.667, corner=0, bevel=1.5, hole=0, thick=0.0028)   # sample H, 2026-12-06
+VARIANTS = {
+    "woven": dict(sheet=WOVEN_H, metal="#d6d1c9", rough=0.21, wave="swell", amp=0.17, length=1.9,
+                  balls=[("Blue", 0.42, "#2f6fe0"), ("Amber", 0.27, "#e89a2c"), ("Violet", 0.18, "#b49af2")]),
+    "tiles": dict(sheet=dict(pattern="tiles", lift=1.05, pitch=0.045, gap=0.14, corner=0.55, bevel=1.0, hole=0, thick=0.0055),
+                  metal="#d6d1c9", rough=0.21, wave="swell", amp=0.17, length=1.9,
+                  balls=[("Blue", 0.42, "#2f6fe0"), ("Amber", 0.27, "#e89a2c"), ("Violet", 0.18, "#b49af2")]),
+    # the mirror of "woven": titanium, the big amber ball low on the right with ripples spreading from it, two up on the left
+    "titanium-ripples": dict(sheet=WOVEN_H, metal="#c2bab2", rough=0.22, wave="ripples", amp=0.05, length=0.7,
+                             balls=[("Amber", 0.40, "#e89a2c"), ("Blue", 0.25, "#2f6fe0"), ("Ice", 0.16, "#cfe6f2")]),
+}
+LAYOUTS = {   # --at for each ball, by variant: the main ball on a thirds point, the others closing a triangle
+    "woven": "--part Blue --at 0.333,0.667 --part Amber --at 0.667,0.333 --part Violet --at 0.80,0.60",
+    "tiles": "--part Blue --at 0.333,0.667 --part Amber --at 0.667,0.333 --part Violet --at 0.80,0.60",
+    "titanium-ripples": "--part Amber --at 0.667,0.667 --part Blue --at 0.333,0.333 --part Ice --at 0.20,0.60",
 }
 
 
-def scene(sheet):
+def scene(v):
+    sheet = v["sheet"]
     def light(name, pos, rot, size, power, kelvin=6500):
         return dict(id=name.lower(), name=name, type="area", pos=pos, rot=rot, size=size, power=power, kelvin=kelvin, cells=[4, 4], visible=True)
     fab = dict(pitch=sheet["pitch"], gap=sheet["gap"], corner=sheet["corner"], bevel=sheet["bevel"], hole=sheet["hole"],
                pattern=sheet["pattern"], lift=sheet["lift"],
-               wave="swell", amp=0.17, length=1.9, angle=24, sag=0, sagRadius=0.5, sagAt=[0, 0])   # deeper waves; dents come with the balls
+               wave=v["wave"], amp=v["amp"], length=v["length"], angle=24, sag=0, sagRadius=0.5, sagAt=[0, 0])   # dents come with the balls
     parts = [dict(id="fabric", name="Fabric", type="fabric", group="Fabric", pos=[0, 0, 0], size=[5.5, sheet["thick"], 5.5],
-                  color="#d6d1c9", blend=0, mat=dict(rough=0.21, metal=1), fabric=fab)]
-    for name, r, col in BALLS:
+                  color=v["metal"], blend=0, mat=dict(rough=v["rough"], metal=1), fabric=fab)]
+    for name, r, col in v["balls"]:
         parts.append(dict(id=name.lower(), name=name, type="sphere", group=name, pos=[0, r + 0.3, 0], size=[r] * 3,
                           color=col, blend=0, mat=dict(rough=0, glass=1, ior=1.5)))
     return {
@@ -51,5 +61,5 @@ if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else "three-balls.json"
     v = sys.argv[sys.argv.index("--variant") + 1] if "--variant" in sys.argv else "woven"
     with open(out, "w") as f:
-        json.dump(scene(SHEET[v]), f, indent=2)
-    print(out)
+        json.dump(scene(VARIANTS[v]), f, indent=2)
+    print(LAYOUTS[v])
