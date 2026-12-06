@@ -25,6 +25,20 @@ VARIANTS = {
         rim=dict(pos=[-3.4, 0.7, 0.2], rot=[0, 0, 72], size=[0.5, 2.4], power=18),
         exposure=0.85,
     ),
+    # woven: flat platinum ribbons over and under (CGMatter's woven-basket idea, as Chimera's weave), on the same swell
+    "woven-platinum": dict(
+        metal="#d6d1c9", rough=0.21,
+        glass="#2f6fe0",
+        ball=(-0.35, -0.45), radius=0.42,
+        pattern="weave", lift=1.1,
+        pitch=0.036, gap=0.26, corner=0, bevel=0.7, hole=0.0, thick=0.0034,
+        wave="swell", amp=0.11, length=1.7, angle=28, sag=0.07, sagRadius=0.55,
+        camera=dict(pos=[0.15, 3.1, 2.35], target=[-0.15, 0.0, -0.45]),
+        key=dict(pos=[-0.6, 1.9, -2.9], rot=[-62, 0, 0], size=[1.2, 0.8], power=110),
+        fill=dict(pos=[2.3, 2.6, 1.4], rot=[25, 0, -35], size=[1.2, 1.2], power=5),
+        rim=dict(pos=[-3.4, 0.7, 0.2], rot=[0, 0, 72], size=[0.5, 2.4], power=18),
+        exposure=0.85,
+    ),
     # titanium (measured: about 0.54 0.50 0.45 linear), an amber ball, and ripples spreading from where it sits
     "titanium-amber": dict(
         metal="#c2bab2", rough=0.22,
@@ -49,7 +63,8 @@ def scene(v):
                   color=v["metal"], blend=0, mat=dict(rough=v["rough"], metal=1),
                   fabric=dict(pitch=v["pitch"], gap=v["gap"], corner=v["corner"], bevel=v["bevel"], hole=v["hole"],
                               wave=v["wave"], amp=v["amp"], length=v["length"], angle=v["angle"], sag=v["sag"],
-                              sagRadius=v["sagRadius"], sagAt=list(v["ball"])))
+                              sagRadius=v["sagRadius"], sagAt=list(v["ball"]), pattern=v.get("pattern", "tiles"),
+                              lift=v.get("lift", 1.05)))
     ball = dict(id="ball", name="Ball", type="sphere", group="Ball", pos=[v["ball"][0], 1.0, v["ball"][1]],
                 size=[v["radius"]] * 3, color=v["glass"], blend=0, mat=dict(rough=0, glass=1, ior=1.5))
     return {

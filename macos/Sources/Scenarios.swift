@@ -371,6 +371,11 @@ func runScenarios(outDir: URL) -> Bool {
         fabric("back to the swell, taller") { $0.wave = "swell"; $0.amp = 0.12; $0.length = 1.4 }
         fabric("holes: a see-through mesh") { $0.hole = 0.5 }
         fabric("solid again") { $0.hole = 0 }
+        fabric("made of woven strands") { $0.pattern = "weave" }
+        fabric("strands rise and dip further") { $0.lift = 1.6 }
+        fabric("round wire: square-edged off, fully round") { $0.bevel = 1; $0.gap = 0.5 }
+        fabric("woven on ripples") { $0.wave = "ripples" }
+        fabric("tiles again, on the swell") { $0.pattern = "tiles"; $0.wave = "swell"; $0.lift = 1.05; $0.gap = 0.12 }
         fabric("a dent") { $0.sag = 0.06; $0.sagRadius = 0.35 }
         let ball = R.add("sphere", [0.4, 1.2, -0.2], [0.3, 0.3, 0.3], newObject: true) { $0.color = "#3a7bd5"; $0.mat = Mat(rough: 0, glass: 1, ior: 1.5) }
         R.act("rest the ball on the fabric") { R.state.restOnFabric(ball, fabric: fab) }

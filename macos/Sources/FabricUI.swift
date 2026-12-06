@@ -51,17 +51,28 @@ struct FabricEditor: View {
     var body: some View {
         let s = spec
         VStack(alignment: .leading, spacing: 6) {
-            section("TILES")
-            NumberRow(label: "Tile spacing", value: fb(\.pitch), range: 0.02...0.5, hard: 0.005...10, digits: 3,
-                      tip: "from one tile's centre to the next, in metres", commit: state.commit)
+            Picker("Made of", selection: Binding(get: { s.pattern }, set: { v in state.editFabric(id) { $0.pattern = v }; state.commit() })) {
+                Text("Tiles").tag("tiles"); Text("Woven strands").tag("weave")
+            }.pickerStyle(.segmented).padding(.top, 8)
+            let weave = s.pattern == "weave"
+            section(weave ? "STRANDS" : "TILES")
+            NumberRow(label: weave ? "Strand spacing" : "Tile spacing", value: fb(\.pitch), range: 0.02...0.5, hard: 0.005...10, digits: 3,
+                      tip: weave ? "from one strand to the next, in metres" : "from one tile's centre to the next, in metres", commit: state.commit)
             NumberRow(label: "Gap", value: fb(\.gap), range: 0.02...0.6, hard: 0.02...0.9, digits: 2,
-                      tip: "the dark gap between tiles, as a share of the spacing", commit: state.commit)
-            NumberRow(label: "Round corners", value: fb(\.corner), range: 0...1, hard: 0...1, digits: 2,
-                      tip: "the tiles seen from above: 0 square, 1 as round as they go", commit: state.commit)
-            NumberRow(label: "Round edges", value: fb(\.bevel), range: 0...1, hard: 0...1, digits: 2,
-                      tip: "0 sharp, 1 fully rounded like a pillow", commit: state.commit)
-            NumberRow(label: "Holes", value: fb(\.hole), range: 0...0.85, hard: 0...0.85, digits: 2,
-                      tip: "0 solid tiles; more turns each tile into a square ring: a see-through mesh", commit: state.commit)
+                      tip: weave ? "the opening between strands, as a share of the spacing" : "the dark gap between tiles, as a share of the spacing", commit: state.commit)
+            if weave {
+                NumberRow(label: "Over and under", value: fb(\.lift), range: 0...3, hard: 0...6, digits: 2,
+                          tip: "how far each strand rises and dips as it crosses the others, in half thicknesses: 1 and they just touch", commit: state.commit)
+                NumberRow(label: "Round edges", value: fb(\.bevel), range: 0...1, hard: 0...1, digits: 2,
+                          tip: "0 a flat ribbon with square edges, 1 rounded edges (a strand as wide as it is thick becomes a round wire)", commit: state.commit)
+            } else {
+                NumberRow(label: "Round corners", value: fb(\.corner), range: 0...1, hard: 0...1, digits: 2,
+                          tip: "the tiles seen from above: 0 square, 1 as round as they go", commit: state.commit)
+                NumberRow(label: "Round edges", value: fb(\.bevel), range: 0...1, hard: 0...1, digits: 2,
+                          tip: "0 sharp, 1 fully rounded like a pillow", commit: state.commit)
+                NumberRow(label: "Holes", value: fb(\.hole), range: 0...0.85, hard: 0...0.85, digits: 2,
+                          tip: "0 solid tiles; more turns each tile into a square ring: a see-through mesh", commit: state.commit)
+            }
             section("SURFACE")
             Picker("Surface", selection: Binding(get: { s.wave }, set: { v in state.editFabric(id) { $0.wave = v }; state.commit() })) {
                 ForEach(fabricWaves, id: \.self) { Text(fabricWaveLabel[$0] ?? $0).tag($0) }
@@ -84,7 +95,8 @@ struct FabricEditor: View {
             }.help("drops the part onto the tiles' tops and puts the dent and the ripples' centre under it")
             let n = (Int(((state.doc.parts.first { $0.id == id }?.size[0] ?? 1) / max(s.pitch, 1e-6)).rounded(.down)) * 2 + 1)
             let m = (Int(((state.doc.parts.first { $0.id == id }?.size[2] ?? 1) / max(s.pitch, 1e-6)).rounded(.down)) * 2 + 1)
-            Text("\(n) x \(m) tiles (\((n * m).formatted())), drawn as one part").font(.caption).foregroundStyle(.secondary)
+            Text(weave ? "\(n + m) strands woven over and under, drawn as one part" : "\(n) x \(m) tiles (\((n * m).formatted())), drawn as one part")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

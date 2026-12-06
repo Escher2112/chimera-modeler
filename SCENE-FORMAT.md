@@ -97,6 +97,8 @@ the sheet's own x and z, out to `size[0]` and `size[2]`.
 | `amp` | how high the waves go, world units (0.08) |
 | `length` | wavelength, world units (1.2) |
 | `angle` | the waves' direction, degrees (25) |
+| `pattern` | `tiles` (rounded tiles, or rings with `hole`) or `weave`: strands going over and under, warp along x and weft along z, laid in the surface's own coordinates so they bend with the waves. Strand width = pitch x (1 - gap), half thickness = `size[1]`, `bevel` rounds their edges ("tiles") |
+| `lift` | `weave` only: how far each strand rises and dips as it crosses, in half thicknesses; 1 and they just touch (1.05) |
 | `sag`, `sagRadius`, `sagAt` | a dent: depth (negative = a bump), width, and its centre in the sheet's own x, z. "Rest a part on it" in the panel puts it under a part and drops the part onto the tiles (0, 0.35, [0, 0]) |
 
 ## Meshes

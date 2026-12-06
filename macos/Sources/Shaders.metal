@@ -235,8 +235,9 @@ float3 mirrorP(float3 p, float3 c, int m) {
 }
 
 // ---------- the fabric (Model.swift FabricSpec): rounded tiles, or square rings, lying on a wave surface ----------
-// Block rows (fabricGPU): F0 pitch, tile half size, corner radius, edge rounding; F1 wave kind, height, wavenumber,
-// direction; F2 dent centre x, z, depth, radius; F3 hole half size, slab, L, hole corner radius.
+// Block rows (fabricGPU): F0 pitch, tile (strand) half size, corner radius, edge rounding; F1 wave kind, height, wavenumber,
+// direction; F2 dent centre x, z, depth, radius; F3 hole half size, slab, L, hole corner radius; F4 pattern (0 tiles,
+// 1 weave), the weave's rise and dip.
 // The surface's height at the sheet's own (x, z) and its slope g: the same maths as Model.swift fabricHeight.
 float fabricH(float4 F1, float4 F2, float2 x, thread float2& g) {
   float h = 0.0;
@@ -283,17 +284,49 @@ float tileDist(float2 uw, float v, float4 F0, float4 F3, float ht) {
   float2 e = float2(d2, abs(v) - ht + re);
   return min(max(e.x, e.y), 0.0) + length(max(e, float2(0.0))) - re;
 }
+// The weave (Model.swift weaveTop has the same strands): q is moved into the surface's own coordinates, (u, v) where its
+// foot on the surface is and w its height along the normal there (one refinement step), and the strands are measured
+// there: the strand along x at v = j pitch rises a cos(pi u / pitch), alternate ones dip, the strands along z do the
+// opposite; each a rounded ribbon (half width F0.y, half thickness s.y, edges F0.w), measured upright on its own slope.
+// The map to surface coordinates is close to, not exactly, a distance-keeping one: the 0.8 keeps the steps short of it.
+float rbox2(float2 p, float2 b, float r) { float2 q = abs(p) - b + r; return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r; }
+float weaveDist(float3 q, float3 s, float h, float2 g, float4 F0, float4 F1, float4 F2, float4 F4) {
+  float p = F0.x, hw = F0.y, re = F0.w, ht = s.y, a = F4.y, k = PI / p;
+  float L = sqrt(1.0 + dot(g, g));
+  float w = (q.y - h) / L;
+  float2 uv = q.xz + w * g / L, g2;
+  float h2 = fabricH(F1, F2, uv, g2);
+  w = dot(q - float3(uv.x, h2, uv.y), normalize(float3(-g2.x, 1.0, -g2.y)));
+  int2 n = int2(floor(s.xz / p + 1e-4));
+  float2 ends = float2(n) * p + hw;                   // where the strands stop
+  int j0 = int(round(uv.y / p)), i0 = int(round(uv.x / p));
+  float d = 1e9;
+  for (int t = -1; t <= 1; t++) {
+    int j = clamp(j0 + t, -n.y, n.y);                 // a strand along x
+    float sg = (j & 1) == 0 ? 1.0 : -1.0;
+    float wc = a * sg * cos(k * uv.x), sl = a * sg * k * sin(k * uv.x);
+    float dd = rbox2(float2(uv.y - float(j) * p, (w - wc) / sqrt(1.0 + sl * sl)), float2(hw, ht), re);
+    d = min(d, max(dd, abs(uv.x) - ends.x));
+    int i = clamp(i0 + t, -n.x, n.x);                 // a strand along z
+    sg = (i & 1) == 0 ? 1.0 : -1.0;
+    wc = -a * sg * cos(k * uv.y); sl = a * sg * k * sin(k * uv.y);
+    dd = rbox2(float2(uv.x - float(i) * p, (w - wc) / sqrt(1.0 + sl * sl)), float2(hw, ht), re);
+    d = min(d, max(dd, abs(uv.y) - ends.y));
+  }
+  return 0.8 * d;
+}
 // q in the sheet's own frame, s = (half width, half tile thickness, half depth). Far from the sheet: a bound that is always
 // safe (the tiles all lie within `slab` of the surface, which climbs at most L per unit across). Near it: the exact
 // distance to the nine tiles around q; any other tile is at least a pitch away across, farther than one of these.
 float fabricDist(Ctx c, int i, float3 q, float3 s) {
   int r = int(T(c, i, 7).x + 0.5);
-  float4 F0 = c.parts[r], F1 = c.parts[r + 1], F2 = c.parts[r + 2], F3 = c.parts[r + 3];
+  float4 F0 = c.parts[r], F1 = c.parts[r + 1], F2 = c.parts[r + 2], F3 = c.parts[r + 3], F4 = c.parts[r + 4];
   float pitch = F0.x;
   float2 g;
   float h = fabricH(F1, F2, q.xz, g);
   float far = max((abs(q.y - h) - F3.y) / F3.z, length(max(abs(q.xz) - (s.xz + pitch), float2(0.0))));
   if (far > 0.5 * pitch) return far;
+  if (F4.x > 0.5) return weaveDist(q, s, h, g, F0, F1, F2, F4);
   int2 n = int2(floor(s.xz / pitch + 1e-4));        // tiles run from -n to n
   int2 b = clamp(int2(round(q.xz / pitch)), -n, n);
   float d = 1e9;

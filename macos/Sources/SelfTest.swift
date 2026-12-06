@@ -445,6 +445,32 @@ enum Headless {
                 .map { !String(decoding: $0, as: UTF8.self).contains("fabric") } == true
             allOK = allOK && fok
             lines.append("\(fok ? "ok  " : "FAIL") fabric in the file: saved and read back the same; missing block = defaults; other parts carry no fabric key")
+            // (5) the weave. On a flat sheet: at a crossing the strand on top has its top at a + ht (a = lift x ht), at the
+            // next crossing the other strand is on top, halfway along a strand its top is ht measured upright on its slope
+            // (ht sqrt(1 + (a pi / pitch)^2)), and rays go through the openings. The CPU's weaveTop says the same.
+            var wf = FabricSpec(); wf.wave = "flat"; wf.pattern = "weave"; wf.pitch = 0.1; wf.gap = 0.3; wf.lift = 1.1; wf.bevel = 0.5
+            let wht = 0.008, wa = wf.lift * wht, wk = Double.pi / wf.pitch, wmid = wht * (1 + wa * wa * wk * wk).squareRoot()
+            let woven = P("fabric") { p in p.fabric = wf; p.size = [1.0, wht, 1.0] }
+            check("weave: at a crossing, the strand on top", [woven], along(Y, SIMD3(0, 0, 0)), point: SIMD3(0, wa + wht, 0))
+            check("weave: the next crossing, the other strand on top", [woven], along(Y, SIMD3(0.1, 0, 0)), point: SIMD3(0.1, wa + wht, 0))
+            check("weave: halfway along a strand, its top upright on its slope", [woven], along(Y, SIMD3(0.05, 0, 0)), point: SIMD3(0.05, wmid, 0))
+            check("weave: a ray down an opening goes through", [woven], along(Y, SIMD3(0.05, 0, 0.05)), none: true)
+            let cpuTops = [weaveTop(wf, size: [1, wht, 1], u: 0, v: 0), weaveTop(wf, size: [1, wht, 1], u: 0.1, v: 0),
+                           weaveTop(wf, size: [1, wht, 1], u: 0.05, v: 0), weaveTop(wf, size: [1, wht, 1], u: 0.05, v: 0.05)]
+            let rw = fabricRestHeight(wf, size: [1, wht, 1], x: 0, z: 0, radius: 0.3)
+            let wok = abs((cpuTops[0] ?? 0) - (wa + wht)) < 1e-12 && abs((cpuTops[1] ?? 0) - (wa + wht)) < 1e-12
+                && abs((cpuTops[2] ?? 0) - wmid) < 1e-12 && cpuTops[3] == nil && abs(rw - (wa + wht + 0.3)) < 1e-9
+            allOK = allOK && wok
+            lines.append(String(format: "%@ weave on the CPU: tops %.4f, %.4f, %.4f, an opening; a 0.3 m ball rests at %.4f (want %.4f)",
+                                wok ? "ok  " : "FAIL", cpuTops[0] ?? -1, cpuTops[1] ?? -1, cpuTops[2] ?? -1, rw, wa + wht + 0.3))
+            // on a swell, coming in along the surface's normal at a crossing: the top is a + ht out along that normal
+            var sw = wf; sw.wave = "swell"; sw.amp = 0.08; sw.length = 1.1; sw.angle = 20
+            let wovenS = P("fabric") { p in p.fabric = sw; p.size = [1.0, wht, 1.0] }
+            for (i, j) in [(0, 0), (3, -2), (-4, 5)] {
+                let u = Double(i) * sw.pitch, v = Double(j) * sw.pitch, c = fabricHeight(sw, u, v)
+                let nrm = simd_normalize(SIMD3(-c.gx, 1, -c.gz)), top = SIMD3(u, c.h, v) + nrm * (wa + wht)
+                check("weave on a swell: crossing (\(i), \(j)), down the normal", [wovenS], (top + nrm * 4, -nrm), point: top)
+            }
         }
         // undo compares encoded snapshots: they must be the same bytes every time (they were not, 2026-12-05)
         do {

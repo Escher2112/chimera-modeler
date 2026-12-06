@@ -59,6 +59,15 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 09:55: THE WEAVE.** The fabric can be `pattern: "weave"`: strands over and under (plain weave), the same idea
+as CGMatter's woven-basket method in Blender (the Tissue add-on puts one woven square on every face of a surface). Here a
+point is moved into the surface's own coordinates (its foot on the surface, and its height along the normal, one
+refinement) and measured against the six nearest strands there (rounded ribbons, upright on their own slope); a 0.8
+step factor covers that the map is not exactly distance-keeping. Self-test 113/113 (strand tops at crossings and
+halfway on a flat sheet, on a swell down the normal, rays through the openings, CPU weaveTop and resting); scenarios
+22 scenes, 694 steps, 0 problems. Not yet: weaving onto other shapes (spheres, cylinders, meshes), twill, anisotropic
+metal along the strands.
+
 **2026-12-06 09:05: THE FABRIC (a new part type) and the first dark desktop background made with it.**
 - **Asked for:** a dark background, old-school ray-traced: a wavy mathematical surface made of a platinum mesh of soft,
   rounded tiles with black between them, a translucent blue ball sitting on it, caustics; the whole screen covered.
