@@ -142,11 +142,13 @@ struct ExtrudeSpec: Codable, Equatable {
         let c = try d.container(keyedBy: CodingKeys.self)
         func n(_ k: CodingKeys, _ def: Double, _ lo: Double, _ hi: Double) -> Double { min(max(((try? c.decodeIfPresent(Double.self, forKey: k)) ?? nil) ?? def, lo), hi) }
         mode = ((try? c.decodeIfPresent(String.self, forKey: .mode)) ?? nil).flatMap { ["one", "symmetric", "two"].contains($0) ? $0 : nil } ?? "symmetric"
-        d1 = n(.d1, 0.2, 1e-5, 1e5); d2 = n(.d2, 0.1, 0, 1e5); taper = n(.taper, 0, -60, 60); angle = n(.angle, 360, 1, 360)
+        d1 = n(.d1, 0.2, -1e5, 1e5); d2 = n(.d2, 0.1, -1e5, 1e5); taper = n(.taper, 0, -60, 60); angle = n(.angle, 360, 1, 360)
+        if mode != "two" { d1 = max(d1, 1e-5) }
     }
     // the z range it fills
     var range: (Double, Double) {
-        switch mode { case "one": return (0, d1); case "two": return (-d2, d1); default: return (-d1 / 2, d1 / 2) }
+        // two sides: from -d2 to d1 (either may be negative: both ends on one side of the sketch, as Fusion allows)
+        switch mode { case "one": return (0, d1); case "two": return (min(-d2, d1), max(max(-d2, d1), min(-d2, d1) + 1e-5)); default: return (-d1 / 2, d1 / 2) }
     }
 }
 // The GPU block for an extrude or revolve part: [0] (segments, z centre, z half-length, tan of the taper), [1] (revolve

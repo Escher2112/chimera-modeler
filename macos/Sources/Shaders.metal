@@ -477,7 +477,7 @@ float profileDist(Ctx c, int i, float3 q, float3 s, float rnd, int type) {
     float zc = B[0].y, zh = max(B[0].z, 1e-6), tt = B[0].w;
     float z = q.z - zc;
     float r = clamp(rnd, 0.0, zh * 0.99);
-    float d2 = sdProfile(B, q.xy) + r + (z + zh) * tt;
+    float d2 = sdProfile(B, q.xy) + r + abs(q.z) * tt;     // the taper grows with the distance from the sketch's plane, either way
     float2 e = float2(d2, abs(z) - zh + r);
     return (min(max(e.x, e.y), 0.0) + length(max(e, float2(0.0))) - r) / sqrt(1.0 + tt * tt);
   }
@@ -1577,6 +1577,17 @@ fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buff
     col = envSky(c, rd) * U.powers.w;
   }
   return float4(finish(c, applyHaze(c, col, ro, rd, tSeen)), 1.0);
+}
+
+// the scene's distance at many points at once (fitting shapes to a scan: BlobFit.swift)
+kernel void sdfProbeKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]],
+                           device const MeshInfo* meshes [[buffer(4)]], device const uint2* gcells [[buffer(7)]],
+                           device const uint* glist [[buffer(8)]], device const float4* ocean [[buffer(9)]],
+                           device const float4* pts [[buffer(10)]], device float* out [[buffer(11)]], constant uint& n [[buffer(12)]],
+                           uint gid [[thread_position_in_grid]]) {
+  if (gid >= n) return;
+  Ctx c{U, parts, meshes, gcells, glist, ocean};
+  out[gid] = mapD(c, pts[gid].xyz);
 }
 
 // picking: one ray, answer (part row | -1 nothing | -2 floor, hit x, y, z)

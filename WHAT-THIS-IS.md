@@ -59,6 +59,30 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 (commit time below): BLOB DAVID, AND THE FUSION 360 GALLERY TEST.**
+- BLOB DAVID (BlobFit.swift; `--blob-david in.json out.json [blobs] [blend]`): the scan rebuilt from the modeler's own
+  ellipsoids, blended "goop" (base-2 log-sum-exp: exactly associative, so the fit optimises exactly what renders, however
+  the blobs are grouped). The GPU measures the scan's distance at ~470,000 points (new sdfProbeKernel / Renderer.sdfProbe);
+  seeds from k-means of the inside (a solid ellipsoid's axis variance is r^2/5); each blob refined by Levenberg-Marquardt on
+  its 9 numbers with the others' blend cached; growth where the inside is missed (head and hands weighted 4x); strays and
+  spikes removed (a tip probed more than 4 mm outside the scan); grouped by anatomy (head, neck, torso, pelvis, arms, hands,
+  legs, feet, base: height bands and sides, approximate: the raised hand counts as torso). Bounds found by looking: a
+  blob's radii 2 mm to 25 cm, at most 12:1, its centre in the statue's box (the solver had grown 2 mm sheets hundreds of
+  metres wide that swallowed the camera; the error near the statue never saw them).
+  Result (k 3 mm, 500 grown, 309 kept, 8 min on the M32): the scan's surface to the model mean 1.11 mm, 95% under 3.77 mm;
+  the model's to the scan mean 1.27 mm, 95% under 3.47 mm (at the 1.7 m scene scale; x3 for the real 5.17 m statue).
+  The scene is derived from a CC BY-SA scan: kept local (Documents/Chimera Modeler/blob-david*.json), never in this repo.
+- FUSION 360 GALLERY TEST (FusionImport.swift; `--fusion-test JSONDIR OBJDIR N out.txt`): Autodesk's 8,625 real
+  sketch+extrude designs (non-commercial licence; data local only). 200 designs' JSON and finished OBJ read by byte ranges
+  from the 2.1 GB archive (24 MB kept; tools/zip_range_fetch.py, outside the repo). Each rebuilt as extrude parts (profiles
+  of lines, arcs, circles, NURBS and ellipses as polylines; one side / symmetric with is_full_length / two sides with either
+  side negative; cut, join, intersect) and scored by overlap (IoU) with Autodesk's own solid, tested exactly by ray
+  crossings against its triangles (a baked distance field lost a 0.15 mm sliver). RESULT, 200 designs: mean IoU 0.9939,
+  median 0.9982; 91% at 0.99 or better, 98% at 0.95, 99% at 0.90. The self-test runs the first 50 when the data is present
+  (0.9945). Found and fixed by it: a taper must grow from the sketch's plane either way (it grew from the range's start,
+  wrong for downward extrudes; Fusion's + widens, settled by the score), two-sided spans with both ends on one side.
+  Left: offset starts (1 in 391 extrudes), drafted corners rounding slightly (an offset outline, not a true draft).
+
 **2026-12-06 15:50: NX-CLASS: SKETCH PLANES, SKETCH ON A FACE, SWEEP, LOFT.**
 - Sketch on the floor, facing front, from the side, or ON A FACE: Sketch > On a face, then click any part; the GPU's
   pick now returns the surface normal, the new sketch is placed on that plane (rotation built from the normal: the part's

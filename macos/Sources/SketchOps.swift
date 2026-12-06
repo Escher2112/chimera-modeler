@@ -537,8 +537,8 @@ enum DrawingImport {
 }
 extension Sketch {
     // the point already at p (endpoints that meet are one point), else a new one
-    mutating func join(_ p: SIMD2<Double>) -> String {
-        let tol = 1e-7 * max(extent, 1e-3)
+    mutating func join(_ p: SIMD2<Double>, tol given: Double? = nil) -> String {
+        let tol = given ?? 1e-7 * max(extent, 1e-3)
         if let q = points.last(where: { simd_length(SIMD2($0.x, $0.y) - p) < tol }) { return q.id }
         return addPoint(p.x, p.y)
     }

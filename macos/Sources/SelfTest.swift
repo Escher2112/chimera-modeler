@@ -130,6 +130,117 @@ enum Headless {
             print(ok ? "PASS" : "FAIL")
             return true
         }
+        if let i = args.firstIndex(of: "--fusion-test") {   // JSONDIR OBJDIR N out.txt [taper sign]: rebuild designs, score against Autodesk's meshes
+            guard i + 4 < args.count else { print("usage: --fusion-test JSONDIR OBJDIR N out.txt"); return true }
+            let jdir = URL(fileURLWithPath: args[i + 1]), odir = URL(fileURLWithPath: args[i + 2]), n = Int(args[i + 3]) ?? 50
+            let files = ((try? FileManager.default.contentsOfDirectory(atPath: jdir.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted().prefix(n)
+            var lines: [String] = [], ious: [Double] = []
+            var rng = SplitMix(2112)
+            for f in files {
+                let id = (f as NSString).deletingPathExtension
+                let obj = odir.appendingPathComponent(id + ".obj").path
+                guard let data = try? Data(contentsOf: jdir.appendingPathComponent(f)), let objText = try? String(contentsOfFile: obj, encoding: .utf8) else { lines.append("\(id)\tmissing files"); continue }
+                let des = FusionImport.design(data)
+                if des.parts.isEmpty { lines.append("\(id)\tno parts\t\(des.notes.joined(separator: "; "))"); ious.append(0); continue }
+                // Autodesk's own finished solid: its mesh's box (cm), the mesh part laid over it (metres)
+                var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
+                for l in objText.split(whereSeparator: { $0.isNewline }) where l.hasPrefix("v ") {   // CRLF: "\\r\\n" is one Character
+                    let v = l.split(separator: " ").dropFirst().compactMap { Double($0) }
+                    if v.count >= 3 { let p = SIMD3(v[0], v[1], v[2]) * 0.01; lo = simd_min(lo, p); hi = simd_max(hi, p) }
+                }
+                guard lo.x.isFinite else { lines.append("\(id)\tempty mesh"); continue }
+                let c = (lo + hi) / 2, h = simd_max((hi - lo) / 2, SIMD3(repeating: 1e-4))
+                var gt = SceneDoc()
+                gt.meshes = [MeshRef(id: "gt", name: id, file: obj, resolution: 256)]
+                var mp = Part(type: "mesh"); mp.mesh = "gt"; mp.pos = [c.x, c.y, c.z]; mp.size = [h.x, h.y, h.z]; mp.rot = [0, 0, 0]
+                gt.parts = [mp]; gt.settings.floor = false; gt.normalizeTree()
+                var ours = SceneDoc(); ours.parts = des.parts; ours.settings.floor = false; ours.normalizeTree()
+                // the points: the design's box, a tenth wider
+                let span = (hi - lo) * 1.1, base = c - span / 2
+                let pts = (0..<30_000).map { _ in SIMD3<Float>(base + span * SIMD3(rng.uniform(), rng.uniform(), rng.uniform())) }
+                func measure(_ d: SceneDoc, bake: Bool) -> [Float] {
+                    let st = AppState(fresh: true)
+                    st.load(d, url: nil)
+                    if bake { st.meshes.syncNow(st.doc.meshes) }
+                    guard let r = makeRenderer(st) else { return [] }
+                    return r.sdfProbe(pts)
+                }
+                // Autodesk's solid, exactly (rays against its triangles); ours, from the GPU
+                let refIn = ReferenceSolid.inside(pts.map { SIMD3<Double>($0) }, ReferenceSolid.triangles(obj: objText, scale: 0.01))
+                let b = measure(ours, bake: false)
+                _ = gt
+                guard b.count == pts.count else { lines.append("\(id)\tno GPU"); continue }
+                var inter = 0, uni = 0
+                for k in pts.indices { let ia = refIn[k], ib = b[k] < 0; if ia && ib { inter += 1 }; if ia || ib { uni += 1 } }
+                let iou = uni > 0 ? Double(inter) / Double(uni) : 0
+                ious.append(iou)
+                let ops = des.parts.map(\.op)
+                lines.append(String(format: "%@\t%.4f\t%d extrudes (%d cut)\t%@", id, iou, des.parts.count, ops.filter { $0 == "subtract" }.count, des.notes.joined(separator: "; ")))
+                print(lines.last!); fflush(stdout)
+            }
+            let sorted = ious.sorted(), m = ious.reduce(0, +) / Double(max(ious.count, 1))
+            func share(_ t: Double) -> Double { Double(ious.filter { $0 >= t }.count) / Double(max(ious.count, 1)) * 100 }
+            let summary = String(format: "%d designs: mean IoU %.4f, median %.4f; at least 0.99: %.1f%%, 0.95: %.1f%%, 0.90: %.1f%%", ious.count, m, sorted.isEmpty ? 0 : sorted[sorted.count / 2], share(0.99), share(0.95), share(0.90))
+            print(summary)
+            try? ([summary] + lines).joined(separator: "\n").write(toFile: args[i + 4], atomically: true, encoding: .utf8)
+            return true
+        }
+        if let i = args.firstIndex(of: "--blob-david") {     // in.json out.json [blobs]: the scan's mesh part rebuilt from blobs
+            guard i + 2 < args.count, let data = try? Data(contentsOf: URL(fileURLWithPath: args[i + 1])),
+                  let src = try? JSONDecoder().decode(SceneDoc.self, from: data), let scan = src.parts.first(where: { $0.type == "mesh" }) else { print("usage: --blob-david in.json out.json [blobs]"); return true }
+            let count = i + 3 < args.count ? Int(args[i + 3]) ?? 400 : 400
+            // a scene of the scan alone: the GPU measures it
+            let state = AppState(fresh: true)
+            var only = src; only.parts = [scan]; only.settings.floor = false; only.groups = []
+            only.normalizeTree()
+            state.load(only, url: nil)
+            state.meshes.syncNow(state.doc.meshes) { print($0) }
+            guard let r = makeRenderer(state) else { print("no GPU"); return true }
+            // the region: the scan's box, turned into the world, a little wider
+            let R = rotationXYZ(scan.rot)
+            var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
+            for sx in [-1.0, 1.0] { for sy in [-1.0, 1.0] { for sz in [-1.0, 1.0] {
+                let v = SIMD3(sx * scan.size[0], sy * scan.size[1], sz * scan.size[2])
+                let w = SIMD3(R[0][0] * v.x + R[0][1] * v.y + R[0][2] * v.z, R[1][0] * v.x + R[1][1] * v.y + R[1][2] * v.z, R[2][0] * v.x + R[2][1] * v.y + R[2][2] * v.z) + SIMD3(scan.pos[0], scan.pos[1], scan.pos[2])
+                lo = simd_min(lo, w); hi = simd_max(hi, w)
+            } } }
+            lo -= 0.03; hi += 0.03
+            let t0 = Date()
+            let k = i + 4 < args.count ? Double(args[i + 4]) ?? 0.003 : 0.003
+            let rep = BlobFit.fit(probe: { r.sdfProbe($0) }, box: (lo, hi), count: count, k: k) { print($0); fflush(stdout) }
+            // the scene: the original's settings, camera and everything but the scan; David as an object of anatomy groups
+            var d = src
+            d.name = "Blob David"
+            d.parts = src.parts.filter { $0.type != "mesh" }
+            d.meshes = []
+            let top = CSGGroup(name: "Blob David")
+            var groups = [top]
+            var byName: [String: String] = [:]
+            for name in Array(Set(rep.labels)).sorted() {
+                var g = CSGGroup(name: name); g.parent = top.id; g.style = "goop"; g.blend = k
+                groups.append(g); byName[name] = g.id
+            }
+            for (j, b) in rep.blobs.enumerated() {
+                var p = Part(type: "ellipsoid")
+                p.name = "\(rep.labels[j]) \(j + 1)"
+                p.pos = [r4(b.c.x), r4(b.c.y), r4(b.c.z)]
+                p.size = [max(r4(b.r.x), 0.002), max(r4(b.r.y), 0.002), max(r4(b.r.z), 0.002)]
+                p.rot = [b.rot.x, b.rot.y, b.rot.z]
+                p.style = "goop"; p.blend = k; p.round = 0
+                p.color = scan.color; p.mat = scan.mat
+                p.parent = byName[rep.labels[j]] ?? top.id; p.group = "Blob David"
+                d.parts.append(p)
+            }
+            d.groups += groups
+            d.normalizeTree()
+            let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try? enc.encode(d).write(to: URL(fileURLWithPath: args[i + 2]))
+            let tally = Dictionary(grouping: rep.labels, by: { $0 }).map { "\($0.key) \($0.value.count)" }.sorted().joined(separator: ", ")
+            let summary = rep.log + [String(format: "time %.0f s", Date().timeIntervalSince(t0)), "groups: " + tally]
+            try? summary.joined(separator: "\n").write(toFile: (args[i + 2] as NSString).deletingPathExtension + "-report.txt", atomically: true, encoding: .utf8)
+            print(summary.suffix(2).joined(separator: "\n"))
+            return true
+        }
         if let i = args.firstIndex(of: "--sketch-demo") {   // a scene with a sketched, fully defined plate, extruded 8 mm
             let out = i + 1 < args.count ? args[i + 1] : "sketch-demo.json"
             var d = SceneDoc()
@@ -1000,6 +1111,38 @@ enum Headless {
                 lines.append(String(format: "%@ tiles: a tile's middle %.3f (white), a grout line %.3f (black)", ok ? "ok  " : "FAIL", tile, grout))
                 allOK = allOK && ok
                 state.doc.materials = []
+            }
+            // ------------------------------------------------------------ the Fusion 360 Gallery test (only where its data is kept)
+            do {
+                let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Chimera Modeler/fusion-gallery")
+                let dir = FileManager.default.fileExists(atPath: docs.path) ? docs : AppState.folder.appendingPathComponent("fusion-gallery")
+                let jd = dir.appendingPathComponent("json"), od = dir.appendingPathComponent("obj")
+                let files = ((try? FileManager.default.contentsOfDirectory(atPath: jd.path)) ?? []).filter { $0.hasSuffix(".json") }.sorted().prefix(50)
+                if files.isEmpty { lines.append("skip fusion gallery: no local data (non-commercial licence: never shipped)") }
+                else {
+                    var ious: [Double] = []
+                    var rng = SplitMix(2112)
+                    for f in files {
+                        let id = (f as NSString).deletingPathExtension
+                        guard let data = try? Data(contentsOf: jd.appendingPathComponent(f)), let obj = try? String(contentsOfFile: od.appendingPathComponent(id + ".obj").path, encoding: .utf8) else { continue }
+                        let tris = ReferenceSolid.triangles(obj: obj, scale: 0.01)
+                        var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
+                        for t in tris { lo = simd_min(lo, simd_min(t.0, simd_min(t.1, t.2))); hi = simd_max(hi, simd_max(t.0, simd_max(t.1, t.2))) }
+                        let des = FusionImport.design(data)
+                        state.doc.parts = des.parts; state.doc.groups = []; state.doc.settings.floor = false; state.doc.normalizeTree(); state.commit()
+                        let span = (hi - lo) * 1.1, base = (lo + hi) / 2 - span / 2
+                        let pts = (0..<8000).map { _ in base + span * SIMD3(rng.uniform(), rng.uniform(), rng.uniform()) }
+                        let ref = ReferenceSolid.inside(pts, tris), ours = renderer.sdfProbe(pts.map { SIMD3<Float>($0) })
+                        var inter = 0, uni = 0
+                        for k in pts.indices { let a = ref[k], b = ours[k] < 0; if a && b { inter += 1 }; if a || b { uni += 1 } }
+                        ious.append(uni > 0 ? Double(inter) / Double(uni) : 0)
+                    }
+                    let m = ious.reduce(0, +) / Double(max(ious.count, 1))
+                    let ok = ious.count >= 40 && m >= 0.98
+                    lines.append(String(format: "%@ fusion gallery: %d real designs rebuilt from their sketches and extrudes, mean overlap with Autodesk's own solids %.4f (want 0.98)", ok ? "ok  " : "FAIL", ious.count, m))
+                    allOK = allOK && ok
+                    state.doc.parts = []; state.commit()
+                }
             }
             // ------------------------------------------------------------ sketching on a face
             do {

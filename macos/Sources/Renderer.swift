@@ -65,6 +65,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     let queue: MTLCommandQueue
     private let studioPipe, presentPipe, linePipe, displayPipe, present8Pipe, display8Pipe: MTLRenderPipelineState
     private let pickPipe, ptPipe, photonPipe: MTLComputePipelineState
+    private var probePipe: MTLComputePipelineState?
     private let dnPrep, dnStep, dnFinish: MTLComputePipelineState      // the denoiser (Shaders.metal, Dammertz/SVGF)
     private let dummyAux: MTLTexture                                      // bound when a pass keeps no denoiser sums
     private var partsBuf: MTLBuffer
@@ -168,6 +169,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         dd.usage = [.shaderRead, .shaderWrite]
         guard let dt = dev.makeTexture(descriptor: dd) else { return nil }
         dummyAux = dt
+        probePipe = compute("sdfProbeKernel")
         precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 23 * 16, "Uniforms layout changed: update Shaders.metal too")
         precondition(MemoryLayout<PTParams>.stride == 6 * 16, "PTParams layout changed: update Shaders.metal too")
         precondition(MemoryLayout<MeshInfoGPU>.stride == 112, "MeshInfoGPU layout changed: update MeshInfo in Shaders.metal too")
@@ -776,6 +778,39 @@ final class Renderer: NSObject, MTKViewDelegate {
         cmd.commit()
         cmd.waitUntilCompleted()
         return readRGBA8(out)
+    }
+
+    // the scene's distance at each point (BlobFit.swift: the scan as a distance field), in batches
+    func sdfProbe(_ pts: [SIMD3<Float>]) -> [Float] {
+        repackIfNeeded()
+        guard let pipe = probePipe, !pts.isEmpty else { return [] }
+        var out = [Float](repeating: 0, count: pts.count)
+        let u0 = uniforms(width: 1000, height: 1000, quality: .final)
+        let batch = 262_144
+        var start = 0
+        while start < pts.count {
+            let n = min(batch, pts.count - start)
+            var pp = pts[start..<(start + n)].map { SIMD4<Float>($0, 0) }
+            guard let pb = device.makeBuffer(bytes: &pp, length: n * 16, options: .storageModeShared),
+                  let ob = device.makeBuffer(length: n * 4, options: .storageModeShared),
+                  let cmd = queue.makeCommandBuffer(), let enc = cmd.makeComputeCommandEncoder() else { break }
+            var u = u0, nn = UInt32(n)
+            u.res.z = 1e-6
+            enc.setComputePipelineState(pipe)
+            enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+            enc.setBuffer(partsBuf, offset: 0, index: 1)
+            bindMeshes(enc)
+            enc.setBuffer(pb, offset: 0, index: 10)
+            enc.setBuffer(ob, offset: 0, index: 11)
+            enc.setBytes(&nn, length: 4, index: 12)
+            enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+            enc.endEncoding()
+            cmd.commit(); cmd.waitUntilCompleted()
+            let f = ob.contents().bindMemory(to: Float.self, capacity: n)
+            for k in 0..<n { out[start + k] = f[k] }
+            start += n
+        }
+        return out
     }
 
     // ------------------------------------------------------------ test probes
