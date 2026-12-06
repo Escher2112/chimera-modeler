@@ -175,7 +175,7 @@ messy... how many levels of depth... pull things out and move them up a level").
 - **New flags for looking at the panels:** `--open scene.json --select NAME --window-snapshot out.png` (autosave off; the
   app draws its own window into a picture, light mode, and quits).
 
-**2026-12-06 12:20: HAZE AND THE OCEAN (scene builders from the 2026-12-05 list).**
+**2026-12-06 11:50: HAZE AND THE OCEAN (scene builders from the 2026-12-05 list).**
 - **Haze** (settings haze, hazeHeight, hazeColor; Shaders.metal hazeDepth / applyHaze): thickness sigma0 e^(-y/H) along
   the camera's first stretch, integrated exactly; what reaches the eye is the scene x e^(-depth) plus the haze's colour
   for the rest. Level and downward rays to the sky are swallowed (the horizon fades), upward ones cross a finite depth (the
@@ -222,7 +222,7 @@ feet, a chandelier, a wall sconce, "lights that are easy to use").**
 - Known: the fast studio view draws blotchy shadows from a chandelier's arms (its quick soft-shadow estimate with many small
   lights); the path-traced view is right.
 
-**2026-12-06 12:05: GROUPING (asked for 2026-12-05: "shift select multiple objects and group them together").**
+**2026-12-06 11:32: GROUPING (asked for 2026-12-05: "shift select multiple objects and group them together").**
 - Shift-click a part in the view (or shift/command-click in the list) to add it to the selection or take it out; Group
   (⌘G) gives the selected parts one `link`, and a click on any of them then selects them all; Ungroup is ⌥⌘G (⇧⌘G was
   already Grow a Plant). Select All Parts in the Part menu.
