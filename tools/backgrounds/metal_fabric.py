@@ -13,7 +13,8 @@ import sys
 
 VARIANTS = {
     "platinum-blue": dict(
-        metal="#d6d1c9", rough=0.17,                   # platinum, its measured colour (sRGB of about 0.67 0.64 0.59 linear)
+        metal="#d6d1c9", rough=0.21,     # 0.21: above the mirror line until MIS (see checkerboard.py)
+                   # platinum, its measured colour (sRGB of about 0.67 0.64 0.59 linear)
         glass="#2f6fe0",                               # the ball: blue glass; the thick middle is deep, the rim pale
         ball=(-0.35, -0.45), radius=0.42,
         pitch=0.045, gap=0.14, corner=0.55, bevel=1.0, hole=0.0, thick=0.0055,
@@ -22,6 +23,19 @@ VARIANTS = {
         key=dict(pos=[-0.6, 1.9, -2.9], rot=[-62, 0, 0], size=[1.2, 0.8], power=110),   # behind the ball, low: the caustic
         fill=dict(pos=[2.3, 2.6, 1.4], rot=[25, 0, -35], size=[1.2, 1.2], power=5),
         rim=dict(pos=[-3.4, 0.7, 0.2], rot=[0, 0, 72], size=[0.5, 2.4], power=18),
+        exposure=0.85,
+    ),
+    # titanium (measured: about 0.54 0.50 0.45 linear), an amber ball, and ripples spreading from where it sits
+    "titanium-amber": dict(
+        metal="#c2bab2", rough=0.22,
+        glass="#e89a2c",
+        ball=(0.45, -0.35), radius=0.38,
+        pitch=0.04, gap=0.15, corner=0.6, bevel=1.0, hole=0.0, thick=0.005,
+        wave="ripples", amp=0.045, length=0.55, angle=0, sag=0.06, sagRadius=0.45,
+        camera=dict(pos=[0.55, 2.9, 2.4], target=[0.3, 0.0, -0.35]),
+        key=dict(pos=[0.1, 1.7, -2.9], rot=[-64, 0, 0], size=[1.2, 0.8], power=110),
+        fill=dict(pos=[-2.3, 2.6, 1.4], rot=[25, 0, 35], size=[1.2, 1.2], power=4),
+        rim=dict(pos=[3.6, 0.7, 0.0], rot=[0, 0, -72], size=[0.5, 2.4], power=18),
         exposure=0.85,
     ),
 }

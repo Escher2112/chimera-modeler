@@ -94,20 +94,26 @@ plant and architecture designers.
 3. **Instancing and arrays.** (First piece built 2026-12-06: the fabric, a grid of tiles drawn as one part by looking
    only at the nine tiles around a point; the same trick will do arrays of any part.) Linear, grid and radial arrays, and the distance field's own trick, domain repetition: a
    colonnade of 40 columns costs about the same to draw as one.
-4. **Lights.** Area lights, point and spot lights sampled directly (glow parts light the scene today, but noisily), and
+4. **PINNED 2026-12-06: multiple importance sampling in the path tracer.** Today a surface smoother than roughness 0.2
+   (GGX alpha < 0.04) counts as a mirror: no light sampling, so it finds lights only by a reflected ray hitting them,
+   which is grainy for small lights (dark specks the denoiser leaves behind; seen on the first background at 0.17).
+   Fix: sample the lights AND the reflection everywhere and weight each by the balance heuristic (light pdf per area,
+   point, spot and the sun; GGX VNDF pdf), so there is no mirror line. Check against the physics checks in the self-test.
+   About an hour. Then re-render the keepers.
+5. **Lights.** Area lights, point and spot lights sampled directly (glow parts light the scene today, but noisily), and
    HDR environment maps for image-based lighting.
-5. **Camera.** Focal length, saved views, orthographic front / top / side, a turntable.
-6. **Placement.** Drop a part onto the surface under the cursor (put the urn on the ledge), snap to surfaces, align and
+6. **Camera.** Focal length, saved views, orthographic front / top / side, a turntable.
+7. **Placement.** Drop a part onto the surface under the cursor (put the urn on the ledge), snap to surfaces, align and
    distribute, measure.
-7. **Animation.** Keyframes on parts and the camera, and rendering an image sequence: the David and Athene morph as a
+8. **Animation.** Keyframes on parts and the camera, and rendering an image sequence: the David and Athene morph as a
    film.
-8. **Sculpting.** Brushes that edit a mesh's field directly (add, carve, smooth, grab): "moving the little blobbies".
-9. **Speed for mesh-heavy scenes.** Mesh bricks in a 3D texture (one filtered read instead of eight) and adaptive sampling.
-10. **Agents in the native app.** The same commands as the web version's API, so an AI can build scenes in the app.
-11. **Assets and portability.** A browser for meshes, plants, architecture and materials; scenes that keep working when
+9. **Sculpting.** Brushes that edit a mesh's field directly (add, carve, smooth, grab): "moving the little blobbies".
+10. **Speed for mesh-heavy scenes.** Mesh bricks in a 3D texture (one filtered read instead of eight) and adaptive sampling.
+11. **Agents in the native app.** The same commands as the web version's API, so an AI can build scenes in the app.
+12. **Assets and portability.** A browser for meshes, plants, architecture and materials; scenes that keep working when
     moved to another Mac (relative paths, relinking missing meshes).
-12. **Web parity**, or a decision that the web version stays the light one.
-13. **The SpaceMouse shared with Mina Home** (asked for 2026-12-05, parked for later): both apps want his SpacePilot and Mina
+13. **Web parity**, or a decision that the web version stays the light one.
+14. **The SpaceMouse shared with Mina Home** (asked for 2026-12-05, parked for later): both apps want his SpacePilot and Mina
     Home's cap-helper holds it exclusively. The cap should follow whichever app is in front, with no key press. Touches Mina
     Home (another project): ask first.
 
