@@ -7,7 +7,10 @@ import simd
 // "mesh" must stay eighth and "fabric" ninth: the shaders treat type 7 as a mesh (Mesh.swift) and 8 as a fabric (a sheet of
 // tiles on a wave surface, FabricSpec below). Neither is in the shape picker: meshes come in through File > Import Mesh,
 // a fabric from its own button.
-let partTypes = ["sphere", "box", "cylinder", "capsule", "torus", "cone", "ellipsoid", "mesh", "fabric", "extrude", "revolve", "terrain", "forest"]   // (14, 15: a group's rows)
+let partTypes = ["sphere", "box", "cylinder", "capsule", "torus", "cone", "ellipsoid", "mesh", "fabric", "extrude", "revolve", "terrain", "forest", "sweep", "loft"]
+// the GPU's type code: its place in partTypes, except sweep and loft, which are extrudes with a mode in their block
+// (codes 14 and 15 are a group's rows)
+func gpuTypeCode(_ t: String) -> Int { (t == "sweep" || t == "loft") ? 9 : (partTypes.firstIndex(of: t) ?? 0) }
 let primitiveTypes = Array(partTypes.prefix(7))
 let partOps = ["add", "subtract", "intersect", "paint"]
 let blendStyles = ["smooth", "smoother", "round", "chamfer", "goop"]
@@ -37,6 +40,9 @@ let typeInfo: [String: TypeInfo] = [
     // a heightfield in its box (Terrain.swift): size = half width, half height (the lowest ground to the highest peak), half depth
     "terrain": TypeInfo(label: "Terrain", size: [4, 0.9, 4], round: false, fields: [("Width", 0, 2), ("Height", 1, 2), ("Depth", 2, 2)]),
     // a field of trees over its box (Forest.swift), growing on a terrain part or the floor
+    // a profile swept along a path drawn in the part's plane; a blend from one sketch (bottom) to another (top)
+    "sweep": TypeInfo(label: "Sweep", size: [0.1, 0.1, 0.02], round: true, fields: [("Width", 0, 2), ("Depth", 1, 2), ("Height", 2, 2)]),
+    "loft": TypeInfo(label: "Loft", size: [0.05, 0.05, 0.04], round: true, fields: [("Width", 0, 2), ("Depth", 1, 2), ("Height", 2, 2)]),
     "forest": TypeInfo(label: "Forest", size: [6, 3, 6], round: false, fields: [("Width", 0, 2), ("Height", 1, 2), ("Depth", 2, 2)]),
 ]
 
@@ -496,6 +502,7 @@ struct Part: Codable, Equatable, Identifiable {
     var parent = ""         // the CSG group it sits in (SceneDoc.groups); "" = the top-level group named by `group`
     var profile: ProfileSpec?   // an extrude or revolve part's 2D profile (Profiles.swift; nil for every other type)
     var sketch: Sketch?         // its sketch, when drawn in the sketcher (Sketch.swift): then the profile is the sketch's loops
+    var sketch2: Sketch?        // a sweep's path, a loft's top profile
     var extrude: ExtrudeSpec?   // how far it runs, its taper, a revolve's angle (Profiles.swift); nil = symmetric, size[2] each way
 
     init(type: String) {
@@ -511,7 +518,7 @@ struct Part: Codable, Equatable, Identifiable {
         if type == "revolve" { profile = revolvePresets[0].1 }                    // a vase
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge, fabric, link, parent, profile, terrain, forest, sketch, extrude }
+    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge, fabric, link, parent, profile, terrain, forest, sketch, extrude, sketch2 }
     struct Bad: Error { let why: String }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -536,6 +543,11 @@ struct Part: Codable, Equatable, Identifiable {
         if let v = (try? c.decodeIfPresent(Mat.self, forKey: .mat)) ?? nil { mat = v }
         if t == "fabric", let v = (try? c.decodeIfPresent(FabricSpec.self, forKey: .fabric)) ?? nil { fabric = v }
         if t == "terrain" { terrain = ((try? c.decodeIfPresent(TerrainSpec.self, forKey: .terrain)) ?? nil) ?? TerrainSpec() }
+        if t == "sweep" || t == "loft" {
+            sketch = (try? c.decodeIfPresent(Sketch.self, forKey: .sketch)) ?? nil
+            sketch2 = (try? c.decodeIfPresent(Sketch.self, forKey: .sketch2)) ?? nil
+            extrude = (try? c.decodeIfPresent(ExtrudeSpec.self, forKey: .extrude)) ?? nil
+        }
         if t == "forest" { forest = ((try? c.decodeIfPresent(ForestSpec.self, forKey: .forest)) ?? nil) ?? ForestSpec() }
         if let v = c.str(.link), !v.isEmpty { link = String(v.prefix(32)) }
         if let v = c.str(.parent) { parent = String(v.prefix(40)) }
@@ -553,7 +565,7 @@ struct Part: Codable, Equatable, Identifiable {
         let s = size
         switch type {
         case "sphere": return s[0]
-        case "box", "mesh", "terrain", "forest": return (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).squareRoot()
+        case "box", "mesh", "terrain", "forest", "sweep", "loft": return (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).squareRoot()
         case "extrude": let r = profileReach(self); return (r * r + s[2] * s[2]).squareRoot()
         case "revolve": return profileReach(self)
         case "cylinder": return (s[0] * s[0] + s[1] * s[1]).squareRoot()
@@ -1034,7 +1046,7 @@ func packScene(_ parts: [Part], groups: [CSGGroup] = [], library: [MaterialDef],
     let rows = pp.rows
     let base = out.count, layerBase = base + t.mats.count, fabricBase = layerBase + t.layers.count
     for k in rows.indices where rows[k] >= 0 { out[k * 8 + 6].x = Float(base) + out[k * 8 + 6].x * 6 }
-    for k in rows.indices where rows[k] >= 0 && ["fabric", "extrude", "revolve", "terrain", "forest"].contains(parts[rows[k]].type) { out[k * 8 + 7].x = Float(fabricBase) + out[k * 8 + 7].x }
+    for k in rows.indices where rows[k] >= 0 && ["fabric", "extrude", "revolve", "terrain", "forest", "sweep", "loft"].contains(parts[rows[k]].type) { out[k * 8 + 7].x = Float(fabricBase) + out[k * 8 + 7].x }
     for j in stride(from: 5, to: t.mats.count, by: 6) { t.mats[j].x = Float(layerBase) + t.mats[j].x * 2 }
     for j in stride(from: 0, to: t.layers.count, by: 2) { t.layers[j].x = Float(base) + t.layers[j].x * 6 }
     out += t.mats
@@ -1102,7 +1114,7 @@ func packParts(_ parts: [Part], groups: [CSGGroup] = [], meshSlots: [String: Int
         case .part(let i):
             let p = parts[i]
             let slot = p.type == "mesh" ? (meshSlots[p.mesh] ?? 0) : 0
-            let type = partTypes.firstIndex(of: p.type) ?? 0, op = partOps.firstIndex(of: p.op) ?? 0, st = blendStyles.firstIndex(of: p.style) ?? 0
+            let type = gpuTypeCode(p.type), op = partOps.firstIndex(of: p.op) ?? 0, st = blendStyles.firstIndex(of: p.style) ?? 0
             let kk = max(p.blend, 0)
             let zone = p.op == "paint" ? kk : kk * (styleZone[p.style] ?? 4)
             let mirror = (p.mirror[0] ? 1 : 0) | (p.mirror[1] ? 2 : 0) | (p.mirror[2] ? 4 : 0)
@@ -1124,7 +1136,7 @@ func packParts(_ parts: [Part], groups: [CSGGroup] = [], meshSlots: [String: Int
             if p.type == "fabric" {                              // a fabric: row 7 .x is its block (packScene makes it a row)
                 out.append(SIMD4(Float(table.fabric.count), 0, 0, 0))   // its first row, counted from the start of the blocks
                 table.fabric += fabricGPU(p.fabric ?? FabricSpec(), halfThick: p.size[1])
-            } else if p.type == "extrude" || p.type == "revolve" {   // a profile: row 7 .x is its block, as a fabric's
+            } else if p.type == "extrude" || p.type == "revolve" || p.type == "sweep" || p.type == "loft" {   // row 7 .x: its block
                 out.append(SIMD4(Float(table.fabric.count), 0, 0, 0))
                 table.fabric += profileBlock(p)
             } else if p.type == "terrain" {                       // a terrain: row 7 .x is its block (Terrain.swift gpu)

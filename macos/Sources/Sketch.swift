@@ -407,7 +407,8 @@ extension Sketch {
     // the segments of every closed curve (construction left out, open strokes pruned back), in metres: (a, b, bulge),
     // arcs as bulges (Profiles.swift's sign: + bows left of a -> b), longer arcs split in two, circles as two halves,
     // splines laid down as arcs through their fit points
-    var segments: [(SIMD2<Double>, SIMD2<Double>, Double)] {
+    var segments: [(SIMD2<Double>, SIMD2<Double>, Double)] { pruned(segmentsUnpruned) }
+    var segmentsUnpruned: [(SIMD2<Double>, SIMD2<Double>, Double)] {
         var segs: [(SIMD2<Double>, SIMD2<Double>, Double)] = []
         func arc(_ c: SIMD2<Double>, _ s: SIMD2<Double>, _ e: SIMD2<Double>) {
             let r = simd_length(s - c)
@@ -445,7 +446,10 @@ extension Sketch {
             default: break
             }
         }
-        // prune open strokes: drop segments with a loose end until none is left
+        return segs
+    }
+    // open strokes pruned: segments with a loose end dropped until none is left
+    func pruned(_ segs: [(SIMD2<Double>, SIMD2<Double>, Double)]) -> [(SIMD2<Double>, SIMD2<Double>, Double)] {
         func key(_ p: SIMD2<Double>) -> SIMD2<Int64> { SIMD2(Int64((p.x * 1e7).rounded()), Int64((p.y * 1e7).rounded())) }
         var alive = [Bool](repeating: true, count: segs.count)
         var changed = true
@@ -456,6 +460,15 @@ extension Sketch {
             for (i, s) in segs.enumerated() where alive[i] && (deg[key(s.0)] == 1 || deg[key(s.1)] == 1) { alive[i] = false; changed = true }
         }
         return segs.enumerated().filter { alive[$0.offset] && simd_length($0.element.1 - $0.element.0) > 1e-12 }.map(\.element)
+    }
+    // a sweep's path: every curve's segments, open strokes kept, each with whether its start and its end are an open end
+    // of the path (a cap goes there)
+    var pathSegments: [(SIMD2<Double>, SIMD2<Double>, Double, Bool, Bool)] {
+        let segs = segmentsUnpruned
+        func key(_ p: SIMD2<Double>) -> SIMD2<Int64> { SIMD2(Int64((p.x * 1e7).rounded()), Int64((p.y * 1e7).rounded())) }
+        var deg: [SIMD2<Int64>: Int] = [:]
+        for s in segs { deg[key(s.0), default: 0] += 1; deg[key(s.1), default: 0] += 1 }
+        return segs.map { ($0.0, $0.1, $0.2, deg[key($0.0)] == 1, deg[key($0.1)] == 1) }
     }
     // the shape's reach from the origin (bounds), with arcs bowing past their ends
     var reach: (SIMD2<Double>, Double) {

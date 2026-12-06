@@ -158,6 +158,29 @@ func profileSegments(_ p: Part) -> [(SIMD2<Double>, SIMD2<Double>, Double)] {
     return c.indices.map { k in (SIMD2(c[k].x, c[k].y), SIMD2(c[(k + 1) % c.count].x, c[(k + 1) % c.count].y), c[k].z) }
 }
 func profileBlock(_ p: Part) -> [SIMD4<Float>] {
+    func rows(_ ss: [(SIMD2<Double>, SIMD2<Double>, Double)]) -> [SIMD4<Float>] {
+        ss.flatMap { [SIMD4(Float($0.0.x), Float($0.0.y), Float($0.1.x), Float($0.1.y)), SIMD4(Float($0.2), 0, 0, 0)] }
+    }
+    if p.type == "sweep" {
+        // [0] (profile segments), [1] (2 pi, mode 1, path segments, 0); the profile's, then the path's (bulge, open start, open end)
+        let prof = Array((p.sketch?.segments ?? defaultSweepProfile.segments).prefix(1024))
+        let path = Array((p.sketch2?.pathSegments ?? defaultSweepPath.pathSegments).prefix(1024))
+        var out: [SIMD4<Float>] = [SIMD4(Float(prof.count), 0, 0, 0), SIMD4(Float(2 * Double.pi), 1, Float(path.count), 0)]
+        out += rows(prof)
+        for s in path { out.append(SIMD4(Float(s.0.x), Float(s.0.y), Float(s.1.x), Float(s.1.y))); out.append(SIMD4(Float(s.2), s.3 ? 1 : 0, s.4 ? 1 : 0, 0)) }
+        return out
+    }
+    if p.type == "loft" {
+        // [0] (bottom's segments, z centre, z half, the step factor), [1] (2 pi, mode 2, top's segments, 0); bottom's, top's
+        let a = Array((p.sketch?.segments ?? defaultLoftBottom.segments).prefix(1024)), b = Array((p.sketch2?.segments ?? defaultLoftTop.segments).prefix(1024))
+        let (z0, z1) = (p.extrude ?? ExtrudeSpec()).range
+        // the blend leans by at most (how far the two outlines differ) over the height: steps shrink by that slope
+        func reach(_ ss: [(SIMD2<Double>, SIMD2<Double>, Double)]) -> Double { ss.flatMap { s in (0...8).map { simd_length(arcPoint(s.0, s.1, s.2, Double($0) / 8)) } }.max() ?? 0 }
+        let lean = max(reach(a), reach(b)) / max(z1 - z0, 1e-6)
+        var out: [SIMD4<Float>] = [SIMD4(Float(a.count), Float((z0 + z1) / 2), Float((z1 - z0) / 2), Float(1 / (1 + lean * lean).squareRoot())), SIMD4(Float(2 * Double.pi), 2, Float(b.count), 0)]
+        out += rows(a) + rows(b)
+        return out
+    }
     let segs = Array(profileSegments(p).prefix(2048))
     let (z0, z1) = p.extrude.map { $0.range } ?? (-p.size[2], p.size[2])
     let taper = p.type == "extrude" ? tan((p.extrude?.taper ?? 0) * .pi / 180) : 0
@@ -175,6 +198,22 @@ func profileReach(_ p: Part) -> Double {
 extension Part {
     // a sketched part's size follows its sketch (half extents, from the sketch's origin) and its extent (z)
     mutating func fitToSketch() {
+        if type == "sweep" {
+            // the path's reach in the plane, widened by the profile's across (u), its height (v) from the profile
+            let prof = sketch ?? defaultSweepProfile, path = sketch2 ?? defaultSweepPath
+            var m = SIMD2<Double>(0, 0), pu = 0.0, pv = 0.0
+            for s in path.pathSegments { for k in 0...8 { m = simd_max(m, simd_abs(arcPoint(s.0, s.1, s.2, Double(k) / 8))) } }
+            for s in prof.segments { for k in 0...8 { let q = arcPoint(s.0, s.1, s.2, Double(k) / 8); pu = max(pu, abs(q.x)); pv = max(pv, abs(q.y)) } }
+            size = [r4(max(m.x + pu, 1e-4)), r4(max(m.y + pu, 1e-4)), r4(max(pv, 1e-4))]
+            return
+        }
+        if type == "loft" {
+            var m = SIMD2<Double>(0, 0)
+            for sk in [sketch ?? defaultLoftBottom, sketch2 ?? defaultLoftTop] { let (r, _) = sk.reach; m = simd_max(m, r) }
+            let (z0, z1) = (extrude ?? ExtrudeSpec()).range
+            size = [r4(max(m.x, 1e-4)), r4(max(m.y, 1e-4)), r4(max(abs(z0), abs(z1), 1e-4))]
+            return
+        }
         guard let sk = sketch else { return }
         let (m, _) = sk.reach
         size[0] = r4(max(m.x, 1e-4)); size[1] = r4(max(m.y, 1e-4))
@@ -327,3 +366,15 @@ struct ProfileEditor: View {
         }
     }
 }
+
+// starting shapes for sweeps and lofts: a 20 mm pipe along a bent path; a 100 mm square rising into a 60 mm circle
+let defaultSweepProfile: Sketch = { var s = Sketch(); s.addCircle(centre: s.addPoint(0, 0), r: 0.01); return s }()
+let defaultSweepPath: Sketch = {
+    var s = Sketch()
+    let a = s.addPoint(0, 0), b = s.addPoint(0.15, 0), c = s.addPoint(0.15, 0.12)
+    s.addLine(a, b); s.addLine(b, c)
+    _ = s.fillet(at: b, radius: 0.04)
+    return s
+}()
+let defaultLoftBottom: Sketch = { var s = Sketch(); _ = s.addRectangle(SIMD2(-0.05, -0.05), SIMD2(0.05, 0.05)); return s }()
+let defaultLoftTop: Sketch = { var s = Sketch(); s.addCircle(centre: s.addPoint(0, 0), r: 0.03); return s }()

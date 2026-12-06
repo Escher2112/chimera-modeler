@@ -78,12 +78,25 @@ final class SketchController: ObservableObject {
     @Published var patternStep = 0.02
     @Published var patternAngle = 360.0
     weak var canvas: SketchCanvasNSView?
+    // which of the part's sketches is open: "sketch" (a profile; a loft's bottom) or "sketch2" (a sweep's path, a loft's top)
+    @Published var which = "sketch" { didSet { if which != oldValue { loadWhich(); canvas?.resetTool(); canvas?.fit() } } }
     init(state: AppState, partId: String) {
         self.state = state; self.partId = partId
+        sketch = Sketch()
+        loadWhich()
+    }
+    private func loadWhich() {
         let p = state.doc.parts.first { $0.id == partId }
-        var sk = p?.sketch ?? (p?.profile.map { Sketch.from(profile: $0, scale: SIMD2(p!.size[0], p!.size[1]), revolve: p!.type == "revolve") } ?? Sketch())
+        var sk: Sketch
+        if which == "sketch2" { sk = p?.sketch2 ?? (p?.type == "sweep" ? defaultSweepPath : defaultLoftTop) }
+        else if p?.type == "sweep" { sk = p?.sketch ?? defaultSweepProfile }
+        else if p?.type == "loft" { sk = p?.sketch ?? defaultLoftBottom }
+        else { sk = p?.sketch ?? (p?.profile.map { Sketch.from(profile: $0, scale: SIMD2(p!.size[0], p!.size[1]), revolve: p!.type == "revolve") } ?? Sketch()) }
         report = sk.solve()
         sketch = sk
+    }
+    var whichNames: (String, String)? {
+        switch part?.type { case "sweep": return ("Profile", "Path"); case "loft": return ("Bottom", "Top"); default: return nil }
     }
     var part: Part? { state.doc.parts.first { $0.id == partId } }
     var units: String { sketch.units }
@@ -105,14 +118,14 @@ final class SketchController: ObservableObject {
     // the sketch into its part (and the part's size from it): one undo step when committed
     func push(_ commit: Bool) {
         guard let i = state.doc.parts.firstIndex(where: { $0.id == partId }) else { return }
-        state.doc.parts[i].sketch = sketch
+        if which == "sketch2" { state.doc.parts[i].sketch2 = sketch } else { state.doc.parts[i].sketch = sketch }
         if state.doc.parts[i].extrude == nil { state.doc.parts[i].extrude = ExtrudeSpec() }
         state.doc.parts[i].fitToSketch()
         if commit { state.commit() } else { state.touch() }
         canvas?.needsDisplay = true
     }
     func reload() {
-        if let s = part?.sketch { sketch = s; report = sketch.solve() }
+        if let s = which == "sketch2" ? part?.sketch2 : part?.sketch { sketch = s; report = sketch.solve() }
         canvas?.needsDisplay = true
     }
     func undo() { state.undo(); reload() }
@@ -1156,7 +1169,14 @@ struct SketchSidePanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let p = ctl.part {
-                    Text(p.type == "revolve" ? "Revolve" : "Extrude").font(.headline)
+                    Text(["revolve": "Revolve", "sweep": "Sweep", "loft": "Loft"][p.type] ?? "Extrude").font(.headline)
+                    if let (a, b) = ctl.whichNames {
+                        Picker("", selection: $ctl.which) { Text(a).tag("sketch"); Text(b).tag("sketch2") }.pickerStyle(.segmented)
+                        Text(p.type == "sweep" ? (ctl.which == "sketch" ? "The cross-section: across the path (x) and up (y); the origin rides the path." : "The path the profile runs along (open ends are capped; a closed path makes a ring or frame).")
+                             : (ctl.which == "sketch" ? "The shape at the bottom." : "The shape at the top; the solid blends between them."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if p.type == "loft" { valueRow("Height", ext.d1) { v in setExt { $0.mode = "one"; $0.d1 = v } } }
                     if p.type == "extrude" {
                         Picker("", selection: Binding(get: { ext.mode }, set: { v in setExt { $0.mode = v } })) {
                             Text("One side").tag("one"); Text("Symmetric").tag("symmetric"); Text("Two sides").tag("two")
@@ -1164,7 +1184,7 @@ struct SketchSidePanel: View {
                         valueRow(ext.mode == "symmetric" ? "Depth (all)" : "Distance", ext.d1) { v in setExt { $0.d1 = v } }
                         if ext.mode == "two" { valueRow("Other side", ext.d2) { v in setExt { $0.d2 = v } } }
                         HStack { Text("Taper"); Spacer(); TextField("", value: Binding(get: { ext.taper }, set: { v in setExt { $0.taper = min(max(v, -60), 60) } }), format: .number).frame(width: 70).multilineTextAlignment(.trailing); Text("°") }
-                    } else {
+                    } else if p.type == "revolve" {
                         HStack { Text("Angle"); Spacer(); TextField("", value: Binding(get: { ext.angle }, set: { v in setExt { $0.angle = min(max(v, 1), 360) } }), format: .number).frame(width: 70).multilineTextAlignment(.trailing); Text("°") }
                         Text("Spins round the vertical axis (the green line); draw to its right.").font(.caption).foregroundStyle(.secondary)
                     }
@@ -1224,21 +1244,51 @@ struct SketchSidePanel: View {
 extension AppState {
     // open the sketcher on an extrude or revolve part (its old profile becomes a sketch)
     func openSketch(_ partId: String) {
-        guard let p = doc.parts.first(where: { $0.id == partId }), p.type == "extrude" || p.type == "revolve" else { return }
+        guard let p = doc.parts.first(where: { $0.id == partId }), ["extrude", "revolve", "sweep", "loft"].contains(p.type) else { return }
         sketcher = SketchController(state: self, partId: partId)
     }
-    // a new sketched part at the view's centre, and straight into the sketcher
-    func newSketch(_ type: String) {
+    // A new sketched part at the view's centre, and straight into the sketcher. plane: "floor" (drawn on the floor,
+    // extruded up), "front" (facing you along +z), "side" (along +x). Sweeps and lofts lie on the floor.
+    func newSketch(_ type: String, plane: String = "floor") {
         var p = Part(type: type)
         p.profile = nil
-        p.sketch = Sketch()
-        var e = ExtrudeSpec(); e.mode = "one"; e.d1 = 0.05; p.extrude = e
+        if type == "sweep" { p.sketch = defaultSweepProfile; p.sketch2 = defaultSweepPath }
+        else if type == "loft" { p.sketch = defaultLoftBottom; p.sketch2 = defaultLoftTop }
+        else { p.sketch = Sketch() }
+        var e = ExtrudeSpec(); e.mode = "one"; e.d1 = type == "loft" ? 0.08 : 0.05; p.extrude = e
         p.group = newObjectName()
-        p.name = uniqueName(type == "revolve" ? "Revolve" : "Extrude")
+        p.name = uniqueName(["revolve": "Revolve", "sweep": "Sweep", "loft": "Loft"][type] ?? "Extrude")
         let t = camera.target
         p.pos = [r4(t.x), r4(max(t.y, doc.settings.floorY)), r4(t.z)]
-        if type == "extrude" { p.rot = [-90, 0, 0] }                 // drawn on the floor, extruded upward
+        if type != "revolve" { p.rot = plane == "front" ? [0, 0, 0] : (plane == "side" ? [0, 90, 0] : [-90, 0, 0]) }
+        // sketched parts start sharp, as CAD parts are: no blend (a smooth blend reaches 4x its value, and the room-scale
+        // default would swallow a small part whole) and no rounding; both are a slider away
+        p.blend = 0; p.round = 0
+        p.fitToSketch()
         doc.parts.append(p)
+        selId = p.id
+        commit()
+        openSketch(p.id)
+    }
+    // Sketch on a face: a new extrude standing on the clicked surface (its plane the face's, its depth along the face's
+    // normal), in the same group as the part it's on, right after it, so "Cut it from what's before it" cuts into it.
+    func sketchOnFace(part i: Int, point: SIMD3<Double>, normal n0: SIMD3<Double>) {
+        let n = simd_normalize(n0)
+        let x = abs(n.y) < 0.99 ? simd_normalize(simd_cross(SIMD3(0, 1, 0), n)) : SIMD3(1, 0, 0)
+        let y = simd_cross(n, x)
+        let R = [[x.x, y.x, n.x], [x.y, y.y, n.y], [x.z, y.z, n.z]]      // rows; columns are the part's own x, y, z
+        var p = Part(type: "extrude")
+        p.profile = nil; p.sketch = Sketch()
+        var e = ExtrudeSpec(); e.mode = "one"; e.d1 = 0.01; p.extrude = e
+        p.rot = eulerXYZ(R)
+        p.pos = [r4(point.x), r4(point.y), r4(point.z)]
+        let host = doc.parts[i]
+        p.parent = host.parent; p.group = host.group
+        p.color = host.color; p.mat = host.mat; p.material = host.material
+        p.name = uniqueName("Sketch on \(host.name)")
+        p.blend = 0; p.round = 0                                       // sharp, as CAD parts are (see newSketch)
+        p.fitToSketch()
+        doc.parts.insert(p, at: i + 1)
         selId = p.id
         commit()
         openSketch(p.id)

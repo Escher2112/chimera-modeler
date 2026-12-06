@@ -169,12 +169,29 @@ struct Toolbox: View {
                         Text("Forest").font(.caption2)
                     }.frame(width: 64, height: 44)
                 }.buttonStyle(.bordered).help("A field of trees (on the floor; on a terrain, use its Plant a forest button)")
-                Button { state.newSketch("extrude") } label: {
+                Menu {
+                    Button("On the floor (extrude up)") { state.newSketch("extrude", plane: "floor") }
+                    Button("Facing front") { state.newSketch("extrude", plane: "front") }
+                    Button("From the side") { state.newSketch("extrude", plane: "side") }
+                    Button("On a face… (click one)") { state.pickingFace = true; state.status = "Click the face to sketch on" }
+                } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "pencil.and.ruler").font(.system(size: 18))
                         Text("Sketch").font(.caption2)
                     }.frame(width: 64, height: 44)
-                }.buttonStyle(.bordered).help("Draw a 2D sketch on the floor and extrude it up: parts, plates, plans (K)")
+                }.menuStyle(.borderlessButton).frame(width: 70).help("Draw a 2D sketch and extrude it: on the floor, facing front, from the side, or on any face of a part")
+                Button { state.newSketch("sweep") } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "point.topleft.down.to.point.bottomright.curvepath").font(.system(size: 18))
+                        Text("Sweep").font(.caption2)
+                    }.frame(width: 64, height: 44)
+                }.buttonStyle(.bordered).help("A profile run along a path: pipes, rails, mouldings, frames, gaskets")
+                Button { state.newSketch("loft") } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "cone").font(.system(size: 18))
+                        Text("Loft").font(.caption2)
+                    }.frame(width: 64, height: 44)
+                }.buttonStyle(.bordered).help("A solid blending one shape into another: square to round, ducts, transitions")
                 Button { state.newSketch("revolve") } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "rotate.3d.fill").font(.system(size: 18))
@@ -297,6 +314,10 @@ struct PartInspector: View {
             } else if p.type == "forest" {
                 Text("Forest: trees where the ground lets them grow").font(.callout)
                 ForestControls(state: state, id: p.id)
+            } else if p.type == "sweep" || p.type == "loft" {
+                Text(p.type == "sweep" ? "Sweep: a profile run along a path" : "Loft: one shape blending into another").font(.callout)
+                Button { state.openSketch(p.id) } label: { Label(p.type == "sweep" ? "Edit the profile and path" : "Edit the two shapes", systemImage: "pencil.and.ruler") }
+                    .buttonStyle(.borderedProminent)
             } else if p.type == "extrude" || p.type == "revolve" {
                 Text(p.type == "extrude" ? "Extrude: a 2D sketch pushed out to its depth" : "Revolve: a 2D sketch spun round its axis").font(.callout)
                 Button { state.openSketch(p.id) } label: { Label("Edit the sketch", systemImage: "pencil.and.ruler") }

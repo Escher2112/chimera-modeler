@@ -369,16 +369,15 @@ float fabricDist(Ctx c, int i, float3 q, float3 s) {
 // The exact signed distance to all of them: the nearest segment or arc; inside by even-odd crossings of the chords,
 // flipped again inside each arc's sliver between its chord and the arc (Inigo Quilez's sdPolygon, extended with arcs and
 // any number of loops: a loop inside a loop is a hole).
-float sdProfile(device const float4* B, float2 p) {
-  int n = int(B[0].x + 0.5);
+float sdSegs(device const float4* S, int n, float2 p) {
   if (n < 1) return 1e9;
   float d = 1e9;
   bool inside = false;
   for (int i = 0; i < n; i++) {
-    float4 ab = B[2 + 2 * i];
+    float4 ab = S[2 * i];
     float2 a = ab.xy, b = ab.zw, e = b - a;
     if ((a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * e.x / (b.y - a.y)) inside = !inside;
-    float bl = clamp(B[3 + 2 * i].x, -1.0, 1.0), L = length(e);
+    float bl = clamp(S[2 * i + 1].x, -1.0, 1.0), L = length(e);
     if (abs(bl) < 1e-3 || L < 1e-7) {
       float2 w = p - a;
       d = min(d, length(w - e * clamp(dot(w, e) / max(dot(e, e), 1e-12), 0.0, 1.0)));
@@ -402,6 +401,69 @@ float sdProfile(device const float4* B, float2 p) {
   }
   return inside ? -d : d;
 }
+float sdProfile(device const float4* B, float2 p) { return sdSegs(B + 2, int(B[0].x + 0.5), p); }
+// Sweep (mode 1): the profile carried along a path drawn in the part's plane (z = 0). At a point, the nearest place on
+// the path gives the profile's two coordinates: u, across (left of the way the path runs, +), and v, up (z). Past an
+// open end, the end's flat face caps it. Closed paths (frames, rings, gaskets) have no ends.
+float sweepDist(device const float4* B, float3 q) {
+  int nP = int(B[0].x + 0.5), nQ = int(B[1].z + 0.5);
+  device const float4* Q = B + 2 + 2 * nP;
+  float best = 1e9, along = -1e9;
+  float2 bc = float2(0.0), bt = float2(1.0, 0.0);
+  bool capped = false, joint = false;
+  float2 p = q.xy;
+  for (int k = 0; k < nQ; k++) {
+    float4 ab = Q[2 * k], f = Q[2 * k + 1];
+    float2 a = ab.xy, b = ab.zw, e = b - a;
+    float bl = clamp(f.x, -1.0, 1.0), L = length(e);
+    float2 c, t;
+    int atEnd = 0;                                        // 1 clamped at a, 2 at b
+    if (abs(bl) < 1e-3 || L < 1e-7) {
+      float s = dot(p - a, e) / max(dot(e, e), 1e-12);
+      if (s <= 0.0) atEnd = 1; else if (s >= 1.0) atEnd = 2;
+      c = a + e * clamp(s, 0.0, 1.0); t = e / max(L, 1e-12);
+    } else {
+      float2 nrm = float2(-e.y, e.x) / L, m = (a + b) * 0.5;
+      float sg = bl * L * 0.5, R = (L * L * 0.25 + sg * sg) / (2.0 * abs(sg));
+      float2 apex = m + nrm * sg, cc = apex - nrm * sign(sg) * R;
+      float2 u = p - cc, ua = a - cc, ub = b - cc, uc = apex - cc;
+      float turn = sign(ua.x * uc.y - ua.y * uc.x);
+      bool within = turn * (ua.x * u.y - ua.y * u.x) >= 0.0 && turn * (u.x * ub.y - u.y * ub.x) >= 0.0;
+      float2 r;
+      if (within) { r = normalize(u); c = cc + r * R; }
+      else if (length(p - a) < length(p - b)) { c = a; r = normalize(ua); atEnd = 1; }
+      else { c = b; r = normalize(ub); atEnd = 2; }
+      t = bl < 0.0 ? float2(-r.y, r.x) : float2(r.y, -r.x);   // counter-clockwise when it bows right of a -> b
+    }
+    float d = length(p - c);
+    if (d < best - 1e-7) {
+      best = d; bc = c; bt = t;
+      capped = (atEnd == 1 && f.y > 0.5) || (atEnd == 2 && f.z > 0.5);
+      along = atEnd == 1 ? dot(p - a, -t) : (atEnd == 2 ? dot(p - b, t) : -1e9);
+      joint = atEnd != 0 && !capped;
+    }
+  }
+  // across the path: on a segment, the signed offset from it; round a corner the path turns (the nearest place is the
+  // corner itself), the distance from the corner, on the side it lies: the profile turns round the corner (a round join)
+  // instead of running on past it
+  float side = bt.x * (p - bc).y - bt.y * (p - bc).x;
+  float u = joint ? sign(side) * length(p - bc) : side;
+  float d2 = sdSegs(B + 2, nP, float2(u, q.z));
+  if (!capped) return d2;
+  float2 w = float2(d2, along);
+  return min(max(w.x, w.y), 0.0) + length(max(w, float2(0.0)));
+}
+// Loft (mode 2): the bottom profile at the extent's start blending into the top one at its end (their distances mixed
+// by height), capped flat at both; the step factor (B[0].w) allows for how far the blend leans.
+float loftDist(device const float4* B, float3 q, float rnd) {
+  int nA = int(B[0].x + 0.5), nB = int(B[1].z + 0.5);
+  float zc = B[0].y, zh = max(B[0].z, 1e-6);
+  float t = clamp((q.z - (zc - zh)) / (2.0 * zh), 0.0, 1.0);
+  float r = clamp(rnd, 0.0, zh * 0.99);
+  float d2 = mix(sdSegs(B + 2, nA, q.xy), sdSegs(B + 2 + 2 * nA, nB, q.xy), t) + r;
+  float2 w = float2(d2, abs(q.z - zc) - zh + r);
+  return (min(max(w.x, w.y), 0.0) + length(max(w, float2(0.0))) - r) * B[0].w;
+}
 // Extrude: the profile pushed along z over its extent, every edge rounded by the part's rounding; a taper narrows it as
 // it goes out (the profile offset inward by the height times tan, measured from the extent's start; the bound shrinks
 // by 1/sqrt(1 + tan^2) so steps stay safe). Revolve: the profile in the (radius, height) plane spun round y, all the way
@@ -409,6 +471,9 @@ float sdProfile(device const float4* B, float2 p) {
 float profileDist(Ctx c, int i, float3 q, float3 s, float rnd, int type) {
   device const float4* B = c.parts + int(T(c, i, 7).x + 0.5);
   if (type == 9) {
+    int mode = int(B[1].y + 0.5);
+    if (mode == 1) return sweepDist(B, q);
+    if (mode == 2) return loftDist(B, q, rnd);
     float zc = B[0].y, zh = max(B[0].z, 1e-6), tt = B[0].w;
     float z = q.z - zc;
     float r = clamp(rnd, 0.0, zh * 0.99);
@@ -1529,6 +1594,7 @@ kernel void pickKernel(constant Uniforms& U [[buffer(0)]], device const float4* 
     Mat m; int idx;
     mapM(c, p, m, idx);
     out[0] = float4(float(idx), p);
+    out[1] = float4(calcNormal(c, p, 2e-4), 0.0);       // the surface's normal there (sketching on a face)
   } else if (h.tFloor > 0.0) {
     out[0] = float4(-2.0, ro + rd * h.tFloor);
     if (U.pickRo.w > 0.5) {                               // the self-test asks for the sea's normal there too

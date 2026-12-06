@@ -584,6 +584,49 @@ func runScenarios(outDir: URL) -> Bool {
         }
         R.state.camera.set(pos: [0.15, 0.18, 0.22], target: [0.06, 0, -0.03]); R.keepCamera = true
     }
+    scene("NX-class: planes, faces, sweeps, lofts") {
+        R.act("a sketch facing front, a disk 60 mm across, extruded 20 mm") {
+            R.state.newSketch("extrude", plane: "front")
+            if let c = R.state.sketcher { c.apply { s in s.addCircle(centre: s.addPoint(0, 0.05), r: 0.03) }; c.finish() }
+        }
+        R.act("a sketch from the side, a rectangle") {
+            R.state.newSketch("extrude", plane: "side")
+            if let c = R.state.sketcher { c.apply { s in _ = s.addRectangle(SIMD2(-0.02, 0), SIMD2(0.02, 0.04)) }; c.finish() }
+        }
+        R.act("a sweep: its path made a closed square frame") {
+            R.state.newSketch("sweep")
+            if let c = R.state.sketcher {
+                c.which = "sketch2"
+                c.apply { s in s = Sketch(); _ = s.addRectangle(SIMD2(-0.1, -0.08), SIMD2(0.1, 0.08)) }
+                c.which = "sketch"
+                c.apply { s in s = Sketch(); _ = s.addRectangle(SIMD2(-0.012, 0), SIMD2(0.012, 0.015)) }
+                c.finish()
+            }
+        }
+        R.act("a loft: square into a circle, 80 mm high") { R.state.newSketch("loft"); R.state.sketcher?.finish() }
+        R.act("sketch on the disk's face: a hexagon cut 5 mm") {
+            if let i = R.state.doc.parts.firstIndex(where: { $0.name.hasPrefix("Extrude") }) {
+                let p = R.state.doc.parts[i]
+                R.state.sketchOnFace(part: i, point: SIMD3(p.pos[0], p.pos[1] + 0.05, p.pos[2] + 0.05), normal: SIMD3(0, 0, 1))
+                if let c = R.state.sketcher {
+                    c.apply { s in _ = s.addPolygon(centre: .zero, corner: SIMD2(0.012, 0), sides: 6) }
+                    if let k = R.state.doc.parts.firstIndex(where: { $0.id == c.partId }) {
+                        R.state.doc.parts[k].op = "subtract"; R.state.doc.parts[k].extrude?.mode = "two"; R.state.doc.parts[k].extrude?.d1 = 0.001; R.state.doc.parts[k].extrude?.d2 = 0.005
+                        R.state.doc.parts[k].fitToSketch(); R.state.commit()
+                    }
+                    c.finish()
+                }
+            } else { R.fail("no extrude to sketch on") }
+        }
+        R.act("the loft's top edited: a smaller circle") {
+            if let p = R.state.doc.parts.first(where: { $0.type == "loft" }) {
+                R.state.openSketch(p.id)
+                if let c = R.state.sketcher { c.which = "sketch2"; c.apply { s in s = Sketch(); s.addCircle(centre: s.addPoint(0, 0), r: 0.02) }; c.finish() }
+            }
+        }
+        if R.state.doc.parts.filter({ $0.type == "sweep" || $0.type == "loft" }).count != 2 { R.fail("expected a sweep and a loft") }
+        R.state.camera.set(pos: [0.45, 0.35, 0.55], target: [0, 0.03, 0]); R.keepCamera = true
+    }
     scene("profiles: extrude and revolve") {
         let arch = R.add("extrude", [-1.2, 0.6, 0], [0.5, 0.6, 0.12], newObject: true) { $0.name = "arch"; $0.color = "#e2d6bc" }
         R.edit("rounder edges") { $0.round = 0.04 }

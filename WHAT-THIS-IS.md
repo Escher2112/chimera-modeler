@@ -59,6 +59,22 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 (commit time below): NX-CLASS: SKETCH PLANES, SKETCH ON A FACE, SWEEP, LOFT.**
+- Sketch on the floor, facing front, from the side, or ON A FACE: Sketch > On a face, then click any part; the GPU's
+  pick now returns the surface normal, the new sketch is placed on that plane (rotation built from the normal: the part's
+  z lands on it within 0.00012 from any direction), in the same group right after the part, so Cut cuts into it.
+- SWEEP (type "sweep", GPU-coded as an extrude with mode 1): a profile (across u, up v) carried along a path drawn in
+  the part's plane; open ends capped flat; sharp path corners turn with a round join (a corner is an arc of zero
+  radius: the first version ran the profile on past corners, seen in the render). Closed paths: frames, rings, gaskets.
+- LOFT (mode 2): a bottom sketch blending into a top one over the height (their distances mixed by height, step
+  factor for the lean). The sketcher shows Profile | Path (sweep) or Bottom | Top (loft).
+- Sketched parts now start SHARP (no blend, no rounding): a smooth blend reaches 4x its value and the room-scale default
+  (8 cm) swallowed a 10 cm part whole when cut (found by the self-test's face cut).
+- Checks: self-test 219/219 (13 new: rotations from normals, the box top's normal, a hole sketched on a face and cut
+  5 mm, a pipe's top / side / capped end, a square frame's edge / top / empty middle / no run-on / round corner, a loft
+  square to circle exact at half height (35 mm), its top and foot). Scenarios 30/862/0 incl. "NX-class: planes, faces,
+  sweeps, lofts". Not yet: sweeps along 3D (non-planar) paths, mitred corners, a history tree you edit in order.
+
 **2026-12-06 15:22: THE SKETCHER, PARTS 2 AND 3: THE EDITING KIT AND THE SKETCHER WINDOW.**
 - SketchOps.swift (part 2): intersections; trim; extend; fillet and chamfer that keep a VIRTUAL SHARP (the corner stays
   as a point on both lines, lengths given to the lines become distances to it, so rounding never moves the part's

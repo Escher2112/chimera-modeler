@@ -458,6 +458,34 @@ enum Headless {
             // a taper of 20 degrees narrows the far end: at 10 mm out, the side is in by 10 tan 20 = 3.64 mm
             var tp = plate; tp.extrude?.taper = 20
             check("extrude: a 20 degree taper draws the side in with height", [tp], along(X, SIMD3(0, 0, 0.0099)), point: SIMD3(0.05 - 0.0099 * tan(20 * .pi / 180), 0, 0.0099))
+            // sweep: a 10 mm pipe along a straight 200 mm path on x: its top 10 mm up, its open end capped flat at x = 200 mm
+            var path = Sketch(); path.addLine(path.addPoint(0, 0), path.addPoint(0.2, 0))
+            var prof = Sketch(); prof.addCircle(centre: prof.addPoint(0, 0), r: 0.01)
+            var pipe = P("sweep") { $0.sketch = prof; $0.sketch2 = path }
+            pipe.fitToSketch()
+            check("sweep: a pipe's top along its path", [pipe], along(Z, SIMD3(0.1, 0, 0)), point: SIMD3(0.1, 0, 0.01))
+            check("sweep: its side", [pipe], along(Y, SIMD3(0.1, 0, 0)), point: SIMD3(0.1, 0.01, 0))
+            check("sweep: its open end capped flat", [pipe], along(X, SIMD3(0, 0.004, 0.003)), point: SIMD3(0.2, 0.004, 0.003))
+            // a closed square path (a frame): no caps anywhere, the profile all round
+            var sq = Sketch(); _ = sq.addRectangle(SIMD2(-0.1, -0.1), SIMD2(0.1, 0.1))
+            var bar = Sketch(); _ = bar.addRectangle(SIMD2(-0.01, -0.005), SIMD2(0.01, 0.005))
+            var frame = P("sweep") { $0.sketch = bar; $0.sketch2 = sq }
+            frame.fitToSketch()
+            check("sweep round a closed square: the frame's outer edge 10 mm past the path", [frame], along(X, SIMD3(0, 0, 0)), point: SIMD3(0.11, 0, 0))
+            check("sweep round a closed square: its top 5 mm up", [frame], along(Z, SIMD3(0.1, 0, 0)), point: SIMD3(0.1, 0, 0.005))
+            check("sweep round a closed square: nothing in the middle", [frame], along(-Z, SIMD3(0, 0, 0)), none: true)
+            check("sweep round a closed square: nothing runs on past a corner", [frame], along(Z, SIMD3(0.14, 0.1, 0)), none: true)
+            check("sweep round a closed square: the corner turns round (10 mm out on the diagonal)", [frame], (SIMD3(0.2, 0.2, 0.001), simd_normalize(SIMD3(-1, -1, 0))), point: SIMD3(0.1 + 0.01 / 2.0.squareRoot(), 0.1 + 0.01 / 2.0.squareRoot(), 0.001))
+            // loft: a 100 mm square (z 0) into a 40 mm circle (z 80 mm): half way up, the side at 35 mm (the blend's middle)
+            var lf = P("loft") {
+                var b = Sketch(); _ = b.addRectangle(SIMD2(-0.05, -0.05), SIMD2(0.05, 0.05)); $0.sketch = b
+                var t = Sketch(); t.addCircle(centre: t.addPoint(0, 0), r: 0.02); $0.sketch2 = t
+                var e = ExtrudeSpec(); e.mode = "one"; e.d1 = 0.08; $0.extrude = e; $0.round = 0
+            }
+            lf.fitToSketch()
+            check("loft: square to circle, half way up the side is half way between (35 mm)", [lf], along(X, SIMD3(0, 0, 0.04)), point: SIMD3(0.035, 0, 0.04))
+            check("loft: its top is the circle", [lf], along(Z, SIMD3(0.015, 0, 0)), point: SIMD3(0.015, 0, 0.08))
+            check("loft: its foot is the square (a corner, from below)", [lf], along(-Z, SIMD3(0.045, 0.045, 0)), point: SIMD3(0.045, 0.045, 0))
             // half a turn: a ring of rectangle 20..30 mm x 20 mm revolved 180 degrees lies only on +z
             var rg = Sketch()
             let g0 = rg.addPoint(0.02, -0.01), g1 = rg.addPoint(0.03, -0.01), g2 = rg.addPoint(0.03, 0.01), g3 = rg.addPoint(0.02, 0.01)
@@ -972,6 +1000,44 @@ enum Headless {
                 lines.append(String(format: "%@ tiles: a tile's middle %.3f (white), a grout line %.3f (black)", ok ? "ok  " : "FAIL", tile, grout))
                 allOK = allOK && ok
                 state.doc.materials = []
+            }
+            // ------------------------------------------------------------ sketching on a face
+            do {
+                func line(_ ok: Bool, _ text: String) { lines.append((ok ? "ok   " : "FAIL ") + text); allOK = allOK && ok }
+                // the rotation made from a normal carries the part's own z onto it, at any angle
+                var worstN = 0.0
+                var rng = SplitMix(31)
+                for k in 0..<40 {
+                    var n = simd_normalize(SIMD3(rng.uniform() - 0.5, rng.uniform() - 0.5, rng.uniform() - 0.5))
+                    if k == 0 { n = SIMD3(0, 1, 0) } else if k == 1 { n = SIMD3(0, -1, 0) } else if k == 2 { n = simd_normalize(SIMD3(0.001, 1, 0)) }
+                    let x = abs(n.y) < 0.99 ? simd_normalize(simd_cross(SIMD3(0, 1, 0), n)) : SIMD3(1, 0, 0), y = simd_cross(n, x)
+                    let R = rotationXYZ(eulerXYZ([[x.x, y.x, n.x], [x.y, y.y, n.y], [x.z, y.z, n.z]]))
+                    worstN = max(worstN, simd_length(SIMD3(R[0][2], R[1][2], R[2][2]) - n))
+                }
+                line(worstN < 1e-3, String(format: "sketch on a face: the plane's normal from 40 directions, the part's z lands on it (within %.5f; angles kept to 0.01 degree)", worstN))
+                // the GPU's normal on a box's top, then a 10 mm hole sketched there and cut 5 mm deep
+                state.doc.parts = []; state.doc.lights = []; state.doc.groups = []
+                var box = Part(type: "box"); box.pos = [0, 0.05, 0]; box.size = [0.1, 0.05, 0.1]; box.round = 0
+                state.doc.parts = [box]; state.doc.normalizeTree(); state.commit()
+                let hit = renderer.pick(ro: SIMD3(0.02, 1, 0.01), rd: SIMD3(0, -1, 0))
+                let nOK = hit.normal.map { simd_length($0 - SIMD3(0, 1, 0)) < 1e-3 } ?? false
+                if let i = hit.index, let hp = hit.point, let n = hit.normal {
+                    state.sketchOnFace(part: i, point: hp, normal: n)
+                    if let ctl = state.sketcher {
+                        ctl.apply { s in s.addCircle(centre: s.addPoint(0, 0), r: 0.005) }
+                        if let k = state.doc.parts.firstIndex(where: { $0.id == ctl.partId }) {
+                            state.doc.parts[k].op = "subtract"; state.doc.parts[k].extrude = { var e = ExtrudeSpec(); e.mode = "one"; e.d1 = -0.005; return e }()
+                            state.doc.parts[k].extrude?.mode = "two"; state.doc.parts[k].extrude?.d1 = 0.001; state.doc.parts[k].extrude?.d2 = 0.005
+                            state.doc.parts[k].fitToSketch(); state.commit()
+                        }
+                        ctl.finish()
+                    }
+                }
+                let down = renderer.pick(ro: SIMD3(0.02, 1, 0.01), rd: SIMD3(0, -1, 0))
+                let beside = renderer.pick(ro: SIMD3(0.04, 1, 0.01), rd: SIMD3(0, -1, 0))
+                line(nOK && abs((down.point?.y ?? 0) - 0.095) < 2e-4 && abs((beside.point?.y ?? 0) - 0.1) < 2e-4,
+                     String(format: "sketch on a face: the box top's normal straight up; a 10 mm hole sketched there and cut 5 mm: its floor at %.4f m, the top beside it at %.4f m", down.point?.y ?? -1, beside.point?.y ?? -1))
+                state.doc.parts = []; state.commit()
             }
             // ------------------------------------------------------------ the ocean (Ocean.swift), stage by stage
             do {

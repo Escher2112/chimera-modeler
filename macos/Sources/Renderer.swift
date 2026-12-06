@@ -56,7 +56,7 @@ enum Quality { case draft, final, pathTrace
     var ao: Int32 { self == .draft ? 3 : 6 }
 }
 
-struct PickResult { var kind: Kind; var index: Int?; var point: SIMD3<Double>?
+struct PickResult { var kind: Kind; var index: Int?; var point: SIMD3<Double>?; var normal: SIMD3<Double>? = nil
     enum Kind { case part, floor, none }
 }
 
@@ -573,7 +573,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let v = out.contents().load(as: SIMD4<Float>.self)
         let code = Int(v.x.rounded())
         let pt = SIMD3<Double>(Double(v.y), Double(v.z), Double(v.w))
-        if code >= 0, code < rows.count, rows[code] >= 0 { return PickResult(kind: .part, index: rows[code], point: pt) }
+        let nv = out.contents().bindMemory(to: SIMD4<Float>.self, capacity: 2)[1]
+        if code >= 0, code < rows.count, rows[code] >= 0 { return PickResult(kind: .part, index: rows[code], point: pt, normal: simd_normalize(SIMD3(Double(nv.x), Double(nv.y), Double(nv.z)))) }
         if code == -2 { return PickResult(kind: .floor, index: nil, point: pt) }
         return PickResult(kind: .none, index: nil, point: nil)
     }

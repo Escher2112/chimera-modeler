@@ -291,6 +291,13 @@ final class ModelerView: MTKView {
             if let p = h.point { state.camera.target = p }
             return
         }
+        if state.pickingFace {                                  // sketch on the face clicked
+            state.pickingFace = false
+            let h = renderer.pick(ndc: ndc(pt), aspect: aspect)
+            if h.kind == .part, let i = h.index, let hp = h.point, let n = h.normal { state.sketchOnFace(part: i, point: hp, normal: n) }
+            else if h.kind == .floor, let hp = h.point { state.newSketch("extrude"); if let k = state.doc.parts.indices.last { state.doc.parts[k].pos = [r4(hp.x), r4(hp.y), r4(hp.z)]; state.commit() } }
+            return
+        }
         if let ax = gizmoHit(pt), let p = gizmoTarget {
             let c = SIMD3(p.pos[0], p.pos[1], p.pos[2])
             let s0 = ax < 3 ? axisParam(ray(pt), c: c, a: axes(for: p)[ax]) : 0
