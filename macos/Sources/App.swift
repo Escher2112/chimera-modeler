@@ -63,6 +63,10 @@ struct ChimeraModelerApp: App {
                 Button("Focus on It") { state.focusSelected() }
                 Button("Frame Everything") { state.frameAll() }
                 Button("Deselect") { state.select(nil) }.keyboardShortcut(.escape, modifiers: [])
+                Divider()
+                Button("Select All Parts") { state.selectAllParts() }
+                Button("Group") { state.groupSelected() }.keyboardShortcut("g")
+                Button("Ungroup") { state.ungroupSelected() }.keyboardShortcut("g", modifiers: [.command, .option])
             }
         }
     }

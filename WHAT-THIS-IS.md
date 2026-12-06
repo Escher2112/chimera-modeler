@@ -59,6 +59,21 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 12:05: GROUPING (asked for 2026-12-05: "shift select multiple objects and group them together").**
+- Shift-click a part in the view (or shift/command-click in the list) to add it to the selection or take it out; Group
+  (⌘G) gives the selected parts one `link`, and a click on any of them then selects them all; Ungroup is ⌥⌘G (⇧⌘G was
+  already Grow a Plant). Select All Parts in the Part menu.
+- Several selected: their outlines show; the handles sit at their middle and move, turn and size them all (positions about
+  the middle, each part's own turn and size with them; a group sizes evenly). Dragging any selected part drags them all.
+  Option-drag moves along the floor (it was shift, which now selects). Duplicate and Delete act on everything selected; a
+  duplicated group is a new group. The inspector shows the selection with Group / Ungroup / Duplicate / Focus / Delete.
+- A group is not an object: objects (`group`) decide what blends; a group (`link`) decides what moves together.
+- Code: Grouping.swift (selection, click, group / ungroup, applyToParts, duplicateSelection), Viewport.swift (shift-click,
+  dragging several, the shared handles: dragSelection), Panels.swift (SelectionInspector, the list), App.swift (menus).
+- Checks: scenario "grouping: three objects moved, turned and sized as one" (23 steps: shift-click, group, a click selects
+  the group, move / turn / size keep the distances between parts and leave the fourth alone, undo/redo, duplicate a group,
+  ungroup, delete); all scenarios 23 / 722 / 0; self-test 127/127. Not yet: box select (drag a rectangle).
+
 **2026-12-06 11:45: MULTIPLE IMPORTANCE SAMPLING in the path tracer (the pinned fix).**
 - **Why:** everything smoother than roughness 0.2 counted as a mirror: no aiming at lights, so small lights reached it only
   by luck. Grain, and dark specks the denoiser left (the first fabric background at roughness 0.17).

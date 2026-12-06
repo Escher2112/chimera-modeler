@@ -479,6 +479,7 @@ struct Part: Codable, Equatable, Identifiable {
     var material = ""       // a library material's id ("" = its own flat material)
     var hardEdge = false    // its material meets the others in its object with a crisp line, even where the shapes blend
     var fabric: FabricSpec? // a fabric part's tiles and waves (nil for every other type, and then not saved at all)
+    var link: String?       // its group (Group, ⌘G): parts with the same link are selected, moved, turned and sized together
 
     init(type: String) {
         let info = typeInfo[type]!
@@ -489,7 +490,7 @@ struct Part: Codable, Equatable, Identifiable {
         if type == "fabric" { fabric = FabricSpec(); color = "#d6d2cb"; mat = Mat(rough: 0.28, metal: 1); blend = 0 }   // platinum-ish
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge, fabric }
+    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge, fabric, link }
     struct Bad: Error { let why: String }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -513,6 +514,7 @@ struct Part: Codable, Equatable, Identifiable {
         if let v = c.bool(.hardEdge) { hardEdge = v }
         if let v = (try? c.decodeIfPresent(Mat.self, forKey: .mat)) ?? nil { mat = v }
         if t == "fabric", let v = (try? c.decodeIfPresent(FabricSpec.self, forKey: .fabric)) ?? nil { fabric = v }
+        if let v = c.str(.link), !v.isEmpty { link = String(v.prefix(32)) }
     }
 
     // a sphere around the centre that holds the part at any rotation

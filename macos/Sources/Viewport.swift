@@ -65,8 +65,8 @@ final class ModelerView: MTKView {
     private enum Drag {
         case orbit(start: NSPoint, yaw: Double, pitch: Double, moved: Bool)
         case pan(start: NSPoint, target: SIMD3<Double>)
-        case part(id: String, plane: (n: SIMD3<Double>, p: SIMD3<Double>), offset: SIMD3<Double>, start: NSPoint, moved: Bool)
-        case gizmo(axis: Int, start: NSPoint, part: Part, s0: Double)
+        case part(id: String, plane: (n: SIMD3<Double>, p: SIMD3<Double>), offset: SIMD3<Double>, start: NSPoint, moved: Bool, parts: [Part])
+        case gizmo(axis: Int, start: NSPoint, part: Part, s0: Double, parts: [Part])
     }
     private var drag: Drag?
     private var hoverAxis: Int? { didSet { if hoverAxis != oldValue { renderer.overlayDirty = true } } }
@@ -150,8 +150,19 @@ final class ModelerView: MTKView {
         }
         return out
     }
+    // what the handles belong to: the selected part, or with several selected a stand-in at their middle (world axes, or
+    // the main part's own with Local on)
+    private var gizmoTarget: Part? {
+        guard var p = state.selectedPart else { return nil }
+        if state.selection.count > 1 {
+            let c = state.selectionPivot
+            p.pos = [c.x, c.y, c.z]
+            if !state.localAxes || state.gizmoMode == .size { p.rot = [0, 0, 0] }
+        }
+        return p
+    }
     private func gizmoHit(_ pt: NSPoint) -> Int? {
-        guard let p = state.selectedPart else { return nil }
+        guard let p = gizmoTarget else { return nil }
         var best: (Int, CGFloat)? = nil
         for s in gizmoShapes(p) {
             guard let a = project(s.a), let b = project(s.b) else { continue }
@@ -187,6 +198,10 @@ final class ModelerView: MTKView {
                 for (a, b) in ghostLines(p) { add(tf(a), tf(b), cutColor, 1.2) }
             }
         }
+        for p in state.selectedParts where p.id != state.selId {            // the others selected: their outlines, dimmer
+            let tf = placed(p)
+            for (a, b) in ghostLines(p) { add(tf(a), tf(b), SIMD4(selColor.x, selColor.y, selColor.z, 0.6), 1.2) }
+        }
         if let p = state.selectedPart {
             let lines = ghostLines(p)
             var flips: [SIMD3<Double>] = [SIMD3(1, 1, 1)]
@@ -196,8 +211,10 @@ final class ModelerView: MTKView {
                 let col = n == 0 ? selColor : SIMD4(selColor.x, selColor.y, selColor.z, 0.35)
                 for (a, b) in lines { add(tf(a), tf(b), col, 1.4) }
             }
-            for s in gizmoShapes(p) {
-                let hot = s.axis == hoverAxis || (drag.map { if case .gizmo(let ax, _, _, _) = $0 { return ax == s.axis } else { return false } } ?? false)
+        }
+        if let g = gizmoTarget {
+            for s in gizmoShapes(g) {
+                let hot = s.axis == hoverAxis || (drag.map { if case .gizmo(let ax, _, _, _, _) = $0 { return ax == s.axis } else { return false } } ?? false)
                 let col = hot ? hotColor : (s.axis < 3 ? axisColor[s.axis] : SIMD4(0.9, 0.9, 0.9, 0.9))
                 add(s.a, s.b, col, hot ? 3.5 : 2.5)
             }
@@ -257,19 +274,20 @@ final class ModelerView: MTKView {
             if let p = h.point { state.camera.target = p }
             return
         }
-        if let ax = gizmoHit(pt), let p = state.selectedPart {
+        if let ax = gizmoHit(pt), let p = gizmoTarget {
             let c = SIMD3(p.pos[0], p.pos[1], p.pos[2])
             let s0 = ax < 3 ? axisParam(ray(pt), c: c, a: axes(for: p)[ax]) : 0
-            drag = .gizmo(axis: ax, start: pt, part: p, s0: s0)
+            drag = .gizmo(axis: ax, start: pt, part: p, s0: s0, parts: state.selectedParts)
             state.interacting = true
             return
         }
         let h = renderer.pick(ndc: ndc(pt), aspect: aspect)
         if h.kind == .part, let i = h.index, let hp = h.point {
             let p = state.doc.parts[i]
-            if state.selId != p.id { state.select(p.id) }
-            let n = event.modifierFlags.contains(.shift) ? SIMD3<Double>(0, 1, 0) : state.camera.basis.back
-            drag = .part(id: p.id, plane: (n, hp), offset: SIMD3(p.pos[0], p.pos[1], p.pos[2]) - hp, start: pt, moved: false)
+            if event.modifierFlags.contains(.shift) { state.click(p.id, extend: true); drag = nil; return }   // add it, or take it out
+            if !state.isSelected(p.id) { state.click(p.id, extend: false) }   // (a part already selected: drag them all)
+            let n = event.modifierFlags.contains(.option) ? SIMD3<Double>(0, 1, 0) : state.camera.basis.back   // option: along the floor
+            drag = .part(id: p.id, plane: (n, hp), offset: SIMD3(p.pos[0], p.pos[1], p.pos[2]) - hp, start: pt, moved: false, parts: state.selectedParts)
         } else {
             drag = .orbit(start: pt, yaw: state.camera.yaw, pitch: state.camera.pitch, moved: false)
         }
@@ -287,17 +305,22 @@ final class ModelerView: MTKView {
             state.interacting = true
         case .pan:
             break
-        case .part(let id, let plane, let offset, let start, let moved):
+        case .part(let id, let plane, let offset, let start, let moved, let parts):
             if !moved && hypot(pt.x - start.x, pt.y - start.y) < 4 { return }
-            drag = .part(id: id, plane: plane, offset: offset, start: start, moved: true)
+            drag = .part(id: id, plane: plane, offset: offset, start: start, moved: true, parts: parts)
             state.interacting = true
             guard let hit = hitPlane(ray(pt), n: plane.n, p: plane.p), let i = state.doc.parts.firstIndex(where: { $0.id == id }) else { return }
             var np = hit + offset
             if state.snap { np = (np / 0.05).rounded(.toNearestOrAwayFromZero) * 0.05 }
-            state.doc.parts[i].pos = [r4(np.x), r4(np.y), r4(np.z)]
-        case .gizmo(let ax, let start, let p0, let s0):
-            guard let i = state.doc.parts.firstIndex(where: { $0.id == p0.id }) else { return }
+            if parts.count > 1, let p0 = parts.first(where: { $0.id == id }) {   // several selected: all move by the same step
+                state.applyToParts(parts, pivot: .zero, move: np - SIMD3(p0.pos[0], p0.pos[1], p0.pos[2]))
+            } else {
+                state.doc.parts[i].pos = [r4(np.x), r4(np.y), r4(np.z)]
+            }
+        case .gizmo(let ax, let start, let p0, let s0, let parts):
             let c = SIMD3(p0.pos[0], p0.pos[1], p0.pos[2]), axs = axes(for: p0), r = ray(pt)
+            if parts.count > 1 { dragSelection(ax: ax, start: start, pt: pt, c: c, axs: axs, s0: s0, parts: parts); return }
+            guard let i = state.doc.parts.firstIndex(where: { $0.id == p0.id }) else { return }
             switch state.gizmoMode {
             case .move:
                 var np: SIMD3<Double>
@@ -339,6 +362,41 @@ final class ModelerView: MTKView {
         }
     }
 
+    // the handles with several parts selected: move, turn or size them all about their middle c
+    private func dragSelection(ax: Int, start: NSPoint, pt: NSPoint, c: SIMD3<Double>, axs: [SIMD3<Double>], s0: Double, parts: [Part]) {
+        let r = ray(pt)
+        switch state.gizmoMode {
+        case .move:
+            var np: SIMD3<Double>
+            if ax < 3 {
+                var ds = axisParam(r, c: c, a: axs[ax]) - s0
+                if state.snap { ds = (ds / 0.05).rounded() * 0.05 }
+                np = c + axs[ax] * ds
+            } else {
+                guard let h0 = hitPlane(ray(start), n: state.camera.basis.back, p: c), let h1 = hitPlane(r, n: state.camera.basis.back, p: c) else { return }
+                np = c + (h1 - h0)
+                if state.snap { np = (np / 0.05).rounded(.toNearestOrAwayFromZero) * 0.05 }
+            }
+            state.applyToParts(parts, pivot: c, move: np - c)
+        case .rotate:
+            guard ax < 3, let cs = project(c) else { return }
+            var ang = atan2(Double(pt.y - cs.y), Double(pt.x - cs.x)) - atan2(Double(start.y - cs.y), Double(start.x - cs.x))
+            if simd_dot(axs[ax], state.camera.basis.back) < 0 { ang = -ang }
+            if state.snap { let st = 15.0 * .pi / 180; ang = (ang / st).rounded() * st }
+            state.applyToParts(parts, pivot: c, turn: simd_quatd(angle: ang, axis: simd_normalize(axs[ax])))
+        case .size:                                         // a group sizes evenly (any handle): its parts keep their shapes
+            let handlePx = max(20.0, Double(project(c + axs[min(ax, 2)] * handleLength(c)).map { hypot($0.x - (project(c)?.x ?? 0), $0.y - (project(c)?.y ?? 0)) } ?? 90))
+            var k = max(0.02, 1 + Double((pt.x - start.x) + (pt.y - start.y)) / (2 * handlePx))
+            if ax < 3, let cs = project(c), let tip = project(c + axs[ax] * handleLength(c)) {
+                let dir = SIMD2(Double(tip.x - cs.x), Double(tip.y - cs.y)), len = max(simd_length(dir), 1)
+                k = max(0.02, 1 + simd_dot(SIMD2(Double(pt.x - start.x), Double(pt.y - start.y)), dir / len) / handlePx)
+            }
+            if state.snap { k = (k / 0.05).rounded() * 0.05 }
+            state.applyToParts(parts, pivot: c, scale: k)
+        }
+        state.interacting = true
+    }
+
     override func mouseUp(with event: NSEvent) {
         defer { drag = nil; state.interacting = false; state.touch() }
         guard let d = drag else { return }
@@ -348,7 +406,7 @@ final class ModelerView: MTKView {
                 let pt = convert(event.locationInWindow, from: nil)
                 if renderer.pick(ndc: ndc(pt), aspect: aspect).kind != .part { state.select(nil) }
             }
-        case .part(_, _, _, _, let moved): if moved { state.commit() }
+        case .part(_, _, _, _, let moved, _): if moved { state.commit() }
         case .gizmo: state.commit()
         case .pan: break
         }

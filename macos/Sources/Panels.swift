@@ -25,7 +25,7 @@ struct ContentView: View {
                 Divider()
                 ZStack(alignment: .bottomLeading) {
                     ViewportView(state: state)
-                    Text("drag a shape to move it · drag empty space or two fingers to orbit · shift: pan · pinch or wheel: zoom · double-click: orbit there")
+                    Text("drag a shape to move it · shift-click: select more · option-drag: along the floor · drag empty space or two fingers to orbit · shift: pan · pinch: zoom")
                         .font(.caption2).foregroundStyle(.secondary).padding(8).allowsHitTesting(false)
                 }
                 Divider()
@@ -169,6 +169,7 @@ struct Inspector: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     if let lid = state.selLight, state.doc.lights.contains(where: { $0.id == lid }) { LightInspector(state: state, id: lid) }
+                    else if state.selection.count > 1 { SelectionInspector(state: state) }
                     else if let p = state.selectedPart { PartInspector(state: state, id: p.id) } else { SceneInspector(state: state) }
                 }.padding(10)
             }.frame(maxHeight: .infinity)
@@ -326,6 +327,31 @@ struct PartInspector: View {
     }
 }
 
+// several parts selected: what they are, and what can be done to all of them
+struct SelectionInspector: View {
+    @ObservedObject var state: AppState
+    var body: some View {
+        let ps = state.selectedParts
+        Text("\(ps.count) parts selected").font(.headline)
+        Text(state.selectionIsGroup ? "A group: a click on any of them selects them all." : "Shift-click a part (here or in the view) to add it or take it out.")
+            .font(.caption).foregroundStyle(.secondary)
+        Text("The handles move, turn and size them together, about their middle.").font(.caption).foregroundStyle(.secondary)
+        HStack {
+            Button("Group") { state.groupSelected() }.disabled(state.selectionIsGroup).help("⌘G: from now on they are selected and moved together")
+            Button("Ungroup") { state.ungroupSelected() }.disabled(!ps.contains { $0.link != nil }).help("⌥⌘G")
+        }.padding(.top, 6)
+        HStack {
+            Button("Duplicate") { state.duplicate() }.help("⌘D")
+            Button("Focus") { state.focusSelected() }
+            Button("Deselect") { state.select(nil) }
+            Button("Delete", role: .destructive) { state.deleteSelected() }
+        }
+        ForEach(ps) { p in
+            Text("\(opInfo[p.op]!.sym) \(p.name)").font(.callout).foregroundStyle(.secondary)
+        }.padding(.top, 4)
+    }
+}
+
 struct SceneInspector: View {
     @ObservedObject var state: AppState
     private func sb<T>(_ kp: WritableKeyPath<Settings, T>) -> Binding<T> {
@@ -403,13 +429,17 @@ struct Outliner: View {
                                     Text(p.group).font(.caption2).lineLimit(1).padding(.horizontal, 5).padding(.vertical, 1)
                                         .background(Capsule().fill(Color.secondary.opacity(0.18)))
                                 }
+                                if p.link != nil { Image(systemName: "link").font(.caption2).foregroundStyle(.secondary).help("in a group: moves with the others") }
                                 Text(typeInfo[p.type]!.label.lowercased()).font(.caption).foregroundStyle(.secondary)
                                 Button { state.toggleHidden(p.id) } label: { Image(systemName: p.hidden ? "eye.slash" : "eye") }.buttonStyle(.plain)
                             }
                             .padding(.horizontal, 8).padding(.vertical, 4)
-                            .background(p.id == state.selId ? Color.accentColor.opacity(0.25) : Color.clear)
+                            .background(p.id == state.selId ? Color.accentColor.opacity(0.25) : (state.isSelected(p.id) ? Color.accentColor.opacity(0.14) : Color.clear))
                             .contentShape(Rectangle())
-                            .onTapGesture { state.select(p.id) }
+                            .onTapGesture {                     // shift or command: add to the selection (or take out)
+                                let m = NSEvent.modifierFlags
+                                state.click(p.id, extend: m.contains(.shift) || m.contains(.command))
+                            }
                             .id(p.id)
                         }
                     }

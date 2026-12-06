@@ -31,9 +31,9 @@ final class ScenarioRunner {
             if a != b { fail("\(what): the scene changed after save + open (\(firstDifference(a, b)))") }
         } else { fail("\(what): the saved scene would not open") }
         if state.canUndo {
-            let sel = state.selectedPart?.id, selL = state.selLight   // undo + redo drops the selection
+            let sel = state.selectedPart?.id, selL = state.selLight, extra = state.extraSel   // undo + redo drops the selection
             state.undo(); state.redo()
-            state.select(sel); state.selLight = selL
+            state.select(sel); state.extraSel = extra; state.selLight = selL
             if (try? state.encoded(state.doc)) != a { fail("\(what): undo then redo did not give back the same scene") }
         }
         if render {
@@ -398,6 +398,48 @@ func runScenarios(outDir: URL) -> Bool {
         }
         R.settings("dark world, no floor") { $0.env = "dark"; $0.sunPower = 0; $0.skyPower = 0.2; $0.floor = false }
         R.state.camera.set(pos: [1.9, 2.3, 2.4], target: [0.2, 0.3, -0.1]); R.keepCamera = true
+    }
+    scene("grouping: three objects moved, turned and sized as one") {
+        let a = R.add("box", [-0.6, 0.3, 0], [0.3, 0.3, 0.3], newObject: true) { $0.round = 0.05 }
+        let b = R.add("sphere", [0.2, 0.3, 0.2], [0.3, 0.3, 0.3], newObject: true)
+        let c = R.add("cylinder", [0.9, 0.4, -0.2], [0.2, 0.4, 0.2], newObject: true)
+        let d = R.add("cone", [0, 0.3, -1.2], [0.3, 0.3, 0.05], newObject: true)        // stays out of the group
+        R.act("click the box") { R.state.click(a, extend: false) }
+        R.act("shift-click the sphere") { R.state.click(b, extend: true) }
+        R.act("shift-click the cylinder") { R.state.click(c, extend: true) }
+        if Set(R.state.selection) != [a, b, c] { R.fail("shift-click did not add to the selection: \(R.state.selection.count) selected") }
+        R.act("group them") { R.state.groupSelected() }
+        R.act("click elsewhere, then the sphere: the whole group comes") { R.state.select(nil); R.state.click(b, extend: false) }
+        if Set(R.state.selection) != [a, b, c] { R.fail("a click on one part of the group did not select the group") }
+        func pos(_ id: String) -> SIMD3<Double> { let p = R.state.doc.parts.first { $0.id == id }!; return SIMD3(p.pos[0], p.pos[1], p.pos[2]) }
+        func gaps() -> [Double] { [simd_distance(pos(a), pos(b)), simd_distance(pos(b), pos(c)), simd_distance(pos(a), pos(c))] }
+        let g0 = gaps(), d0 = pos(d), a0 = pos(a)
+        R.act("move the group up and along") { R.state.applyToParts(R.state.selectedParts, pivot: R.state.selectionPivot, move: SIMD3(0.3, 0.5, 0)); R.state.commit() }
+        if simd_distance(pos(a), a0 + SIMD3(0.3, 0.5, 0)) > 1e-3 || zip(gaps(), g0).contains(where: { abs($0 - $1) > 1e-3 }) || pos(d) != d0 {
+            R.fail("moving the group did not move all three by the same step (or moved the cone)")
+        }
+        R.act("turn the group 90 degrees") {
+            R.state.applyToParts(R.state.selectedParts, pivot: R.state.selectionPivot, turn: simd_quatd(angle: .pi / 2, axis: SIMD3(0, 1, 0))); R.state.commit()
+        }
+        if zip(gaps(), g0).contains(where: { abs($0 - $1) > 2e-3 }) { R.fail("turning the group changed the distances between its parts") }
+        if let box = R.state.doc.parts.first(where: { $0.id == a }), abs(abs(box.rot[1]) - 90) > 0.1 { R.fail("the box did not turn with the group: \(box.rot)") }
+        R.act("size the group 1.5 times") { R.state.applyToParts(R.state.selectedParts, pivot: R.state.selectionPivot, scale: 1.5); R.state.commit() }
+        if zip(gaps(), g0).contains(where: { abs($0 - 1.5 * $1) > 3e-3 }) { R.fail("sizing the group did not scale the distances 1.5 times") }
+        if let sph = R.state.doc.parts.first(where: { $0.id == b }), abs(sph.size[0] - 0.45) > 1e-3 { R.fail("the sphere did not grow with the group: \(sph.size)") }
+        R.act("shift-click the cone in, then out again") { R.state.click(d, extend: true); R.state.click(d, extend: true) }
+        if Set(R.state.selection) != [a, b, c] { R.fail("shift-clicking the cone twice did not leave the group selected") }
+        R.act("undo the sizing") { R.state.undo() }
+        if zip(gaps(), g0).contains(where: { abs($0 - $1) > 2e-3 }) { R.fail("undo did not take the sizing back") }
+        R.act("redo it") { R.state.redo() }
+        R.act("duplicate the group") { R.state.click(a, extend: false); R.state.duplicate() }
+        let copies = R.state.selectedParts
+        if copies.count != 3 || R.state.doc.parts.count != 7 || copies.contains(where: { $0.link == nil || $0.link == R.state.doc.parts.first { $0.id == a }!.link }) {
+            R.fail("duplicating the group did not make a separate group of three copies")
+        }
+        R.act("ungroup the copies") { R.state.ungroupSelected() }
+        R.act("delete the copies") { R.state.deleteSelected() }
+        if R.state.doc.parts.count != 4 { R.fail("deleting the selection left \(R.state.doc.parts.count) parts, not 4") }
+        R.act("select all, then deselect") { R.state.selectAllParts(); R.state.select(nil) }
     }
     scene("a big random scene") {
         var g = SystemRandomNumberGenerator()

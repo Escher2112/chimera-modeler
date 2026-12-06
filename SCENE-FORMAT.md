@@ -44,6 +44,7 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 | `id` | unique text; made up if missing or repeated |
 | `name` | shown in the parts list |
 | `type` | `sphere`, `box`, `cylinder`, `capsule`, `torus`, `cone`, `ellipsoid`, `mesh`, `fabric` (`mesh` and `fabric` are macOS app only for now; the web version leaves them out) |
+| `link` | its group (Group, ⌘G in the app): parts with the same `link` are selected, moved, turned and sized together. Not the same as `group` (the object, which decides blending). Left out when the part is in no group |
 | `fabric` | for a `fabric` part: its tiles and surface (below, "Fabric"). Other parts have no `fabric` field |
 | `mesh` | for a `mesh` part: the `id` of an entry in the scene's `meshes` list |
 | `pos` | centre, world units |

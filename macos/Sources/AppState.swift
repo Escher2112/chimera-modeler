@@ -97,6 +97,8 @@ final class AppState: ObservableObject {
     // same lines for agents (--frame)
     struct Guides: Equatable { var thirds = false, golden = false, diagonals = false, centre = false, horizon = false, vanishing = false, wallpaper = false }
     @Published var guides = Guides() { didSet { touch() } }
+    // more parts selected besides selId (shift-click, the list, a group): moved, turned and sized together (Grouping.swift)
+    @Published var extraSel: [String] = [] { didSet { touch() } }
     @Published var status = ""
     @Published var canUndo = false
     @Published var canRedo = false
@@ -169,6 +171,7 @@ final class AppState: ObservableObject {
         if let l = s.lights { doc.lights = l }
         committed = snapshot()               // the scene as it really is now, so only a real edit differs from it
         if let id = selId, !doc.parts.contains(where: { $0.id == id }) { selId = nil }
+        extraSel = extraSel.filter { id in doc.parts.contains { $0.id == id } }
         dirty = true
         updateUndoFlags()
         scheduleAutosave()
@@ -199,7 +202,7 @@ final class AppState: ObservableObject {
     func load(_ s: SceneDoc, url: URL?, dirtyAfter: Bool = false) {
         doc = s
         fileURL = url
-        selId = nil
+        selId = nil; extraSel = []
         undoStack.removeAll(); redoStack.removeAll()
         committed = snapshot()
         updateUndoFlags()
@@ -210,9 +213,9 @@ final class AppState: ObservableObject {
     var selectedIndex: Int? { selId.flatMap { id in doc.parts.firstIndex { $0.id == id } } }
     var selectedPart: Part? { selectedIndex.map { doc.parts[$0] } }
 
-    func select(_ id: String?) { selLight = nil; selId = id.flatMap { i in doc.parts.contains { $0.id == i } ? i : nil } }
+    func select(_ id: String?) { selLight = nil; extraSel = []; selId = id.flatMap { i in doc.parts.contains { $0.id == i } ? i : nil } }
 
-    private func uniqueName(_ base: String) -> String {
+    func uniqueName(_ base: String) -> String {
         let names = Set(doc.parts.map(\.name))
         if !names.contains(base) { return base }
         var i = 2
@@ -248,6 +251,7 @@ final class AppState: ObservableObject {
         commit()
     }
     func duplicate() {
+        if selection.count > 1 { duplicateSelection(); return }
         guard let i = selectedIndex else { return }
         var q = doc.parts[i]
         q.id = newId()
@@ -258,6 +262,7 @@ final class AppState: ObservableObject {
         commit()
     }
     func deleteSelected() {
+        if selection.count > 1 { let ids = Set(selection); doc.parts.removeAll { ids.contains($0.id) }; select(nil); commit(); return }
         guard let i = selectedIndex else { return }
         doc.parts.remove(at: i)
         selId = doc.parts.isEmpty ? nil : doc.parts[min(i, doc.parts.count - 1)].id
@@ -518,7 +523,7 @@ final class AppState: ObservableObject {
         if let c = p.color { doc.parts[i].color = c }
         commit()
     }
-    func focusSelected() { if let p = selectedPart { camera.target = SIMD3(p.pos[0], p.pos[1], p.pos[2]) } }
+    func focusSelected() { if selection.count > 1 { camera.target = selectionPivot } else if let p = selectedPart { camera.target = SIMD3(p.pos[0], p.pos[1], p.pos[2]) } }
     func frameAll() {
         let b = sceneBound(doc.parts)
         guard b.w > 0 else { return }
