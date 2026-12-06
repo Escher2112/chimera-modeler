@@ -91,7 +91,8 @@ plant and architecture designers.
    multi-select, and the outliner as a tree.
 2. **Export to a mesh.** Marching cubes or dual contouring from the field to OBJ / STL / GLB: for 3D printing, Blender,
    games. A modeler you can't get models out of is a viewer.
-3. **Instancing and arrays.** Linear, grid and radial arrays, and the distance field's own trick, domain repetition: a
+3. **Instancing and arrays.** (First piece built 2026-12-06: the fabric, a grid of tiles drawn as one part by looking
+   only at the nine tiles around a point; the same trick will do arrays of any part.) Linear, grid and radial arrays, and the distance field's own trick, domain repetition: a
    colonnade of 40 columns costs about the same to draw as one.
 4. **Lights.** Area lights, point and spot lights sampled directly (glow parts light the scene today, but noisily), and
    HDR environment maps for image-based lighting.

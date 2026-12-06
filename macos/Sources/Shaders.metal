@@ -234,21 +234,98 @@ float3 mirrorP(float3 p, float3 c, int m) {
   return p;
 }
 
-// Layout per part i (same as the WebGL texture rows):
-//  0: pos.xyz, mirror bits      1: code (type | op<<3 | style<<6 | 512 if this part starts a new object | mesh slot<<10),
+// ---------- the fabric (Model.swift FabricSpec): rounded tiles, or square rings, lying on a wave surface ----------
+// Block rows (fabricGPU): F0 pitch, tile half size, corner radius, edge rounding; F1 wave kind, height, wavenumber,
+// direction; F2 dent centre x, z, depth, radius; F3 hole half size, slab, L, hole corner radius.
+// The surface's height at the sheet's own (x, z) and its slope g: the same maths as Model.swift fabricHeight.
+float fabricH(float4 F1, float4 F2, float2 x, thread float2& g) {
+  float h = 0.0;
+  g = float2(0.0);
+  int kind = int(F1.x + 0.5);
+  float amp = F1.y, k = F1.z, ang = F1.w;
+  if (kind == 1) {                                   // swell: three waves crossing, each a golden angle from the last
+    const float w[3] = {1.0, 0.55, 0.3}, m[3] = {1.0, 1.43, 2.07}, ph[3] = {0.0, 1.7, 4.1};
+    for (int j = 0; j < 3; j++) {
+      float a = ang + 2.39996 * float(j);
+      float2 d = float2(cos(a), sin(a));
+      float kk = k * m[j], s = amp * w[j] / 1.85, arg = kk * dot(d, x) + ph[j];
+      h += s * sin(arg);
+      g += s * kk * cos(arg) * d;
+    }
+  } else if (kind == 2) {                            // egg crate
+    float ca = cos(ang), sa = sin(ang), u = ca * x.x + sa * x.y, v = -sa * x.x + ca * x.y;
+    float su = sin(k * u), cu = cos(k * u), sv = sin(k * v), cv = cos(k * v);
+    h = amp * su * sv;
+    float gu = amp * k * cu * sv, gv = amp * k * su * cv;
+    g = float2(gu * ca - gv * sa, gu * sa + gv * ca);
+  } else if (kind == 3) {                            // ripples spreading from the dent's centre, fading over two wavelengths
+    float2 dd = x - F2.xy;
+    float eps = 0.5 / max(k, 1e-6), D = 4.0 * PI / max(k, 1e-6);
+    float r = sqrt(dot(dd, dd) + eps * eps), e = exp(-r / D);
+    h = amp * cos(k * r) * e;
+    g = amp * e * (-k * sin(k * r) - cos(k * r) / D) * dd / r;
+  }
+  if (F2.z != 0.0) {                                 // the dent
+    float2 dd = x - F2.xy;
+    float R2 = F2.w * F2.w, e = exp(-dot(dd, dd) / R2);
+    h -= F2.z * e;
+    g += F2.z * 2.0 * e / R2 * dd;
+  }
+  return h;
+}
+float rrect(float2 p, float b, float r) { float2 q = abs(p) - b + r; return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r; }
+// one tile in its own frame (uw across it, v up from its middle): its outline seen from above (a ring if it has a hole),
+// shrunk by the edge rounding, then thickened to the tile's half thickness ht with that rounding on every edge
+float tileDist(float2 uw, float v, float4 F0, float4 F3, float ht) {
+  float re = F0.w;
+  float d2 = rrect(uw, F0.y - re, max(F0.z - re, 0.0));
+  if (F3.x > 0.0) d2 = max(d2, -rrect(uw, F3.x + re, F3.w + re));
+  float2 e = float2(d2, abs(v) - ht + re);
+  return min(max(e.x, e.y), 0.0) + length(max(e, float2(0.0))) - re;
+}
+// q in the sheet's own frame, s = (half width, half tile thickness, half depth). Far from the sheet: a bound that is always
+// safe (the tiles all lie within `slab` of the surface, which climbs at most L per unit across). Near it: the exact
+// distance to the nine tiles around q; any other tile is at least a pitch away across, farther than one of these.
+float fabricDist(Ctx c, int i, float3 q, float3 s) {
+  int r = int(T(c, i, 7).x + 0.5);
+  float4 F0 = c.parts[r], F1 = c.parts[r + 1], F2 = c.parts[r + 2], F3 = c.parts[r + 3];
+  float pitch = F0.x;
+  float2 g;
+  float h = fabricH(F1, F2, q.xz, g);
+  float far = max((abs(q.y - h) - F3.y) / F3.z, length(max(abs(q.xz) - (s.xz + pitch), float2(0.0))));
+  if (far > 0.5 * pitch) return far;
+  int2 n = int2(floor(s.xz / pitch + 1e-4));        // tiles run from -n to n
+  int2 b = clamp(int2(round(q.xz / pitch)), -n, n);
+  float d = 1e9;
+  for (int j = -1; j <= 1; j++) for (int k = -1; k <= 1; k++) {
+    int2 t = b + int2(k, j);
+    if (abs(t.x) > n.x || abs(t.y) > n.y) continue;
+    float2 cxz = float2(t) * pitch, gt;
+    float hc = fabricH(F1, F2, cxz, gt);
+    float3 nrm = normalize(float3(-gt.x, 1.0, -gt.y)), t1 = normalize(float3(1.0, gt.x, 0.0)), t2 = cross(t1, nrm);
+    float3 dv = q - float3(cxz.x, hc, cxz.y);
+    d = min(d, tileDist(float2(dot(dv, t1), dot(dv, t2)), dot(dv, nrm), F0, F3, s.y));
+  }
+  return d;
+}
+
+// Layout per part i (the WebGL texture rows, except the code's bits and row 7 of a fabric):
+//  0: pos.xyz, mirror bits      1: code (type | op<<4 | style<<7 | 1024 if this part starts a new object | mesh slot<<11),
 //                                  zone, bound radius, k
 //  2: inverse rotation row 0, round      3: row 1, waves      4: row 2, wave size
-//  5: size.xyz, coat      6: colour (linear), rough      7: metal, glass, ior, glow
+//  5: size.xyz, coat      6: material row, colour (linear)      7: metal, glass, ior, glow (a fabric: x = its block's row)
 float partDist(Ctx c, int i, float3 v, int code) {
   float4 r0 = T(c, i, 2), r1 = T(c, i, 3), r2 = T(c, i, 4), s = T(c, i, 5);
   float3 q = float3(dot(r0.xyz, v), dot(r1.xyz, v), dot(r2.xyz, v));
-  if ((code & 7) == 7) return meshDist(c, code >> 10, q, s.xyz, r0.w);   // a mesh; its slot is in the code's top bits
-  return sdPrim(code & 7, q, s.xyz, r0.w);
+  int type = code & 15;
+  if (type == 7) return meshDist(c, code >> 11, q, s.xyz, r0.w);   // a mesh; its slot is in the code's top bits
+  if (type == 8) return fabricDist(c, i, q, s.xyz);
+  return sdPrim(type, q, s.xyz, r0.w);
 }
 
 // one part's step of the distance loop (add, subtract or intersect; paint never changes the distance)
 inline void partStep(Ctx c, int i, float3 p, float4 t1, int code, thread float& d) {
-  int op = (code >> 3) & 7;
+  int op = (code >> 4) & 7;
   if (op == 3) return;
   float4 t0 = T(c, i, 0);
   float3 v = mirrorP(p, t0.xyz, int(t0.w + 0.5)) - t0.xyz;
@@ -256,7 +333,7 @@ inline void partStep(Ctx c, int i, float3 p, float4 t1, int code, thread float& 
   if (op == 0 && lb >= max(d, 0.0) + t1.y) return;
   if (op == 1 && lb >= max(-d, 0.0) + t1.y) return;
   float b = partDist(c, i, v, code);
-  int st = (code >> 6) & 7;
+  int st = (code >> 7) & 7;
   if (op == 0) d = smin2(d, b, t1.w, st);
   else if (op == 1) d = -smin2(-d, b, t1.w, st);
   else d = -smin2(-d, -b, t1.w, st);
@@ -293,7 +370,7 @@ float mapDAll(Ctx c, float3 p) {
   for (int i = 0; i < n; i++) {
     float4 t1 = T(c, i, 1);
     int code = int(t1.x + 0.5);
-    if ((code & 512) != 0) { dAll = min(dAll, d); d = 1e9; }   // a new object: nothing blends across objects
+    if ((code & 1024) != 0) { dAll = min(dAll, d); d = 1e9; }  // a new object: nothing blends across objects
     partStep(c, i, p, t1, code, d);
   }
   return min(dAll, d);
@@ -397,11 +474,11 @@ float mapM(Ctx c, float3 p, thread Mat& m, thread int& idx) {
   for (int i = 0; i < n; i++) {
     float4 t1 = T(c, i, 1);
     int code = int(t1.x + 0.5);
-    if ((code & 512) != 0) {                                  // a new object: keep the nearer one, start fresh
+    if ((code & 1024) != 0) {                                 // a new object: keep the nearer one, start fresh
       if (d < dAll) { dAll = d; mAll = m; idxAll = idx; }
       d = 1e9; m = m0; idx = -1;
     }
-    int op = (code >> 3) & 7;
+    int op = (code >> 4) & 7;
     float4 t0 = T(c, i, 0);
     float3 v = mirrorP(p, t0.xyz, int(t0.w + 0.5)) - t0.xyz;
     float lb = length(v) - t1.z;
@@ -417,7 +494,7 @@ float mapM(Ctx c, float3 p, thread Mat& m, thread int& idx) {
     if (op == 0 && lb >= max(d, 0.0) + t1.y) continue;
     if (op == 1 && lb >= max(-d, 0.0) + t1.y) continue;
     float b = partDist(c, i, v, code);
-    int st = (code >> 6) & 7;
+    int st = (code >> 7) & 7;
     float cz = 0.6 * t1.w;
     float w;
     if (op == 0) { w = wt(d - b, cz); d = smin2(d, b, t1.w, st); }

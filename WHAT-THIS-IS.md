@@ -59,6 +59,28 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 09:05: THE FABRIC (a new part type) and the first dark desktop background made with it.**
+- **Asked for:** a dark background, old-school ray-traced: a wavy mathematical surface made of a platinum mesh of soft,
+  rounded tiles with black between them, a translucent blue ball sitting on it, caustics; the whole screen covered.
+- **The fabric** (Model.swift FabricSpec / fabricHeight / fabricShape / fabricGPU / fabricRestHeight, Shaders.metal
+  fabricH / tileDist / fabricDist, FabricUI.swift, the toolbox's Fabric button): a grid of rounded tiles (or square rings
+  with `hole`, a see-through mesh) lying flat on a surface: flat, swell (three crossing waves), egg crate, ripples, plus a
+  dent. One part, any number of tiles: far from the sheet a safe bound (every tile lies within `slab` of the surface,
+  which climbs at most L = sqrt(1 + G^2) per unit), near it the exact distance to the nine tiles around the point. G and
+  K (steepest slope, sharpest bend) are derived per wave in fabricShape and checked against the CPU maths in the
+  self-test. "Rest a part on it" drops a part onto the tiles' tops with the dent under it (also `--settle` headless).
+- **The part code grew a bit:** type is 4 bits now (type | op << 4 | style << 7 | 1024 new object | mesh slot << 11),
+  since types 0-7 were all taken. A fabric's row 7 .x is its 4-row block (after the layers).
+- **Headless runs** (`AppState(fresh: true)`) now switch autosave off outright; before, they only relied on exiting
+  before the 1.5 s autosave timer fired.
+- **Checks:** self-test 105/105 (fabric: slope maths vs finite differences, G and K bounds, shader vs CPU tile tops to
+  0.1 mm on six tiles, rays through gaps and holes, resting a ball, the file, undo snapshot with a fabric); scenario
+  "a metal fabric with a glass ball", 18 steps, 0 problems.
+- **The background:** tools/backgrounds/metal_fabric.py writes the scene (variant platinum-blue); the app settles the ball
+  and renders it. Look: platinum tiles (measured colour, roughness 0.17) on a swell, blue glass ball in a dent, a compact
+  key panel BEHIND the ball (its light comes through the ball and focuses on the metal in front: the caustic), a dim fill
+  and a low rim strip, black world. 64-128 samples at 864x558 take 12-14 s; full size at 256 samples, gently, ~15 min.
+
 **2026-12-05 10:00: THE SPACEMOUSE WAS "DEAD" TO THE APP BECAUSE MINA HOME HOLDS IT. TO DO LATER (his word): A HAND-OFF.**
 - **Cause, read on the machine 08:4x:** Mina Home's helper (`~/Master-Projects/ascii-face/home/bin/cap-helper`, from
   `tools/cap_helper.swift`, started by /Applications/Mina Home.app) takes the SpacePilot EXCLUSIVELY by design (2026-11-30:

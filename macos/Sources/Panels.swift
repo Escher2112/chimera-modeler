@@ -107,6 +107,12 @@ struct Toolbox: View {
                         Text("Column…").font(.caption2)
                     }.frame(width: 64, height: 44)
                 }.buttonStyle(.bordered).help("Design a column, a vase or a balustrade and add it (⇧⌘A)")
+                Button { state.select(nil); state.addPart("fabric") } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "square.grid.3x3.fill").font(.system(size: 18))
+                        Text("Fabric").font(.caption2)
+                    }.frame(width: 64, height: 44)
+                }.buttonStyle(.bordered).help("A sheet of soft metal tiles on a wave surface: thousands of tiles, drawn as one part")
                 Text("NEW PARTS").font(.caption2).foregroundStyle(.secondary).padding(.top, 8)
                 ForEach(partOps, id: \.self) { op in
                     Button { state.newOp = op } label: {
@@ -195,6 +201,8 @@ struct PartInspector: View {
             }.pickerStyle(.segmented).labelsHidden()
             if p.type == "mesh" {
                 MeshInfoView(state: state, part: p)
+            } else if p.type == "fabric" {
+                Text("Fabric: a sheet of tiles riding a wave surface").font(.callout)
             } else {
                 Picker("Shape", selection: Binding(get: { p.type }, set: { state.setType($0) })) {
                     ForEach(primitiveTypes, id: \.self) { Text(typeInfo[$0]!.label).tag($0) }
@@ -247,8 +255,16 @@ struct PartInspector: View {
                 NumberRow(label: "Scale", value: Binding(get: { p.size[a] * 2 }, set: { state.setMeshScale($0) }),
                           range: 0.05...4, hard: 0.001...1000, tip: "its longest side, keeping the mesh's own proportions", commit: state.commit)
             }
-            ForEach(Array(typeInfo[p.type]!.fields.enumerated()), id: \.offset) { _, f in
-                NumberRow(label: f.0, value: comp(\.size, f.1, factor: f.2), range: 0.01...(2 * f.2), hard: 0...1000, commit: state.commit)
+            if p.type == "fabric" {
+                NumberRow(label: "Width", value: comp(\.size, 0, factor: 2), range: 0.2...20, hard: 0.01...1000, digits: 2, commit: state.commit)
+                NumberRow(label: "Depth", value: comp(\.size, 2, factor: 2), range: 0.2...20, hard: 0.01...1000, digits: 2, commit: state.commit)
+                NumberRow(label: "Thickness", value: comp(\.size, 1, factor: 2), range: 0.002...0.06, hard: 0.0005...10, digits: 4,
+                          tip: "one tile's thickness, in metres", commit: state.commit)
+                FabricEditor(state: state, id: p.id)
+            } else {
+                ForEach(Array(typeInfo[p.type]!.fields.enumerated()), id: \.offset) { _, f in
+                    NumberRow(label: f.0, value: comp(\.size, f.1, factor: f.2), range: 0.01...(2 * f.2), hard: 0...1000, commit: state.commit)
+                }
             }
             if typeInfo[p.type]!.round {
                 NumberRow(label: "Rounding", value: pb(\.round, 0), range: 0...0.4, hard: 0...100, commit: state.commit)

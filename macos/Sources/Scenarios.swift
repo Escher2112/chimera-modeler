@@ -359,6 +359,33 @@ func runScenarios(outDir: URL) -> Bool {
         R.settings("night: no sun, a dim world") { $0.env = "dark"; $0.sunPower = 0; $0.skyPower = 0.05; $0.floorColor = "#8a8378"; $0.grid = false }
         R.state.camera.set(pos: [2.6, 1.5, 3.6], target: [-0.3, 1.0, -0.6]); R.keepCamera = true
     }
+    scene("a metal fabric with a glass ball") {
+        R.act("press Fabric") { R.state.select(nil); R.state.addPart("fabric") }
+        let fab = R.state.selectedPart?.id ?? ""
+        if R.state.selectedPart?.type != "fabric" { R.fail("the Fabric button made no fabric") }
+        R.edit("make it 4 m square") { $0.pos = [0, 0.3, 0]; $0.size = [2, 0.008, 2] }
+        func fabric(_ what: String, _ f: @escaping (inout FabricSpec) -> Void) { R.act(what) { R.state.editFabric(fab, f); R.state.commit() } }
+        fabric("tiles every 8 cm") { $0.pitch = 0.08 }
+        fabric("rounder corners") { $0.corner = 0.8 }
+        for w in fabricWaves { fabric("surface: \(w)") { $0.wave = w } }
+        fabric("back to the swell, taller") { $0.wave = "swell"; $0.amp = 0.12; $0.length = 1.4 }
+        fabric("holes: a see-through mesh") { $0.hole = 0.5 }
+        fabric("solid again") { $0.hole = 0 }
+        fabric("a dent") { $0.sag = 0.06; $0.sagRadius = 0.35 }
+        let ball = R.add("sphere", [0.4, 1.2, -0.2], [0.3, 0.3, 0.3], newObject: true) { $0.color = "#3a7bd5"; $0.mat = Mat(rough: 0, glass: 1, ior: 1.5) }
+        R.act("rest the ball on the fabric") { R.state.restOnFabric(ball, fabric: fab) }
+        if let s = R.state.doc.parts.first(where: { $0.id == fab })?.fabric, let b = R.state.doc.parts.first(where: { $0.id == ball }) {
+            if s.sagAt != [0.4, -0.2] { R.fail("the dent is not under the ball: \(s.sagAt)") }
+            if !(b.pos[1] > 0.3 && b.pos[1] < 0.3 + 0.12 + 0.3 + 0.02) { R.fail("the ball did not come to rest on the sheet: y \(b.pos[1])") }
+        }
+        R.act("a big soft panel") { R.state.addLight("area") }
+        if let i = R.state.doc.lights.firstIndex(where: { $0.id == R.state.selLight }) {
+            R.state.doc.lights[i].pos = [-1.2, 2.4, 0.8]; R.state.doc.lights[i].rot = [20, 0, -25]; R.state.doc.lights[i].size = [1.6, 1.0]
+            R.state.doc.lights[i].power = 60; R.state.commit(); R.verify("aim the panel")
+        }
+        R.settings("dark world, no floor") { $0.env = "dark"; $0.sunPower = 0; $0.skyPower = 0.2; $0.floor = false }
+        R.state.camera.set(pos: [1.9, 2.3, 2.4], target: [0.2, 0.3, -0.1]); R.keepCamera = true
+    }
     scene("a big random scene") {
         var g = SystemRandomNumberGenerator()
         let lib = starterMaterials()

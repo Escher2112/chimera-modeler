@@ -125,7 +125,8 @@ final class AppState: ObservableObject {
 
     init(fresh: Bool = false) {
         meshes.onChange = { [weak self] in self?.touch(); self?.publishPanels() }
-        if fresh { autoBake = false; load(demoScene(), url: nil); return }   // the headless checks never touch the autosave
+        // the headless checks never touch the autosave: off outright (it used to rely on the run exiting before the 1.5 s timer)
+        if fresh { autoBake = false; autosaveOff = true; load(demoScene(), url: nil); return }
         startSpaceMouse()
         if let d = try? Data(contentsOf: Self.autosaveURL), let s = try? JSONDecoder().decode(SceneDoc.self, from: d) {
             load(s, url: nil, dirtyAfter: true)
@@ -233,7 +234,8 @@ final class AppState: ObservableObject {
     func addPart(_ type: String) {
         var p = Part(type: type)
         p.op = newOp
-        p.group = selectedPart?.group ?? newObjectName()     // build onto the selected part's object, or start a new one
+        // build onto the selected part's object, or start a new one (a fabric is always its own: nothing should melt into it)
+        p.group = type == "fabric" ? newObjectName() : (selectedPart?.group ?? newObjectName())
         let t = camera.target
         p.pos = [r4(t.x), r4(max(t.y, restHeight(type, p.size) + doc.settings.floorY)), r4(t.z)]
         p.name = uniqueName(typeInfo[type]!.label)
@@ -268,7 +270,8 @@ final class AppState: ObservableObject {
         commit()
     }
     func setType(_ type: String) {
-        guard let i = selectedIndex, doc.parts[i].type != type, type != "mesh", doc.parts[i].type != "mesh", let info = typeInfo[type] else { return }
+        guard let i = selectedIndex, doc.parts[i].type != type, !["mesh", "fabric"].contains(type), !["mesh", "fabric"].contains(doc.parts[i].type),
+              let info = typeInfo[type] else { return }
         let old = typeInfo[doc.parts[i].type]!.label
         let renamed = doc.parts[i].name.range(of: "^\(old)( \\d+)?$", options: .regularExpression) == nil
         doc.parts[i].type = type

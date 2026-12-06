@@ -4,9 +4,10 @@
 import Foundation
 import simd
 
-// "mesh" must stay eighth: the shaders treat type 7 as a mesh (Mesh.swift). It isn't in the Add list; meshes come in
-// through File > Import Mesh.
-let partTypes = ["sphere", "box", "cylinder", "capsule", "torus", "cone", "ellipsoid", "mesh"]
+// "mesh" must stay eighth and "fabric" ninth: the shaders treat type 7 as a mesh (Mesh.swift) and 8 as a fabric (a sheet of
+// tiles on a wave surface, FabricSpec below). Neither is in the shape picker: meshes come in through File > Import Mesh,
+// a fabric from its own button.
+let partTypes = ["sphere", "box", "cylinder", "capsule", "torus", "cone", "ellipsoid", "mesh", "fabric"]
 let primitiveTypes = Array(partTypes.prefix(7))
 let partOps = ["add", "subtract", "intersect", "paint"]
 let blendStyles = ["smooth", "smoother", "round", "chamfer", "goop"]
@@ -27,7 +28,141 @@ let typeInfo: [String: TypeInfo] = [
     "cone": TypeInfo(label: "Cone", size: [0.4, 0.4, 0.05], round: false, fields: [("Bottom radius", 0, 1), ("Top radius", 2, 1), ("Height", 1, 2)]),
     "ellipsoid": TypeInfo(label: "Ellipsoid", size: [0.5, 0.3, 0.35], round: false, fields: [("Radius X", 0, 1), ("Radius Y", 1, 1), ("Radius Z", 2, 1)]),
     "mesh": TypeInfo(label: "Mesh", size: [0.5, 0.5, 0.5], round: false, fields: [("Width", 0, 2), ("Height", 1, 2), ("Depth", 2, 2)]),
+    // a fabric's size: half its width and depth (x, z), and half one tile's thickness (y)
+    "fabric": TypeInfo(label: "Fabric", size: [1.5, 0.008, 1.5], round: false, fields: [("Width", 0, 2), ("Depth", 2, 2), ("Thickness", 1, 2)]),
 ]
+
+// ------------------------------------------------------------ the fabric: a sheet of soft tiles riding a wave surface
+// A grid of rounded tiles (or square rings, for a see-through mesh) with dark gaps between them, each tile lying flat on a
+// smooth surface: waves, an egg-crate, ripples spreading from a point, plus a dent (where something heavy sits on it). One
+// part however many tiles: the shader finds the nine tiles around a point (Shaders.metal fabricDist). The height function
+// is written twice, here (bounds, resting things on it, the self-test) and in the shader; the self-test checks they agree.
+let fabricWaves = ["flat", "swell", "eggcrate", "ripples"]
+let fabricWaveLabel = ["flat": "Flat", "swell": "Swell (three crossing waves)", "eggcrate": "Egg crate", "ripples": "Ripples (from the dent)"]
+struct FabricSpec: Codable, Equatable {
+    var pitch = 0.1                   // from one tile's centre to the next (m)
+    var gap = 0.12                    // the dark gap between tiles, as a share of the pitch
+    var corner = 0.45                 // the tiles' corners seen from above: 0 square, 1 as round as they go
+    var bevel = 1.0                   // the tiles' edges: 0 sharp, 1 fully rounded (a pillow)
+    var hole = 0.0                    // 0 solid tiles; above 0 each tile is a square ring with a hole this share of its size
+    var wave = "swell"
+    var amp = 0.08                    // how high the waves go (m)
+    var length = 1.2                  // wavelength (m)
+    var angle = 25.0                  // the waves' direction (degrees)
+    var sag = 0.0                     // a dent this deep (m; negative = a bump)
+    var sagRadius = 0.35              // and this wide (m)
+    var sagAt: [Double] = [0, 0]      // its centre in the sheet's own x, z; ripples spread from here too
+    init() {}
+    enum CodingKeys: String, CodingKey { case pitch, gap, corner, bevel, hole, wave, amp, length, angle, sag, sagRadius, sagAt }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        pitch = clampD(c.num(.pitch) ?? 0.1, 0.005, 10); gap = clampD(c.num(.gap) ?? 0.12, 0.02, 0.9)
+        corner = clampD(c.num(.corner) ?? 0.45, 0, 1); bevel = clampD(c.num(.bevel) ?? 1, 0, 1); hole = clampD(c.num(.hole) ?? 0, 0, 0.85)
+        if let v = c.str(.wave), fabricWaves.contains(v) { wave = v }
+        amp = clampD(c.num(.amp) ?? 0.08, 0, 10); length = clampD(c.num(.length) ?? 1.2, 0.01, 1000); angle = c.num(.angle) ?? 25
+        sag = clampD(c.num(.sag) ?? 0, -10, 10); sagRadius = clampD(c.num(.sagRadius) ?? 0.35, 0.01, 100)
+        if let v = c.nums(.sagAt), v.count == 2 { sagAt = v }
+    }
+}
+// the swell's three waves: weight, wavenumber (times the base), phase; each turned a golden angle from the last
+private let swellW = [1.0, 0.55, 0.3], swellM = [1.0, 1.43, 2.07], swellPh = [0.0, 1.7, 4.1], swellSum = 1.85, goldenAngle = 2.39996
+// The surface's height at the sheet's own (x, z), and its slope (dh/dx, dh/dz). Shaders.metal fabricH is the same maths.
+func fabricHeight(_ f: FabricSpec, _ x: Double, _ z: Double) -> (h: Double, gx: Double, gz: Double) {
+    let k = 2 * Double.pi / f.length, a0 = f.angle * .pi / 180
+    var h = 0.0, gx = 0.0, gz = 0.0
+    switch f.wave {
+    case "swell":
+        for j in 0..<3 {
+            let a = a0 + goldenAngle * Double(j), dx = cos(a), dz = sin(a)
+            let kk = k * swellM[j], s = f.amp * swellW[j] / swellSum, arg = kk * (dx * x + dz * z) + swellPh[j]
+            h += s * sin(arg); gx += s * kk * cos(arg) * dx; gz += s * kk * cos(arg) * dz
+        }
+    case "eggcrate":
+        let ca = cos(a0), sa = sin(a0), u = ca * x + sa * z, v = -sa * x + ca * z
+        h = f.amp * sin(k * u) * sin(k * v)
+        let gu = f.amp * k * cos(k * u) * sin(k * v), gv = f.amp * k * sin(k * u) * cos(k * v)
+        gx = gu * ca - gv * sa; gz = gu * sa + gv * ca
+    case "ripples":
+        let dx = x - f.sagAt[0], dz = z - f.sagAt[1], eps = 0.5 / k, D = 4 * Double.pi / k
+        let r = (dx * dx + dz * dz + eps * eps).squareRoot(), e = exp(-r / D)
+        h = f.amp * cos(k * r) * e
+        let dh = f.amp * e * (-k * sin(k * r) - cos(k * r) / D)
+        gx = dh * dx / r; gz = dh * dz / r
+    default: break
+    }
+    if f.sag != 0 {
+        let dx = x - f.sagAt[0], dz = z - f.sagAt[1], R = max(f.sagRadius, 1e-4)
+        let e = exp(-(dx * dx + dz * dz) / (R * R))
+        h -= f.sag * e; gx += f.sag * 2 * e / (R * R) * dx; gz += f.sag * 2 * e / (R * R) * dz
+    }
+    return (h, gx, gz)
+}
+// What the shader needs to march the sheet safely. G: the steepest the surface gets; K: how sharply it bends (both upper
+// bounds, derived per wave in fabricHeight's terms). Every tile lies within `slab` of the surface (above or below): its own
+// half thickness, measured upright on a slope (ht * L), plus how far the curved surface leaves a flat tile's plane across
+// the tile (K / 2 * reach^2). Far from that slab the distance is at least (|y - h| - slab) / L, L = sqrt(1 + G^2).
+struct FabricShape { var hs, rc, re, hi, ri, G, K, slab, L: Double }
+func fabricShape(_ f: FabricSpec, halfThick ht: Double) -> FabricShape {
+    let k = 2 * Double.pi / f.length, A = f.amp
+    var G = 0.0, K = 0.0
+    switch f.wave {
+    case "swell":
+        G = A * k * (0..<3).reduce(0) { $0 + swellW[$1] * swellM[$1] } / swellSum
+        K = A * k * k * (0..<3).reduce(0) { $0 + swellW[$1] * swellM[$1] * swellM[$1] } / swellSum
+    case "eggcrate": G = A * k; K = A * k * k
+    case "ripples":
+        let D = 4 * Double.pi / k, eps = 0.5 / k
+        G = A * (k + 1 / D); K = A * (k * k + 2 * k / D + 1 / (D * D)) + G / eps
+    default: break
+    }
+    let R = max(f.sagRadius, 1e-4)
+    G += abs(f.sag) * 0.8578 / R; K += 2 * abs(f.sag) / (R * R)       // the dent: max slope sqrt(2) e^-1/2 sag / R, curvature 2 sag / R^2
+    G *= 1.05; K *= 1.05                                               // a margin over the bounds
+    let hs = f.pitch * (1 - f.gap) / 2, hi = f.hole * hs
+    let rc = f.corner * hs, ri = f.corner * hi
+    var re = f.bevel * min(ht, hs)
+    if hi > 0 { re = min(re, (hs - hi) / 2 * 0.95) }
+    let L = (1 + G * G).squareRoot(), reach = hs * 2.squareRoot() + ht
+    return FabricShape(hs: hs, rc: rc, re: re, hi: hi, ri: ri, G: G, K: K, slab: ht * L + 0.5 * K * reach * reach + 1e-4, L: L)
+}
+// the GPU block for one fabric part: 4 float4 (Shaders.metal fabricDist)
+//  0 pitch, tile half size, corner radius, edge rounding   1 wave kind, height, wavenumber, direction (radians)
+//  2 dent centre x, z, depth, radius                        3 hole half size, slab, L, hole corner radius
+func fabricGPU(_ f: FabricSpec, halfThick ht: Double) -> [SIMD4<Float>] {
+    let s = fabricShape(f, halfThick: ht), g = { (v: Double) in Float(v) }
+    return [SIMD4(g(f.pitch), g(s.hs), g(s.rc), g(s.re)),
+            SIMD4(Float(fabricWaves.firstIndex(of: f.wave) ?? 0), g(f.amp), g(2 * .pi / f.length), g(f.angle * .pi / 180)),
+            SIMD4(g(f.sagAt[0]), g(f.sagAt[1]), g(f.sag), g(max(f.sagRadius, 1e-4))),
+            SIMD4(g(s.hi), g(s.slab), g(s.L), g(s.ri))]
+}
+// The tile under the sheet's own (x, z): its index, and its frame (centre, along-x, along-z, up), as the shader builds it.
+func fabricTile(_ f: FabricSpec, size s: [Double], i: Int, j: Int) -> (c: SIMD3<Double>, t1: SIMD3<Double>, t2: SIMD3<Double>, n: SIMD3<Double>) {
+    let cx = Double(i) * f.pitch, cz = Double(j) * f.pitch
+    let (h, gx, gz) = fabricHeight(f, cx, cz)
+    let n = simd_normalize(SIMD3(-gx, 1, -gz)), t1 = simd_normalize(SIMD3(1, gx, 0))
+    return (SIMD3(cx, h, cz), t1, simd_cross(t1, n), n)
+}
+// Where a ball of radius r, centred over the sheet's own (x, z), comes to rest on the tiles' tops: the sheet's own y of its
+// centre. Samples each nearby tile's flat top (inside the rounded edge, outside any hole).
+func fabricRestHeight(_ f: FabricSpec, size s: [Double], x: Double, z: Double, radius r: Double) -> Double {
+    let sh = fabricShape(f, halfThick: s[1])
+    let n = (Int((s[0] / f.pitch + 1e-4).rounded(.down)), Int((s[2] / f.pitch + 1e-4).rounded(.down)))
+    let reach = Int(((r + f.pitch) / f.pitch).rounded(.up))
+    let bi = Int((x / f.pitch).rounded()), bj = Int((z / f.pitch).rounded())
+    var best = -Double.infinity
+    let flat = max(sh.hs - sh.re, 0)
+    for j in (bj - reach)...(bj + reach) where abs(j) <= n.1 { for i in (bi - reach)...(bi + reach) where abs(i) <= n.0 {
+        let t = fabricTile(f, size: s, i: i, j: j)
+        for b in 0...8 { for a in 0...8 {
+            let u = (Double(a) / 4 - 1) * flat, w = (Double(b) / 4 - 1) * flat
+            if sh.hi > 0 && abs(u) < sh.hi + sh.re && abs(w) < sh.hi + sh.re { continue }
+            let p = t.c + t.t1 * u + t.t2 * w + t.n * s[1]
+            let d2 = (p.x - x) * (p.x - x) + (p.z - z) * (p.z - z)
+            if d2 < r * r { best = max(best, p.y + (r * r - d2).squareRoot()) }
+        } }
+    } }
+    return best.isFinite ? best : fabricHeight(f, x, z).h + s[1] + r
+}
 let opInfo: [String: (label: String, sym: String, tip: String)] = [
     "add": ("Add", "+", "adds to everything above it"),
     "subtract": ("Subtract", "−", "carves out of everything above it"),
@@ -255,6 +390,7 @@ func preset(_ key: String) -> MatPreset? { matPresets.first { $0.key == key } }
 func restHeight(_ type: String, _ s: [Double]) -> Double {
     if type == "capsule" { return s[1] + s[0] }
     if type == "sphere" { return s[0] }
+    if type == "fabric" { return 0.25 }               // clear of the floor with its waves
     return s[1]
 }
 
@@ -277,6 +413,7 @@ struct Part: Codable, Equatable, Identifiable {
     var mesh = ""           // a mesh part: the MeshRef id in the scene's `meshes`
     var material = ""       // a library material's id ("" = its own flat material)
     var hardEdge = false    // its material meets the others in its object with a crisp line, even where the shapes blend
+    var fabric: FabricSpec? // a fabric part's tiles and waves (nil for every other type, and then not saved at all)
 
     init(type: String) {
         let info = typeInfo[type]!
@@ -284,9 +421,10 @@ struct Part: Codable, Equatable, Identifiable {
         size = info.size; pos = [0, restHeight(type, info.size), 0]
         round = info.round ? 0.04 : 0
         color = nextColor()
+        if type == "fabric" { fabric = FabricSpec(); color = "#d6d2cb"; mat = Mat(rough: 0.28, metal: 1); blend = 0 }   // platinum-ish
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge }
+    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge, fabric }
     struct Bad: Error { let why: String }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -309,6 +447,7 @@ struct Part: Codable, Equatable, Identifiable {
         if let v = c.str(.material) { material = String(v.prefix(32)) }
         if let v = c.bool(.hardEdge) { hardEdge = v }
         if let v = (try? c.decodeIfPresent(Mat.self, forKey: .mat)) ?? nil { mat = v }
+        if t == "fabric", let v = (try? c.decodeIfPresent(FabricSpec.self, forKey: .fabric)) ?? nil { fabric = v }
     }
 
     // a sphere around the centre that holds the part at any rotation
@@ -321,6 +460,10 @@ struct Part: Codable, Equatable, Identifiable {
         case "capsule": return s[1] + s[0]
         case "torus": return s[0] + s[1]
         case "cone": let r = max(s[0], s[2]); return (r * r + s[1] * s[1]).squareRoot()
+        case "fabric":                                   // the sheet's corners at the top of its highest wave (+ a tile)
+            let f = fabric ?? FabricSpec()
+            let x = s[0] + f.pitch, z = s[2] + f.pitch, y = f.amp + abs(f.sag) + fabricShape(f, halfThick: s[1]).slab + f.pitch
+            return (x * x + y * y + z * z).squareRoot()
         default: return max(s[0], s[1], s[2])
         }
     }
@@ -477,7 +620,7 @@ func eulerXYZ(_ m: [[Double]]) -> [Double] {
 
 // The parts as 8 float4 each (the same layout as web/js/renderer.js packParts). rows[r] = index into parts.
 // Objects: each object's parts are packed together (objects in order of first appearance, parts in list order inside
-// them) and the first part of each object after the first gets 512 in its code, where the shader starts a new object.
+// them) and the first part of each object after the first gets 1024 in its code, where the shader starts a new object.
 func objectOrder(_ parts: [Part]) -> [Int] {
     var first: [String: Int] = [:]
     for (i, p) in parts.enumerated() where !p.hidden && first[p.group] == nil { first[p.group] = i }
@@ -558,7 +701,9 @@ func buildPartGrid(_ parts: [Part], rows: [Int], minParts: Int = 12, targetCells
 //  0 colour, roughness   1 metal, glass, IOR, coat   2 glow, waves, wave size, pattern   3 second colour, pattern scale
 //  4 contrast, bump, sheen, subsurface   5 first layer, layer count
 // Library materials come first (in library order), then one entry per part that keeps its own material.
-struct MaterialTable { var mats: [SIMD4<Float>] = []; var layers: [SIMD4<Float>] = []; var index: [String: Int] = [:] }
+struct MaterialTable { var mats: [SIMD4<Float>] = []; var layers: [SIMD4<Float>] = []; var index: [String: Int] = [:]
+    var fabric: [SIMD4<Float>] = []        // the fabric parts' blocks (4 rows each), packed after the layers
+}
 func gpuMaterial(_ color: String, _ m: Mat, pattern: String = "none", color2: String = "#808080", scale: Double = 0.25, contrast: Double = 1,
                  bump: Double = 0, sheen: Double = 0, subsurface: Double = 0, layerStart: Int = 0, layerCount: Int = 0) -> [SIMD4<Float>] {
     let c = hexToLinear(color), c2 = hexToLinear(color2), f = { (v: Double) in Float(v) }
@@ -587,17 +732,19 @@ func buildMaterialTable(_ library: [MaterialDef]) -> MaterialTable {
 func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], into out: inout [SIMD4<Float>]) -> [Int] {
     packScene(parts, library: [], meshSlots: meshSlots, into: &out)
 }
-// Everything the GPU reads from the parts buffer: the part rows, then the material table, then the layers, with every
-// material reference turned into an absolute row (Shaders.metal matAt / surfaceDetail).
+// Everything the GPU reads from the parts buffer: the part rows, then the material table, then the layers, then the fabric
+// blocks, with every reference turned into an absolute row (Shaders.metal matAt / surfaceDetail / fabricDist).
 func packScene(_ parts: [Part], library: [MaterialDef], meshSlots: [String: Int] = [:], into out: inout [SIMD4<Float>]) -> [Int] {
     var t = buildMaterialTable(library)
     let rows = packParts(parts, meshSlots: meshSlots, table: &t, into: &out)
-    let base = out.count, layerBase = base + t.mats.count
+    let base = out.count, layerBase = base + t.mats.count, fabricBase = layerBase + t.layers.count
     for k in 0..<rows.count { out[k * 8 + 6].x = Float(base) + out[k * 8 + 6].x * 6 }
+    for k in 0..<rows.count where parts[rows[k]].type == "fabric" { out[k * 8 + 7].x = Float(fabricBase) + out[k * 8 + 7].x * 4 }
     for j in stride(from: 5, to: t.mats.count, by: 6) { t.mats[j].x = Float(layerBase) + t.mats[j].x * 2 }
     for j in stride(from: 0, to: t.layers.count, by: 2) { t.layers[j].x = Float(base) + t.layers[j].x * 6 }
     out += t.mats
     out += t.layers
+    out += t.fabric
     return rows
 }
 // table: the scene's library materials (built with buildMaterialTable); a part with its own material gets an entry appended
@@ -619,7 +766,8 @@ func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], table: inout Mat
         let c = hexToLinear(p.color)
         let f = { (v: Double) -> Float in Float(v) }
         out.append(SIMD4(f(p.pos[0]), f(p.pos[1]), f(p.pos[2]), Float(mirror | (p.hardEdge ? 8 : 0))))
-        out.append(SIMD4(Float(type | (op << 3) | (st << 6) | (startsObject ? 512 : 0) | (slot << 10)), f(zone), f(p.boundRadius), f(k)))
+        // the code: type (4 bits) | op << 4 | style << 7 | 1024 when this part starts a new object | mesh slot << 11
+        out.append(SIMD4(Float(type | (op << 4) | (st << 7) | (startsObject ? 1024 : 0) | (slot << 11)), f(zone), f(p.boundRadius), f(k)))
         out.append(SIMD4(col(0), f(p.round)))
         out.append(SIMD4(col(1), f(p.mat.waves)))
         out.append(SIMD4(col(2), f(p.mat.waveSize)))
@@ -627,7 +775,12 @@ func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], table: inout Mat
         var mi = table.index[p.material] ?? -1
         if p.material.isEmpty || mi < 0 { mi = table.mats.count / 6; table.mats += gpuMaterial(p.color, p.mat) }
         out.append(SIMD4(Float(mi), c.x, c.y, c.z))         // the material's number in the table (packScene makes it a row)
-        out.append(SIMD4(f(p.mat.metal), f(p.mat.glass), f(p.mat.ior), f(p.mat.glow)))
+        if p.type == "fabric" {                              // a fabric: row 7 .x is its block (packScene makes it a row)
+            out.append(SIMD4(Float(table.fabric.count / 4), 0, 0, 0))
+            table.fabric += fabricGPU(p.fabric ?? FabricSpec(), halfThick: p.size[1])
+        } else {
+            out.append(SIMD4(f(p.mat.metal), f(p.mat.glass), f(p.mat.ior), f(p.mat.glow)))
+        }
         rows.append(i)
     }
     if out.isEmpty { out.append(.zero) }   // Metal wants a non-empty buffer

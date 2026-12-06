@@ -15,7 +15,7 @@ enum Headless {
     static func run(_ args: [String]) -> Bool {
         // A windowless app is a candidate for App Nap, which stretches short sleeps a lot: the gentle renders (which pause
         // between GPU jobs) and the bakes crawled because of it. Say this is work the user asked for.
-        let headless = ["--selftest", "--capture", "--bake", "--plant", "--arch", "--scenarios"].contains { args.contains($0) }
+        let headless = ["--selftest", "--capture", "--bake", "--plant", "--arch", "--scenarios", "--settle"].contains { args.contains($0) }
         let activity = headless ? ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Chimera Modeler headless run") : nil
         defer { if let a = activity { ProcessInfo.processInfo.endActivity(a) } }
         if let i = args.firstIndex(of: "--selftest") {
@@ -63,6 +63,25 @@ enum Headless {
                 print(String(format: "grid %d x %d x %d cells, cell %.4g (file units), cache %@", v.grid.cells.x, v.grid.cells.y, v.grid.cells.z,
                              v.grid.cell, MeshVolume.cacheFolder().appendingPathComponent(v.key + ".sdf").path))
             }
+            return true
+        }
+        // --settle scene.json --part NAME --on FABRIC [--out file.json]: rest a part on a fabric (Rest a part on it, in the
+        // inspector) and write the scene back, for scripted scenes
+        if let i = args.firstIndex(of: "--settle"), i + 1 < args.count {
+            func arg(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+            let path = args[i + 1]
+            guard let d = try? Data(contentsOf: URL(fileURLWithPath: path)), let doc = try? JSONDecoder().decode(SceneDoc.self, from: d) else {
+                print("couldn't read \(path)"); return true
+            }
+            let state = AppState(fresh: true)
+            state.load(doc, url: nil)
+            guard let pn = arg("--part"), let fn = arg("--on"), let p = state.doc.parts.first(where: { $0.name == pn }),
+                  let f = state.doc.parts.first(where: { $0.name == fn && $0.type == "fabric" }) else { print("--part NAME --on FABRIC-NAME (part names)"); return true }
+            state.restOnFabric(p.id, fabric: f.id)
+            var out = state.doc
+            out.camera = doc.camera
+            try? state.encoded(out).write(to: URL(fileURLWithPath: arg("--out") ?? path))
+            print(String(format: "%@ rests at y %.4f on %@", pn, state.doc.parts.first { $0.id == p.id }!.pos[1], fn))
             return true
         }
         if let i = args.firstIndex(of: "--scenarios") {   // twenty scenes modelled step by step, checked after every step
@@ -361,14 +380,81 @@ enum Headless {
             allOK = allOK && ok
             lines.append(String(format: "%@ part grid: 40 rays through 21 parts, grid on vs off: %d disagree, worst %.5f  want 0, < 0.002", ok ? "ok  " : "FAIL", misses, worst))
         }
+        // ---------------------------------------------------------------- the fabric (Model.swift FabricSpec, Shaders.metal fabricDist)
+        do {
+            // (1) the height maths on the CPU, for every surface with a dent: the written slope matches finite differences,
+            // and the shader's safety bounds hold (the steepest slope and the sharpest bend found stay under G and K)
+            var rng = SystemRandomNumberGenerator()
+            for wave in ["swell", "eggcrate", "ripples"] {
+                var f = FabricSpec(); f.wave = wave; f.amp = 0.1; f.length = 0.9; f.angle = 33; f.sag = 0.06; f.sagRadius = 0.3; f.sagAt = [0.2, -0.1]
+                let sh = fabricShape(f, halfThick: 0.008)
+                var gradErr = 0.0, slope = 0.0, bend = 0.0
+                let e = 1e-4
+                for _ in 0..<3000 {
+                    let x = Double.random(in: -1.5...1.5, using: &rng), z = Double.random(in: -1.5...1.5, using: &rng)
+                    let c = fabricHeight(f, x, z)
+                    let fx = (fabricHeight(f, x + e, z).h - fabricHeight(f, x - e, z).h) / (2 * e)
+                    let fz = (fabricHeight(f, x, z + e).h - fabricHeight(f, x, z - e).h) / (2 * e)
+                    gradErr = max(gradErr, abs(fx - c.gx), abs(fz - c.gz))
+                    slope = max(slope, (c.gx * c.gx + c.gz * c.gz).squareRoot())
+                    let hxx = (fabricHeight(f, x + e, z).h - 2 * c.h + fabricHeight(f, x - e, z).h) / (e * e)
+                    let hzz = (fabricHeight(f, x, z + e).h - 2 * c.h + fabricHeight(f, x, z - e).h) / (e * e)
+                    let hxz = (fabricHeight(f, x + e, z + e).h - fabricHeight(f, x + e, z - e).h - fabricHeight(f, x - e, z + e).h + fabricHeight(f, x - e, z - e).h) / (4 * e * e)
+                    let m = (hxx + hzz) / 2, r = (((hxx - hzz) / 2) * ((hxx - hzz) / 2) + hxz * hxz).squareRoot()
+                    bend = max(bend, abs(m) + r)
+                }
+                let ok = gradErr < 1e-5 && slope <= sh.G && bend <= sh.K
+                allOK = allOK && ok
+                lines.append(String(format: "%@ fabric %@ + dent: slope vs finite differences off by %.1e (want < 1e-5); steepest %.3f <= G %.3f; sharpest bend %.2f <= K %.2f",
+                                    ok ? "ok  " : "FAIL", wave, gradErr, slope, sh.G, bend, sh.K))
+            }
+            // (2) the shader against the CPU: straight down onto tile centres, each tile's top is its centre's height plus
+            // its half thickness measured upright on the slope (ht x L)
+            func fab(_ edit: (inout FabricSpec) -> Void) -> Part {
+                P("fabric") { p in var f = FabricSpec(); edit(&f); p.fabric = f; p.size = [1.0, 0.008, 1.0] }
+            }
+            var f = FabricSpec(); f.wave = "swell"; f.amp = 0.08; f.length = 1.1; f.angle = 20; f.sag = 0.05; f.sagRadius = 0.3; f.sagAt = [0.1, 0.1]
+            let sheet = fab { $0 = f }
+            for (i, j) in [(0, 0), (3, -2), (-4, 5), (1, 1), (7, 7), (-9, -3)] {
+                let cx = Double(i) * f.pitch, cz = Double(j) * f.pitch, c = fabricHeight(f, cx, cz)
+                let top = c.h + 0.008 * (1 + c.gx * c.gx + c.gz * c.gz).squareRoot()
+                check("fabric: tile (\(i), \(j)) top, shader vs CPU", [sheet], along(Y, SIMD3(cx, top, cz)), point: SIMD3(cx, top, cz))
+            }
+            let flat = fab { $0.wave = "flat" }
+            check("fabric: a ray down the gap between two tiles goes through", [flat], along(Y, SIMD3(0.5 * f.pitch, 0, 0)), none: true)
+            check("fabric: a flat tile's top", [flat], along(Y, SIMD3(0.01, 0, 0.02)), point: SIMD3(0.01, 0.008, 0.02))
+            let ring = fab { $0.wave = "flat"; $0.hole = 0.5 }
+            check("fabric with holes: a ray down a hole goes through", [ring], along(Y, SIMD3(f.pitch, 0, 0)), none: true)
+            let hs = f.pitch * (1 - f.gap) / 2
+            check("fabric with holes: the ring itself", [ring], along(Y, SIMD3(f.pitch + 0.75 * hs, 0, 0)), point: SIMD3(f.pitch + 0.75 * hs, 0.008, 0))
+            check("fabric: past its edge, nothing", [flat], along(Y, SIMD3(1.3, 0, 0)), none: true)
+            // (3) resting a ball on it: on a flat sheet it sits on the tiles' tops; in a dent it sinks lower
+            let r0 = fabricRestHeight(FabricSpec(), size: [1, 0.008, 1], x: 0, z: 0, radius: 0.3)
+            var fd = FabricSpec(); fd.wave = "flat"; fd.sag = 0.05; fd.sagRadius = 0.4
+            let r1 = fabricRestHeight(fd, size: [1, 0.008, 1], x: 0, z: 0, radius: 0.3)
+            var ff = FabricSpec(); ff.wave = "flat"
+            let rf = fabricRestHeight(ff, size: [1, 0.008, 1], x: 0, z: 0, radius: 0.3)
+            let rok = abs(rf - 0.308) < 1e-9 && r1 < rf - 0.01 && r0.isFinite
+            allOK = allOK && rok
+            lines.append(String(format: "%@ fabric: a 0.3 m ball rests at %.4f on a flat sheet (want 0.3080), %.4f in a 5 cm dent (lower)", rok ? "ok  " : "FAIL", rf, r1))
+            // (4) the file: a fabric part comes back the same; a fabric without its block gets the defaults
+            var fp = Part(type: "fabric"); fp.fabric = f
+            let back = try? JSONDecoder().decode(Part.self, from: JSONEncoder().encode(fp))
+            let bare = try? JSONDecoder().decode(Part.self, from: Data(#"{"type":"fabric"}"#.utf8))
+            let fok = back == fp && bare?.fabric == FabricSpec() && (try? JSONEncoder().encode(Part(type: "sphere")))
+                .map { !String(decoding: $0, as: UTF8.self).contains("fabric") } == true
+            allOK = allOK && fok
+            lines.append("\(fok ? "ok  " : "FAIL") fabric in the file: saved and read back the same; missing block = defaults; other parts carry no fabric key")
+        }
         // undo compares encoded snapshots: they must be the same bytes every time (they were not, 2026-12-05)
         do {
             state.doc = demoScene()
             state.doc.materials = starterMaterials()
             state.doc.lights = [Light("area", name: "panel", pos: [0, 2.5, 0], power: 100)]
+            state.doc.parts.append(Part(type: "fabric"))
             let ok = state.snapshotIsStable()
             allOK = allOK && ok
-            lines.append("\(ok ? "ok  " : "FAIL") undo snapshot: the same scene encodes to the same bytes 20 times (17 materials, a light)")
+            lines.append("\(ok ? "ok  " : "FAIL") undo snapshot: the same scene encodes to the same bytes 20 times (17 materials, a light, a fabric)")
         }
         // the SpaceMouse, driven by a virtual SpacePilot (SpaceMouseTests.swift)
         let smh = runSpaceMouseHarness()

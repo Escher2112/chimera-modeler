@@ -43,7 +43,8 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 |---|---|
 | `id` | unique text; made up if missing or repeated |
 | `name` | shown in the parts list |
-| `type` | `sphere`, `box`, `cylinder`, `capsule`, `torus`, `cone`, `ellipsoid`, `mesh` (macOS app only for now; the web version leaves mesh parts out) |
+| `type` | `sphere`, `box`, `cylinder`, `capsule`, `torus`, `cone`, `ellipsoid`, `mesh`, `fabric` (`mesh` and `fabric` are macOS app only for now; the web version leaves them out) |
+| `fabric` | for a `fabric` part: its tiles and surface (below, "Fabric"). Other parts have no `fabric` field |
 | `mesh` | for a `mesh` part: the `id` of an entry in the scene's `meshes` list |
 | `pos` | centre, world units |
 | `rot` | degrees about X, then Y, then Z (three.js Euler order `XYZ`) |
@@ -67,6 +68,7 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 | cone | bottom radius (at y = −size[1]) | half height | top radius (at y = +size[1]; 0 = a point) | pos.y = size[1] |
 | ellipsoid | radius x | radius y | radius z | pos.y = size[1] |
 | mesh | half width (x) | half height (y) | half depth (z) of the mesh's own box, in its own axes | pos.y = size[1] (unturned) |
+| fabric | half width of the sheet (x) | half thickness of one tile | half depth of the sheet (z) | the sheet's middle surface is at pos.y, its waves rise and fall around it |
 
 Settings for the macOS app's light and sky (the web version ignores them): `sunColor` (`#rrggbb`, default `#fff7ec`; warm
 it toward `#ffb46c` for golden hour), and for `env: "sky"` the clouds: `clouds` (cover, 0 to 1), `cloudSize`, `cloudSeed`
@@ -74,6 +76,28 @@ it toward `#ffb46c` for golden hour), and for `env: "sky"` the clouds: `clouds` 
 
 A mesh part's box is stretched onto its `size`, so sizes in the mesh's own proportions keep its shape. Other proportions
 stretch it, and then the distance is scaled by the smallest stretch, which keeps rendering safe.
+
+## Fabric
+A sheet of rounded tiles (or square rings) with gaps between them, every tile lying flat on a smooth surface: one part, any
+number of tiles (the renderer looks only at the nine tiles around a point). Tiles sit at whole multiples of `pitch` along
+the sheet's own x and z, out to `size[0]` and `size[2]`.
+```json
+{ "type": "fabric", "size": [4.6, 0.0055, 4.6], "color": "#d6d1c9", "mat": { "rough": 0.17, "metal": 1 },
+  "fabric": { "pitch": 0.045, "gap": 0.14, "corner": 0.55, "bevel": 1, "hole": 0, "wave": "swell", "amp": 0.11,
+              "length": 1.7, "angle": 28, "sag": 0.07, "sagRadius": 0.55, "sagAt": [-0.35, -0.45] } }
+```
+| field | meaning (default) |
+|---|---|
+| `pitch` | from one tile's centre to the next, world units (0.1) |
+| `gap` | the gap between tiles as a share of the pitch, 0.02 to 0.9 (0.12) |
+| `corner` | the tiles' corners seen from above: 0 square, 1 as round as they go (0.45) |
+| `bevel` | the tiles' edges: 0 sharp, 1 fully rounded, a pillow (1) |
+| `hole` | 0 solid tiles; up to 0.85: each tile is a square ring with a hole this share of its size, a see-through mesh (0) |
+| `wave` | the surface: `flat`, `swell` (three waves crossing, each a golden angle from the last), `eggcrate`, `ripples` (spreading from `sagAt`, fading over two wavelengths) ("swell") |
+| `amp` | how high the waves go, world units (0.08) |
+| `length` | wavelength, world units (1.2) |
+| `angle` | the waves' direction, degrees (25) |
+| `sag`, `sagRadius`, `sagAt` | a dent: depth (negative = a bump), width, and its centre in the sheet's own x, z. "Rest a part on it" in the panel puts it under a part and drops the part onto the tiles (0, 0.35, [0, 0]) |
 
 ## Meshes
 ```json
