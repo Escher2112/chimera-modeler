@@ -363,49 +363,75 @@ float fabricDist(Ctx c, int i, float3 q, float3 s) {
   return d;
 }
 
-// ---------- profiles: extrude and revolve (Profiles.swift) ----------
-// A profile's block: row 0 .x = corner count, then one corner a row: x, y (metres, in the part's own plane), and the bulge
-// of the segment to the next corner (0 straight; +-1 a half circle; + bows to the left of the way the chain runs). The
-// exact signed distance to the chain: the nearest segment or arc; inside by even-odd crossings of the chords, flipped
-// again inside each arc's sliver between its chord and the arc (Inigo Quilez's sdPolygon, extended with arcs). Then
-// extruded along z (edges rounded: the profile eroded by the rounding, thickened back with it round every edge) or
-// revolved round y.
+// ---------- profiles: extrude and revolve (Profiles.swift, Sketch.swift) ----------
+// A profile's block: [0] (segments, z centre, z half-length, tan taper), [1] (revolve angle), then two rows a segment:
+// (a, b) and (bulge): straight, or a true circular arc (0 straight, +-1 a half circle, + bows to the left of a -> b).
+// The exact signed distance to all of them: the nearest segment or arc; inside by even-odd crossings of the chords,
+// flipped again inside each arc's sliver between its chord and the arc (Inigo Quilez's sdPolygon, extended with arcs and
+// any number of loops: a loop inside a loop is a hole).
 float sdProfile(device const float4* B, float2 p) {
   int n = int(B[0].x + 0.5);
-  if (n < 2) return 1e9;
+  if (n < 1) return 1e9;
   float d = 1e9;
   bool inside = false;
   for (int i = 0; i < n; i++) {
-    float4 ra = B[1 + i], rb = B[1 + (i + 1 == n ? 0 : i + 1)];
-    float2 a = ra.xy, b = rb.xy, e = b - a;
+    float4 ab = B[2 + 2 * i];
+    float2 a = ab.xy, b = ab.zw, e = b - a;
     if ((a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * e.x / (b.y - a.y)) inside = !inside;
-    float bl = clamp(ra.z, -1.0, 1.0), L = length(e);
-    if (abs(bl) < 1e-3 || L < 1e-7) {                          // a straight segment
+    float bl = clamp(B[3 + 2 * i].x, -1.0, 1.0), L = length(e);
+    if (abs(bl) < 1e-3 || L < 1e-7) {
       float2 w = p - a;
       d = min(d, length(w - e * clamp(dot(w, e) / max(dot(e, e), 1e-12), 0.0, 1.0)));
       continue;
     }
     float2 nrm = float2(-e.y, e.x) / L, m = (a + b) * 0.5;
-    float sg = bl * L * 0.5;                                     // the sagitta: the arc's height off its chord (signed)
+    float sg = bl * L * 0.5;
     float R = (L * L * 0.25 + sg * sg) / (2.0 * abs(sg));
     float2 apex = m + nrm * sg, cc = apex - nrm * sign(sg) * R;
     float2 u = p - cc, ua = a - cc, ub = b - cc, uc = apex - cc;
-    float turn = sign(ua.x * uc.y - ua.y * uc.x);                 // which way the arc turns from a
-    bool within = turn * (ua.x * u.y - ua.y * u.x) >= 0.0 && turn * (u.x * ub.y - u.y * ub.x) >= 0.0;   // at most a half circle
+    float turn = sign(ua.x * uc.y - ua.y * uc.x);
+    bool within = turn * (ua.x * u.y - ua.y * u.x) >= 0.0 && turn * (u.x * ub.y - u.y * ub.x) >= 0.0;
     float lu = length(u);
     d = min(d, within ? abs(lu - R) : min(length(p - a), length(p - b)));
-    if (lu < R && dot(p - m, nrm) * sg > 0.0) inside = !inside;  // in the sliver between the chord and the arc
+    // in the sliver between chord and arc; a point exactly on the chord goes to the arc that bows up (or, level, right),
+    // so a circle's two halves, which share their chord, never both claim it nor both drop it
+    float side = dot(p - m, nrm) * sg;
+    float2 bow = nrm * sign(sg);
+    bool tie = bow.y > 0.0 || (bow.y == 0.0 && bow.x > 0.0);
+    if (lu < R && (side > 0.0 || (side == 0.0 && tie))) inside = !inside;
   }
   return inside ? -d : d;
 }
+// Extrude: the profile pushed along z over its extent, every edge rounded by the part's rounding; a taper narrows it as
+// it goes out (the profile offset inward by the height times tan, measured from the extent's start; the bound shrinks
+// by 1/sqrt(1 + tan^2) so steps stay safe). Revolve: the profile in the (radius, height) plane spun round y, all the way
+// or through its angle (from +x toward +z), its two cut faces closed by the profile itself.
 float profileDist(Ctx c, int i, float3 q, float3 s, float rnd, int type) {
   device const float4* B = c.parts + int(T(c, i, 7).x + 0.5);
   if (type == 9) {
-    float r = clamp(rnd, 0.0, s.z * 0.99);
-    float2 e = float2(sdProfile(B, q.xy) + r, abs(q.z) - s.z + r);
-    return min(max(e.x, e.y), 0.0) + length(max(e, float2(0.0))) - r;
+    float zc = B[0].y, zh = max(B[0].z, 1e-6), tt = B[0].w;
+    float z = q.z - zc;
+    float r = clamp(rnd, 0.0, zh * 0.99);
+    float d2 = sdProfile(B, q.xy) + r + (z + zh) * tt;
+    float2 e = float2(d2, abs(z) - zh + r);
+    return (min(max(e.x, e.y), 0.0) + length(max(e, float2(0.0))) - r) / sqrt(1.0 + tt * tt);
   }
-  return sdProfile(B, float2(length(q.xz), q.y));
+  float ang = B[1].x, rr = length(q.xz);
+  float d = sdProfile(B, float2(rr, q.y));
+  if (ang >= 6.2831) return d;
+  float a = atan2(q.z, q.x);
+  if (a < 0.0) a += 6.2831853;
+  float2 c0 = float2(1.0, 0.0), c1 = float2(cos(ang), sin(ang));
+  // each cut face: the profile standing in the half-plane at that angle
+  float best = 1e9;
+  for (int k = 0; k < 2; k++) {
+    float2 cd = k == 0 ? c0 : c1, cn = float2(-cd.y, cd.x);
+    float u = dot(q.xz, cd), h = abs(dot(q.xz, cn));
+    float dp = sdProfile(B, float2(u, q.y));
+    best = min(best, dp > 0.0 ? sqrt(dp * dp + h * h) : h);   // off the face's region: corner distance; on it: straight across
+  }
+  if (a <= ang) return d < 0.0 ? max(d, -best) : d;      // within the turn: the profile, held inside by the cut faces
+  return best;                                            // past it: the nearer cut face
 }
 
 float fbmN(float3 x, int oct);

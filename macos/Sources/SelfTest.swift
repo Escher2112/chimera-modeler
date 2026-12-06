@@ -295,6 +295,85 @@ enum Headless {
             check("revolve: in a group with a cut", [P("revolve") { $0.profile = revolvePresets.last!.1; $0.size = [0.4, 0.3, 0.4] },
                                                      P("box") { $0.op = "subtract"; $0.size = [0.5, 0.2, 0.5]; $0.pos = [0, 0.3, 0] }], along(Y), point: SIMD3(0, 0.1, 0))
         }
+        // ---------------------------------------------------------------- the sketcher (Sketch.swift)
+        do {
+            func line(_ ok: Bool, _ text: String) { lines.append((ok ? "ok   " : "FAIL ") + text); allOK = allOK && ok }
+            // a rectangle drawn crooked, then constrained: two horizontal, two vertical, 100 x 50 mm, one corner fixed
+            var sk = Sketch()
+            let a = sk.addPoint(0, 0, fixed: true), b = sk.addPoint(0.093, 0.011), c = sk.addPoint(0.104, 0.062), d = sk.addPoint(-0.008, 0.047)
+            let l1 = sk.addLine(a, b), l2 = sk.addLine(b, c), l3 = sk.addLine(c, d), l4 = sk.addLine(d, a)
+            sk.constrain("horizontal", [l1]); sk.constrain("horizontal", [l3]); sk.constrain("vertical", [l2]); sk.constrain("vertical", [l4])
+            sk.constrain("length", [l1], value: 0.1)
+            var rep = sk.solve()
+            line(rep.converged && rep.dof == 1, "sketch: a rectangle with one size given has 1 degree of freedom left (got \(rep.dof))")
+            let k2 = sk.constrain("length", [l2], value: 0.05)
+            rep = sk.solve()
+            let pc = sk.P(c)
+            line(rep.converged && rep.dof == 0 && simd_length(pc - SIMD2(0.1, 0.05)) < 1e-9 && rep.defined.count == 4,
+                 String(format: "sketch: fully defined at 100 x 50 mm: the far corner at (%.6f, %.6f), 0 degrees of freedom, every point decided", pc.x, pc.y))
+            // a dimension changed: the shape follows
+            if let i = sk.constraints.firstIndex(where: { $0.id == k2 }) { sk.constraints[i].value = 0.03 }
+            rep = sk.solve()
+            line(rep.converged && abs(sk.P(c).y - 0.03) < 1e-9, "sketch: changing a dimension moves the shape (height 50 -> 30 mm)")
+            // a conflict: the top edge also told to be vertical
+            var bad = sk
+            bad.constrain("vertical", [l3])
+            let rb = bad.solve()
+            line(!rb.converged && !rb.failing.isEmpty, "sketch: a constraint that can't be met is caught (\(rb.failing.count) flagged)")
+            // dragging an under-constrained sketch: the point goes where it's pulled, the constraints still hold
+            var free = sk
+            free.constraints.removeAll { $0.id == k2 }
+            _ = free.solve(drag: (c, SIMD2(0.1, 0.08)))
+            line(abs(free.P(c).y - 0.08) < 2e-3 && abs(free.P(c).x - 0.1) < 1e-9 && abs(free.P(d).y - free.P(c).y) < 1e-9,
+                 String(format: "sketch: dragging a corner stretches the rectangle and keeps it square (corner at %.4f, %.4f)", free.P(c).x, free.P(c).y))
+            // a slot: two lines tangent to two arcs, radius 10 mm, centres 60 mm apart
+            var sl = Sketch()
+            let o1 = sl.addPoint(0, 0, fixed: true), o2 = sl.addPoint(0.058, 0.002)
+            let s1 = sl.addPoint(0.003, -0.011), s2 = sl.addPoint(0.061, -0.008), s3 = sl.addPoint(0.06, 0.012), s4 = sl.addPoint(-0.002, 0.009)
+            let ln1 = sl.addLine(s1, s2), ln2 = sl.addLine(s3, s4)
+            let ar1 = sl.addArc(centre: o2, start: s2, end: s3), ar2 = sl.addArc(centre: o1, start: s4, end: s1)
+            sl.constrain("tangent", [ln1, ar1]); sl.constrain("tangent", [ln1, ar2]); sl.constrain("tangent", [ln2, ar1]); sl.constrain("tangent", [ln2, ar2])
+            sl.constrain("radius", [ar2], value: 0.01); sl.constrain("equal", [ar1, ar2]); sl.constrain("horizontal", [o1, o2]); sl.constrain("distance", [o1, o2], value: 0.06)
+            let rs = sl.solve()
+            let ys = [sl.P(s1).y, sl.P(s2).y, sl.P(s3).y, sl.P(s4).y]
+            line(rs.converged && abs(ys[0] + 0.01) < 1e-7 && abs(ys[2] - 0.01) < 1e-7 && abs(sl.P(o2).x - 0.06) < 1e-9,
+                 String(format: "sketch: a slot of tangent lines and arcs solves exact (edges at y %.5f and %.5f m)", ys[0], ys[2]))
+            // an angle: a line at 30 degrees from a horizontal one
+            var an = Sketch()
+            let q0 = an.addPoint(0, 0, fixed: true), q1 = an.addPoint(0.1, 0, fixed: true), q2 = an.addPoint(0.07, 0.06)
+            let h1 = an.addLine(q0, q1), h2 = an.addLine(q0, q2)
+            an.constrain("angle", [h1, h2], value: 30 * .pi / 180); an.constrain("length", [h2], value: 0.08)
+            _ = an.solve()
+            let ang = atan2(an.P(q2).y, an.P(q2).x) * 180 / .pi
+            line(abs(ang - 30) < 1e-6 && abs(simd_length(an.P(q2)) - 0.08) < 1e-9, String(format: "sketch: an angle dimension holds (%.6f degrees)", ang))
+            // feet and inches, the way plans are written
+            let ft = parseLength("4' 6\"", "mm") ?? 0, cm = parseLength("3.5 cm", "mm") ?? 0, plain = parseLength("12", "in") ?? 0
+            line(abs(ft - 1.3716) < 1e-9 && abs(cm - 0.035) < 1e-12 && abs(plain - 0.3048) < 1e-12, "sketch: lengths typed as 4' 6\", 3.5 cm, and 12 in a sketch in inches read right")
+            // the shape: a 100 x 60 mm plate with a 20 mm hole, extruded 10 mm: the GPU sees through the hole and not beside it
+            var pl = Sketch()
+            let r0 = pl.addPoint(-0.05, -0.03), r1 = pl.addPoint(0.05, -0.03), r2 = pl.addPoint(0.05, 0.03), r3 = pl.addPoint(-0.05, 0.03)
+            pl.addLine(r0, r1); pl.addLine(r1, r2); pl.addLine(r2, r3); pl.addLine(r3, r0)
+            pl.addCircle(centre: pl.addPoint(0.02, 0), r: 0.01)
+            pl.addLine(pl.addPoint(0.06, 0.05), pl.addPoint(0.08, 0.05))       // a stray open stroke: left out
+            var plate = P("extrude") { $0.sketch = pl; $0.extrude = ExtrudeSpec(); $0.extrude?.mode = "one"; $0.extrude?.d1 = 0.01; $0.round = 0 }
+            plate.fitToSketch()
+            check("extrude from a sketch: the plate's face (one side: 0 to 10 mm)", [plate], along(-Z, SIMD3(-0.02, 0, 0)), point: SIMD3(-0.02, 0, 0))
+            check("extrude from a sketch: its far face at 10 mm", [plate], along(Z, SIMD3(-0.02, 0, 0)), point: SIMD3(-0.02, 0, 0.01))
+            check("extrude from a sketch: the hole's wall, from inside the hole", [plate], (SIMD3(0.02, 0, 0.005), SIMD3(1, 0, 0)), point: SIMD3(0.03, 0, 0.005))
+            check("extrude from a sketch: nothing through the hole's middle", [plate], along(Z, SIMD3(0.02, 0, 0)), none: true)
+            // a taper of 20 degrees narrows the far end: at 10 mm out, the side is in by 10 tan 20 = 3.64 mm
+            var tp = plate; tp.extrude?.taper = 20
+            check("extrude: a 20 degree taper draws the side in with height", [tp], along(X, SIMD3(0, 0, 0.0099)), point: SIMD3(0.05 - 0.0099 * tan(20 * .pi / 180), 0, 0.0099))
+            // half a turn: a ring of rectangle 20..30 mm x 20 mm revolved 180 degrees lies only on +z
+            var rg = Sketch()
+            let g0 = rg.addPoint(0.02, -0.01), g1 = rg.addPoint(0.03, -0.01), g2 = rg.addPoint(0.03, 0.01), g3 = rg.addPoint(0.02, 0.01)
+            rg.addLine(g0, g1); rg.addLine(g1, g2); rg.addLine(g2, g3); rg.addLine(g3, g0)
+            var ring = P("revolve") { $0.sketch = rg; $0.extrude = ExtrudeSpec(); $0.extrude?.angle = 180 }
+            ring.fitToSketch()
+            check("revolve 180 degrees: the ring on +z", [ring], along(-Y, SIMD3(0, 0, 0.025)), point: SIMD3(0, -0.01, 0.025))
+            check("revolve 180 degrees: its cut face at z = 0", [ring], along(SIMD3(0, 0, 1), SIMD3(0.025, 0, 0)), point: SIMD3(0.025, 0, 0))
+            check("revolve 180 degrees: nothing on -z", [ring], along(-Y, SIMD3(0, 0, -0.025)), none: true)
+        }
         // ---------------------------------------------------------------- the CSG tree (groups inside groups)
         do {
             func G(_ id: String, _ parent: String = "", op: String = "add", blend: Double = 0, hidden: Bool = false) -> CSGGroup {

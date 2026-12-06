@@ -59,6 +59,22 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 15:20: THE SKETCHER, PART 1 OF 3: ITS CORE (level agreed: Full Sketcher, built so NX-class can follow).**
+- Sketch.swift: points, curves (line, arc, circle, spline; any as construction) and constraints named as Fusion 360
+  names them (coincident, horizontal, vertical, parallel, perpendicular, tangent, equal, midpoint, symmetric, concentric,
+  collinear, point on curve; dimensions: distance, length, dx, dy, radius, diameter, angle). A Levenberg-Marquardt
+  solver over every free coordinate and radius (moves things as little as it must; a dragged point pulls softly);
+  degrees of freedom from the Jacobian's rank; which points are fully decided; which constraints can't be met. Units mm
+  / cm / m / in / ft, lengths typed like 4' 6" or 3.5 cm.
+- The shape: every closed curve's segments (open strokes pruned), filled even-odd, so a loop inside a loop is a hole.
+  The GPU profile block is now explicit segments (any number of loops), with extrude extents (one side, symmetric, two
+  sides), taper (draft) and a revolve's angle (cut faces closed). A tie rule for points exactly on a shared chord (a
+  circle's two halves) found by the self-test.
+- Checks: self-test 198/198 (16 new: a rectangle's freedom 1 then 0, a dimension change, a conflict caught, a drag that
+  keeps it square, a tangent slot exact, a 30 degree angle, feet and inches, a plate with a hole, a 20 degree taper, a
+  half-turn revolve). NEXT: part 2, the editing kit (trim, extend, offset, fillet, chamfer, mirror, pattern, DXF/SVG
+  import); part 3, the sketcher window (the NX/CATIA-style 2D view).
+
 **2026-12-06 14:13: FORESTS (the second half of "mountains and procedurally generated trees and forests"; models:
 Vue's EcoSystems, Plant Factory).**
 - A `forest` part (Forest.swift; Shaders.metal treeConifer / treeBroadleaf / forestDist / forestPaint; type 12): one tree

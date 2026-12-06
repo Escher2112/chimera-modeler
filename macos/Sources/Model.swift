@@ -495,6 +495,8 @@ struct Part: Codable, Equatable, Identifiable {
     var link: String?       // (2026-12-06 morning only: a move-together group; read once, folded into the tree, then dropped)
     var parent = ""         // the CSG group it sits in (SceneDoc.groups); "" = the top-level group named by `group`
     var profile: ProfileSpec?   // an extrude or revolve part's 2D profile (Profiles.swift; nil for every other type)
+    var sketch: Sketch?         // its sketch, when drawn in the sketcher (Sketch.swift): then the profile is the sketch's loops
+    var extrude: ExtrudeSpec?   // how far it runs, its taper, a revolve's angle (Profiles.swift); nil = symmetric, size[2] each way
 
     init(type: String) {
         let info = typeInfo[type]!
@@ -509,7 +511,7 @@ struct Part: Codable, Equatable, Identifiable {
         if type == "revolve" { profile = revolvePresets[0].1 }                    // a vase
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge, fabric, link, parent, profile, terrain, forest }
+    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge, fabric, link, parent, profile, terrain, forest, sketch, extrude }
     struct Bad: Error { let why: String }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -538,6 +540,10 @@ struct Part: Codable, Equatable, Identifiable {
         if let v = c.str(.link), !v.isEmpty { link = String(v.prefix(32)) }
         if let v = c.str(.parent) { parent = String(v.prefix(40)) }
         if t == "extrude" || t == "revolve", let v = (try? c.decodeIfPresent(ProfileSpec.self, forKey: .profile)) ?? nil, v.points.count >= 2 { profile = v }
+        if t == "extrude" || t == "revolve" {
+            sketch = (try? c.decodeIfPresent(Sketch.self, forKey: .sketch)) ?? nil
+            extrude = (try? c.decodeIfPresent(ExtrudeSpec.self, forKey: .extrude)) ?? nil
+        }
     }
 
     // a sphere around the centre that holds the part at any rotation
@@ -1118,7 +1124,7 @@ func packParts(_ parts: [Part], groups: [CSGGroup] = [], meshSlots: [String: Int
                 table.fabric += fabricGPU(p.fabric ?? FabricSpec(), halfThick: p.size[1])
             } else if p.type == "extrude" || p.type == "revolve" {   // a profile: row 7 .x is its block, as a fabric's
                 out.append(SIMD4(Float(table.fabric.count), 0, 0, 0))
-                table.fabric += profileGPU(p.profile ?? ProfileSpec(extrudePresets[0].1.points), revolve: p.type == "revolve", size: p.size)
+                table.fabric += profileBlock(p)
             } else if p.type == "terrain" {                       // a terrain: row 7 .x is its block (Terrain.swift gpu)
                 out.append(SIMD4(Float(table.fabric.count), 0, 0, 0))
                 table.fabric += terrains[p.id]?.gpuBlock ?? TerrainField.flatGPU()

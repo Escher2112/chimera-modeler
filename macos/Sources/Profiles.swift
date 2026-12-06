@@ -127,15 +127,60 @@ let revolvePresets: [(String, ProfileSpec)] = [
     ("Column base", ProfileSpec([[0, -1], [1, -1], [1, -0.6], [0.8, -0.55, -0.4], [0.8, -0.2], [0.7, -0.1], [0.7, 0.2, -0.4], [0.6, 0.3], [0.6, 1], [0, 1]])),
     ("Cylinder", ProfileSpec([[0, -1], [1, -1], [1, 1], [0, 1]])),
 ]
-// the GPU block for an extrude or revolve part: 1 row (corner count), then one corner a row (x, y in metres, bulge)
-func profileGPU(_ s: ProfileSpec, revolve: Bool, size: [Double]) -> [SIMD4<Float>] {
-    let c = Array(s.corners(revolve: revolve, scale: SIMD2(size[0], size[1])).prefix(128))
-    return [SIMD4(Float(c.count), 0, 0, 0)] + c.map { SIMD4(Float($0.x), Float($0.y), Float($0.z), 0) }
+// How an extrude runs along the part's own z, and how far a revolve turns (Fusion's extent types): one side (0 ... d1),
+// symmetric (d1 in all, half each way), two sides (-d2 ... d1); taper in degrees (+ narrows as it goes out from the
+// sketch); a revolve's angle in degrees (360 = all the way round).
+struct ExtrudeSpec: Codable, Equatable {
+    var mode = "symmetric"
+    var d1 = 0.2
+    var d2 = 0.1
+    var taper = 0.0
+    var angle = 360.0
+    init() {}
+    enum CodingKeys: String, CodingKey { case mode, d1, d2, taper, angle }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        func n(_ k: CodingKeys, _ def: Double, _ lo: Double, _ hi: Double) -> Double { min(max(((try? c.decodeIfPresent(Double.self, forKey: k)) ?? nil) ?? def, lo), hi) }
+        mode = ((try? c.decodeIfPresent(String.self, forKey: .mode)) ?? nil).flatMap { ["one", "symmetric", "two"].contains($0) ? $0 : nil } ?? "symmetric"
+        d1 = n(.d1, 0.2, 1e-5, 1e5); d2 = n(.d2, 0.1, 0, 1e5); taper = n(.taper, 0, -60, 60); angle = n(.angle, 360, 1, 360)
+    }
+    // the z range it fills
+    var range: (Double, Double) {
+        switch mode { case "one": return (0, d1); case "two": return (-d2, d1); default: return (-d1 / 2, d1 / 2) }
+    }
 }
-// how far the profile reaches from the part's centre in its own plane (arcs can bow past the points)
+// The GPU block for an extrude or revolve part: [0] (segments, z centre, z half-length, tan of the taper), [1] (revolve
+// angle, radians), then two rows a segment: (a.x, a.y, b.x, b.y), (bulge, 0, 0, 0), in metres in the part's own plane.
+// From its sketch when it has one (metres as drawn), else from its profile (stretched by its size).
+func profileSegments(_ p: Part) -> [(SIMD2<Double>, SIMD2<Double>, Double)] {
+    if let sk = p.sketch { return sk.segments }
+    let c = (p.profile ?? ProfileSpec(extrudePresets[0].1.points)).corners(revolve: p.type == "revolve", scale: SIMD2(p.size[0], p.size[1]))
+    return c.indices.map { k in (SIMD2(c[k].x, c[k].y), SIMD2(c[(k + 1) % c.count].x, c[(k + 1) % c.count].y), c[k].z) }
+}
+func profileBlock(_ p: Part) -> [SIMD4<Float>] {
+    let segs = Array(profileSegments(p).prefix(2048))
+    let (z0, z1) = p.extrude.map { $0.range } ?? (-p.size[2], p.size[2])
+    let taper = p.type == "extrude" ? tan((p.extrude?.taper ?? 0) * .pi / 180) : 0
+    let ang = p.type == "revolve" ? (p.extrude?.angle ?? 360) * .pi / 180 : 2 * .pi
+    var out: [SIMD4<Float>] = [SIMD4(Float(segs.count), Float((z0 + z1) / 2), Float((z1 - z0) / 2), Float(taper)), SIMD4(Float(ang), 0, 0, 0)]
+    for s in segs { out.append(SIMD4(Float(s.0.x), Float(s.0.y), Float(s.1.x), Float(s.1.y))); out.append(SIMD4(Float(s.2), 0, 0, 0)) }
+    return out
+}
+// how far the profile reaches from the part's centre in its own plane (arcs can bow past their ends)
 func profileReach(_ p: Part) -> Double {
-    let o = (p.profile ?? ProfileSpec()).outline(revolve: p.type == "revolve", scale: SIMD2(p.size[0], p.size[1]), arcSteps: 8)
-    return (o.map { simd_length($0) }.max() ?? (p.size[0] * p.size[0] + p.size[1] * p.size[1]).squareRoot()) * 1.01
+    var r = 0.0
+    for s in profileSegments(p) { for k in 0...8 { r = max(r, simd_length(arcPoint(s.0, s.1, s.2, Double(k) / 8))) } }
+    return (r > 0 ? r : (p.size[0] * p.size[0] + p.size[1] * p.size[1]).squareRoot()) * 1.01
+}
+extension Part {
+    // a sketched part's size follows its sketch (half extents, from the sketch's origin) and its extent (z)
+    mutating func fitToSketch() {
+        guard let sk = sketch else { return }
+        let (m, _) = sk.reach
+        size[0] = r4(max(m.x, 1e-4)); size[1] = r4(max(m.y, 1e-4))
+        if type == "extrude" { let (z0, z1) = (extrude ?? ExtrudeSpec()).range; size[2] = r4(max(abs(z0), abs(z1), 1e-4)) }
+        else { size[2] = size[0] }
+    }
 }
 
 // ------------------------------------------------------------ the profile editor (in the inspector)
