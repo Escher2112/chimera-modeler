@@ -565,12 +565,18 @@ struct Settings: Codable, Equatable {
     // haze (aerial perspective): how thick it is at the ground (per metre; 0 = none), the height over which it thins to a
     // third, and its colour (what the haze itself glows with: the sky's light it scatters toward you)
     var haze = 0.0, hazeHeight = 4.0, hazeColor = "#9aa7b8"
-    // the floor as open water to the horizon: its body's colour (deep water), and its waves (strength, size in metres)
-    var water = false, waterColor = "#0b2a33", waterWaves = 0.8, waterWaveSize = 1.5
+    // the floor as open water to the horizon (Ocean.swift): its body's colour (deep water); the sea state: wind (m/s at
+    // 10 m), the way it blows (degrees from +x toward +z), fetch (km of open water it has blown over), and the seed of the
+    // waves' pattern; then the look: Waves (0 calm mirror ... 1 as the wind makes them ... 3), choppiness (sharp crests,
+    // 0 ... 2), foam (whitecaps where crests fold, 0 ... 2). waterWaveSize is only read from scenes made before 2026-12-06
+    // (the old sine waves), to set their wind.
+    var water = false, waterColor = "#0b2a33", waterWaves = 1.0, waterWaveSize = 1.5
+    var waterWind = 8.0, waterWindDir = 30.0, waterFetch = 120.0, waterChop = 0.8, waterFoam = 1.0, waterSeed = 0.0
     init() {}
     enum CodingKeys: String, CodingKey {
         case floor, floorY, floorColor, grid, shadows, ao, lightAz, lightEl, bg, res, env, sunSize, sunPower, skyPower, exposure, bounces, aperture, maxSamples
         case sunColor, clouds, cloudSize, cloudSeed, haze, hazeHeight, hazeColor, water, waterColor, waterWaves, waterWaveSize
+        case waterWind, waterWindDir, waterFetch, waterChop, waterFoam, waterSeed
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -589,7 +595,12 @@ struct Settings: Codable, Equatable {
         if let v = c.str(.hazeColor), v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { hazeColor = v.lowercased() }
         water = c.bool(.water) ?? false
         if let v = c.str(.waterColor), v.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil { waterColor = v.lowercased() }
-        waterWaves = clampD(c.num(.waterWaves) ?? 0.8, 0, 3); waterWaveSize = clampD(c.num(.waterWaveSize) ?? 1.5, 0.05, 100)
+        waterWaves = clampD(c.num(.waterWaves) ?? (c.contains(.water) ? 0.8 : 1), 0, 3); waterWaveSize = clampD(c.num(.waterWaveSize) ?? 1.5, 0.05, 100)
+        // a scene from before the ocean (sine waves "size" metres long): a wind whose waves are about that size
+        waterWind = clampD(c.num(.waterWind) ?? (c.contains(.water) ? (3.4 * waterWaveSize).squareRoot() : 8), 0.5, 40)
+        waterWindDir = c.num(.waterWindDir) ?? 30; waterFetch = clampD(c.num(.waterFetch) ?? 120, 0.2, 5000)
+        waterChop = clampD(c.num(.waterChop) ?? 0.8, 0, 2); waterFoam = clampD(c.num(.waterFoam) ?? 1, 0, 2)
+        waterSeed = (c.num(.waterSeed) ?? 0).rounded()
     }
 }
 

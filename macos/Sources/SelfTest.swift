@@ -798,6 +798,135 @@ enum Headless {
                 allOK = allOK && ok
                 state.doc.materials = []
             }
+            // ------------------------------------------------------------ the ocean (Ocean.swift), stage by stage
+            do {
+                func line(_ ok: Bool, _ text: String) { lines.append((ok ? "ok   " : "FAIL ") + text); allOK = allOK && ok }
+                let N = OceanField.N
+                // 1. the FFT's convention: one wave 4 cycles across along x (and its mirror) -> 2 cos(2 pi 4 x / N), the same
+                //    down every row; the same along z; i kx times it -> its x derivative (the sign every slope rests on)
+                let setup = OceanField.makeSetup()
+                var re = [Double](repeating: 0, count: N * N), im = re
+                re[4] = 1; re[N - 4] = 1
+                OceanField.inverseFFT(&re, &im, setup: setup)
+                var okX = abs(re[0] - 2) < 1e-9 && abs(re[32] + 2) < 1e-9 && abs(re[77 * N + 32] + 2) < 1e-9 && im.allSatisfy { abs($0) < 1e-9 }
+                re = [Double](repeating: 0, count: N * N); im = re
+                re[4 * N] = 1; re[(N - 4) * N] = 1
+                OceanField.inverseFFT(&re, &im, setup: setup)
+                okX = okX && abs(re[0] - 2) < 1e-9 && abs(re[32 * N] + 2) < 1e-9 && abs(re[32 * N + 77] + 2) < 1e-9
+                // slope: F = i kx h with kx = +-2 pi 4 / N (per texel): i k (1) at +4, i (-k) (1) at -4
+                let kk = 2 * Double.pi * 4 / Double(N)
+                re = [Double](repeating: 0, count: N * N); im = re
+                im[4] = kk; im[N - 4] = -kk
+                OceanField.inverseFFT(&re, &im, setup: setup)
+                let wantSlope = -2 * kk * sin(kk * 10)            // d/dx of 2 cos(k x) at x = 10 texels
+                okX = okX && abs(re[10] - wantSlope) < 1e-9
+                OceanField.freeSetup(setup)
+                line(okX, "ocean: the inverse FFT's axes, scale and sign (a single wave along x, along z, and its slope)")
+                // 2. the generated sea, U 8 m/s, fetch 120 km, wind toward 30 degrees
+                let f = OceanField(OceanSpec(wind: 8, windDir: 30, fetchKm: 120, seed: 0))
+                line(abs(f.fieldVarianceSpatial / f.fieldVarianceSpectral - 1) < 1e-6,
+                     String(format: "ocean: Parseval: the height's variance over the grids %.6f = the sum of |h|^2 %.6f", f.fieldVarianceSpatial, f.fieldVarianceSpectral))
+                line(abs(f.bandVarianceGrid / f.bandVarianceQuad - 1) < 0.08,
+                     String(format: "ocean: the grids hold the spectrum: %.5f m^2 on the grids vs %.5f m^2 by quadrature of S(w) over the same band", f.bandVarianceGrid, f.bandVarianceQuad))
+                line(abs(f.fieldVarianceSpectral / f.bandVarianceGrid - 1) < 0.25,
+                     String(format: "ocean: this seed's sea has %.5f m^2 (random amplitudes; expected %.5f)", f.fieldVarianceSpectral, f.bandVarianceGrid))
+                var dd = f.meanDirection - 30
+                while dd > 180 { dd -= 360 }; while dd < -180 { dd += 360 }
+                line(abs(dd) < 3, String(format: "ocean: the waves run with the wind: mean direction %.1f degrees (wind 30)", f.meanDirection))
+                // Hs against the fetch-limited growth law gHs/U^2 = 1.6e-3 sqrt(gF/U^2) (Coastal Engineering Manual): a
+                // sanity check of the spectrum's scale (the two fits differ by about a quarter)
+                let hsLaw = 1.6e-3 * (9.81 * 120000 / 64).squareRoot() * 64 / 9.81
+                line(f.hs / hsLaw > 0.7 && f.hs / hsLaw < 1.5, String(format: "ocean: significant wave height %.2f m (growth law %.2f m); peak wavelength %.1f m", f.hs, hsLaw, f.peakWavelength))
+                // whitecaps calibrated to the measurements: the threshold for 1.8% (12 m/s) leaves 1.8% of fresh points under it
+                let w12 = OceanField.whitecapCoverage(12)
+                let thrW = f.foldThreshold(coverage: w12, amp: 1, chop: 0.8)
+                var under = 0
+                var rngW = SplitMix(99)
+                for _ in 0..<20000 { if f.surface(at: SIMD2(rngW.uniform(), rngW.uniform()) * f.L[0], amp: 1, chop: 0.8, newton: 1).jacobian < thrW { under += 1 } }
+                let frac = Double(under) / 20000
+                line(abs(w12 - 0.0179) < 0.0005 && abs(frac / w12 - 1) < 0.2,
+                     String(format: "ocean: whitecaps at 12 m/s cover %.2f%% (Monahan and O'Muircheartaigh: %.2f%%); fold threshold J < %.3f", frac * 100, w12 * 100, thrW))
+                // 3. each map against its neighbour's finite differences (cascades 0 and 1: their bands sit well under
+                //    the grid's limit): slope x/z vs d eta, dDx/dx vs d Dx/dx, dDx/dz vs d Dx/dz
+                func corr(_ a: [Double], _ b: [Double]) -> Double {
+                    let ma = a.reduce(0, +) / Double(a.count), mb = b.reduce(0, +) / Double(b.count)
+                    var sab = 0.0, saa = 0.0, sbb = 0.0
+                    for i in a.indices { sab += (a[i] - ma) * (b[i] - mb); saa += (a[i] - ma) * (a[i] - ma); sbb += (b[i] - mb) * (b[i] - mb) }
+                    return sab / max((saa * sbb).squareRoot(), 1e-30)
+                }
+                var worst = 1.0
+                for cc in 0..<2 {
+                    let A = f.maps[cc * 2], B = f.maps[cc * 2 + 1], h = f.L[cc] / Double(N)
+                    func at(_ m: [SIMD4<Float>], _ x: Int, _ z: Int) -> SIMD4<Double> { let v = m[(z & (N - 1)) * N + (x & (N - 1))]; return SIMD4(Double(v.x), Double(v.y), Double(v.z), Double(v.w)) }
+                    var fdSx = [Double](), mapSx = [Double](), fdSz = [Double](), mapSz = [Double](), fdDxx = [Double](), mapDxx = [Double](), fdDxz = [Double](), mapDxz = [Double]()
+                    for z in stride(from: 0, to: N, by: 3) { for x in stride(from: 0, to: N, by: 3) {
+                        fdSx.append((at(A, x + 1, z).y - at(A, x - 1, z).y) / (2 * h)); mapSx.append(at(B, x, z).x)
+                        fdSz.append((at(A, x, z + 1).y - at(A, x, z - 1).y) / (2 * h)); mapSz.append(at(B, x, z).y)
+                        fdDxx.append((at(A, x + 1, z).x - at(A, x - 1, z).x) / (2 * h)); mapDxx.append(at(B, x, z).z)
+                        fdDxz.append((at(A, x, z + 1).x - at(A, x, z - 1).x) / (2 * h)); mapDxz.append(at(A, x, z).w)
+                    } }
+                    worst = min(worst, corr(fdSx, mapSx), corr(fdSz, mapSz), corr(fdDxx, mapDxx), corr(fdDxz, mapDxz))
+                }
+                line(worst > 0.97, String(format: "ocean: slopes and the displacement's derivatives match finite differences of the maps (worst correlation %.4f)", worst))
+                // 4. crests fold, troughs don't: the Jacobian falls where the sea stands high (Gerstner's sense of chop)
+                var hs = [Double](), js = [Double]()
+                var rng = SplitMix(7)
+                for _ in 0..<3000 { let X = SIMD2(rng.uniform() * 400, rng.uniform() * 400); let r = f.surface(at: X, amp: 1, chop: 1); hs.append(r.height); js.append(r.jacobian) }
+                let cj = corr(hs, js)
+                line(cj < -0.3, String(format: "ocean: whitecaps belong on crests: correlation of height and Jacobian %.3f (want clearly negative)", cj))
+                // 5. the normal, a second way: finite differences of the height over world points (undoing the chop with
+                //    6 steps) against the analytic normal of the displaced surface
+                var errSum = 0.0, tiltSum = 0.0
+                for _ in 0..<400 {
+                    let X = SIMD2(rng.uniform() * 400, rng.uniform() * 400), e = 0.02
+                    let n = f.surface(at: X, amp: 1, chop: 1, newton: 5).normal
+                    let hx = (f.surface(at: X + SIMD2(e, 0), amp: 1, chop: 1, newton: 5).height - f.surface(at: X - SIMD2(e, 0), amp: 1, chop: 1, newton: 5).height) / (2 * e)
+                    let hz = (f.surface(at: X + SIMD2(0, e), amp: 1, chop: 1, newton: 5).height - f.surface(at: X - SIMD2(0, e), amp: 1, chop: 1, newton: 5).height) / (2 * e)
+                    let nfd = simd_normalize(SIMD3(-hx, 1, -hz))
+                    errSum += acos(min(1, simd_dot(n, nfd))); tiltSum += acos(min(1, n.y))
+                }
+                line(errSum / tiltSum < 0.2, String(format: "ocean: the analytic normal vs finite differences of the surface: mean error %.2f degrees on a mean tilt of %.2f", errSum / 400 * 180 / .pi, tiltSum / 400 * 180 / .pi))
+                // 6. the GPU reads the same sea: straight down onto it (no blur), its height, normal and Jacobian at 24
+                //    points against the CPU's twin; then slanting rays land on the surface (the march and its halving)
+                state.doc.parts = []; state.doc.lights = []
+                state.doc.settings.floor = true; state.doc.settings.floorY = 0; state.doc.settings.water = true
+                state.doc.settings.waterWaves = 1; state.doc.settings.waterChop = 1; state.doc.settings.waterWind = 8
+                state.doc.settings.waterWindDir = 30; state.doc.settings.waterFetch = 120; state.doc.settings.waterSeed = 0; state.doc.settings.waterFoam = 1
+                state.commit()
+                var dH = 0.0, dHit = 0.0, dN = 0.0, dJ = 0.0, got = 0
+                for _ in 0..<24 {
+                    let X = SIMD2(rng.uniform() * 300 - 150, rng.uniform() * 300 - 150)
+                    guard let s = renderer.seaProbe(ro: SIMD3(X.x, 20, X.y), rd: SIMD3(0, -1, 0)) else { continue }
+                    got += 1
+                    let cpu = f.surface(at: X, amp: 1, chop: 1, newton: 2), cpu1 = f.surface(at: X, amp: 1, chop: 1, newton: 1)
+                    dH = max(dH, abs(s.height - cpu.height)); dHit = max(dHit, abs(s.point.y - cpu1.height))
+                    dN = max(dN, acos(min(1, simd_dot(simd_normalize(s.normal), cpu.normal))) * 180 / .pi); dJ = max(dJ, abs(s.jacobian - cpu.jacobian))
+                }
+                line(got == 24 && dH < 2e-3 && dHit < 3e-3 && dN < 0.3 && dJ < 2e-3,
+                     String(format: "ocean: GPU = CPU straight down (%d of 24): height within %.4f m, the hit within %.4f m, normal within %.3f degrees, Jacobian within %.4f", got, dH, dHit, dN, dJ))
+                var dSlant = 0.0, gotS = 0
+                for k in 0..<16 {
+                    let a = Double(k) * 0.39, ro = SIMD3(cos(a) * 40, 6.0, sin(a) * 40), rd = simd_normalize(SIMD3(-cos(a) * 40, -6.0 - Double(k % 4), -sin(a) * 40))
+                    guard let s = renderer.seaProbe(ro: ro, rd: rd) else { continue }
+                    gotS += 1
+                    dSlant = max(dSlant, abs(s.point.y - f.surface(at: SIMD2(s.point.x, s.point.z), amp: 1, chop: 1, newton: 1).height))
+                }
+                line(gotS == 16 && dSlant < 6e-3, String(format: "ocean: slanting rays land on the waves (%d of 16): within %.4f m of the surface", gotS, dSlant))
+                // 7. far water: a pixel 4 m wide can't show the small waves, so their slope variance becomes roughness; with
+                //    everything averaged away, the total slope variance against Cox and Munk's sun-glitter measurements
+                //    (0.003 + 5.12e-3 U, clean sea): a sanity check of the slopes' scale
+                let near = renderer.seaProbe(ro: SIMD3(3, 20, 5), rd: SIMD3(0, -1, 0), footprint: 1e-6)?.variance ?? -1
+                let far = renderer.seaProbe(ro: SIMD3(3, 20, 5), rd: SIMD3(0, -1, 0), footprint: 0.2)?.variance ?? -1
+                let all = renderer.seaProbe(ro: SIMD3(3, 20, 5), rd: SIMD3(0, -1, 0), footprint: 1e4)?.variance ?? -1
+                let cox = 0.003 + 5.12e-3 * 8
+                let wantAll = f.tailSlopeVar + f.slopeVarianceGrid
+                line(abs(near / f.tailSlopeVar - 1) < 0.01 && far > near && all > far && abs(all / wantAll - 1) < 0.01,
+                     String(format: "ocean: roughness grows with distance: slope variance %.4f (sharp = the tail past the grids %.4f) -> %.4f (4 m pixel) -> %.4f (all averaged = tail + grids %.4f)", near, f.tailSlopeVar, far, all, wantAll))
+                line(all / cox > 0.5 && all / cox < 2,
+                     String(format: "ocean: the slopes' scale against Cox and Munk's sun-glitter measurements: %.4f vs %.4f (0.003 + 5.12e-3 U)", all, cox))
+                state.doc.settings.water = false; state.doc.settings.floor = false
+                state.commit()
+            }
             // open water, calm, seen from straight above in that same glowing world: the surface reflects F = ((1.33-1)/(2.33))^2
             // of it, and the rest enters the matte body, which gives back its colour: F + (1 - F) x the colour (#808080)
             do {

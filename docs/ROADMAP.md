@@ -132,7 +132,7 @@ extrude (the profile pushed along its axis, with rounded or bevelled edges) and 
 distance functions of the 2D shape (iquilezles.org distfunctions2d: 3D from 2D by extrusion and revolution), so they stay
 live and editable instead of baked meshes. The lathe in the architecture designer would move onto this.
 
-**3. Water that is water.** What the open water does today: ten fixed sine waves bend the normals of a perfectly flat plane;
+**3. Water that is water. DONE 2026-12-06 15:10 (FFT ocean, measured whitecaps; see WHAT-THIS-IS.md; animation, foam texture and clear shallow water left).** What the open water does today: ten fixed sine waves bend the normals of a perfectly flat plane;
 every crest the same shape and steepness; the regular interference reads as a grid. Best practice (Tessendorf's FFT ocean
 and its successors in games and film): thousands of waves drawn from an ocean spectrum (JONSWAP; Phillips is the classic)
 with random phases, made by an inverse FFT into a tiling patch of heights and slopes; two or three cascades of different

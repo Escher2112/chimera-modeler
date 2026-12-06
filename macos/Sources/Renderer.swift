@@ -33,8 +33,9 @@ struct Uniforms {
     var lights = SIMD4<Float>.zero         // x first light row in the parts buffer, y light count (appendLights)
     var haze = SIMD4<Float>.zero           // x thickness at the ground (per metre), y the height it thins over; colour (linear) in hazeCol
     var hazeCol = SIMD4<Float>.zero
-    var water = SIMD4<Float>.zero          // x 1 = the floor is open water, y wave strength, z wave size
+    var water = SIMD4<Float>.zero          // x 1 = the floor is open water, y waves (amplitude), z choppiness, w foam
     var waterCol = SIMD4<Float>.zero       // rgb: the water body's colour (linear)
+    var ocean = SIMD4<Float>.zero          // x how far out the true wave surface is traced (metres)
 }
 // Must match `struct PTParams` in Shaders.metal (6 x 16 bytes).
 struct PTParams {
@@ -73,6 +74,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var meshVersion = -1
     private var grid = PartGrid()
     private var gridCells: MTLBuffer, gridList: MTLBuffer
+    // the sea (Ocean.swift): its buffer, rebuilt when the sea state (wind, direction, fetch, seed) changes
+    private var oceanBuf: MTLBuffer
+    private var oceanSpec: OceanSpec?
+    private(set) var ocean: OceanField?
     var partGridEnabled = true                            // the self-test turns it off to compare
     private var packed: [SIMD4<Float>] = []
     private var lightInfo = (first: 0, count: 0)
@@ -153,6 +158,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         meshTable = mt; hashKeys = hk; hashFlux = hf
         guard let gc = dev.makeBuffer(length: 16, options: .storageModeShared), let gl = dev.makeBuffer(length: 16, options: .storageModeShared) else { return nil }
         gridCells = gc; gridList = gl
+        guard let ob = dev.makeBuffer(length: 64 * 16, options: .storageModeShared) else { return nil }   // header only: N = 0, no sea
+        memset(ob.contents(), 0, ob.length)
+        oceanBuf = ob
         studioPipe = sp; presentPipe = pp; present8Pipe = p8; linePipe = lp; displayPipe = dp; display8Pipe = d8
         pickPipe = pkp; ptPipe = ptp; photonPipe = php; partsBuf = pb; causBuf = cb
         dnPrep = dp1; dnStep = dp2; dnFinish = dp3
@@ -160,7 +168,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         dd.usage = [.shaderRead, .shaderWrite]
         guard let dt = dev.makeTexture(descriptor: dd) else { return nil }
         dummyAux = dt
-        precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 22 * 16, "Uniforms layout changed: update Shaders.metal too")
+        precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 23 * 16, "Uniforms layout changed: update Shaders.metal too")
         precondition(MemoryLayout<PTParams>.stride == 6 * 16, "PTParams layout changed: update Shaders.metal too")
         precondition(MemoryLayout<MeshInfoGPU>.stride == 112, "MeshInfoGPU layout changed: update MeshInfo in Shaders.metal too")
         super.init()
@@ -188,11 +196,25 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func bindMeshes(_ enc: MTLComputeCommandEncoder) {
         enc.setBuffer(gridCells, offset: 0, index: 7)
         enc.setBuffer(gridList, offset: 0, index: 8)
+        enc.setBuffer(oceanBuf, offset: 0, index: 9)
         enc.setBuffer(meshTable, offset: 0, index: 4)
         if !meshResources.isEmpty { enc.useResources(meshResources, usage: .read) }
     }
+    private func refreshOcean() {
+        let s = state.doc.settings
+        guard s.water else { return }
+        let spec = OceanSpec(wind: s.waterWind, windDir: s.waterWindDir, fetchKm: s.waterFetch, seed: Int(s.waterSeed))
+        guard spec != oceanSpec else { return }
+        let f = OceanField(spec)
+        let bytes = f.gpu.count * MemoryLayout<SIMD4<Float>>.stride
+        if oceanBuf.length < bytes, let b = device.makeBuffer(length: bytes, options: .storageModeShared) { oceanBuf = b }
+        guard oceanBuf.length >= bytes else { return }
+        f.gpu.withUnsafeBytes { oceanBuf.contents().copyMemory(from: $0.baseAddress!, byteCount: bytes) }
+        oceanSpec = spec; ocean = f
+    }
     private func repackIfNeeded() {
         refreshMeshes()
+        refreshOcean()
         guard packedVersion != state.version else { return }
         let pp = packScene(state.doc.parts, groups: state.doc.groups, library: state.doc.materials, meshSlots: meshSlots, into: &packed)
         rows = pp.rows                                    // per program row: the part it is, or -1 for a group's row
@@ -244,7 +266,17 @@ final class Renderer: NSObject, MTKViewDelegate {
         let hc = hexToLinear(s.hazeColor)
         u.haze = SIMD4(Float(s.haze), Float(s.hazeHeight), 0, 0); u.hazeCol = SIMD4(hc.x, hc.y, hc.z, 0)
         let wc = hexToLinear(s.waterColor)
-        u.water = SIMD4(s.water ? 1 : 0, Float(s.waterWaves), Float(s.waterWaveSize), 0); u.waterCol = SIMD4(wc.x, wc.y, wc.z, 0)
+        u.water = SIMD4(s.water ? 1 : 0, Float(s.waterWaves), Float(s.waterChop), Float(s.waterFoam)); u.waterCol = SIMD4(wc.x, wc.y, wc.z, 0)
+        // the true wave surface is traced out to where its highest crest is a speck (150 x the crest height), then the flat sea
+        let crest = (ocean?.hmax ?? 0) * s.waterWaves
+        // whitecaps: the fold below which the measured coverage for this wind lies (Ocean.swift foldThreshold), times
+        // foam^2 (Foam 2 = 4x the sea's own); the trails take 4x that again. 1.6x for the noise that breaks foam into patches.
+        var fold = SIMD2<Float>(-100, -100)
+        if s.water, let o = ocean, s.waterFoam > 0, s.waterWaves > 0 {
+            let w = OceanField.whitecapCoverage(s.waterWind) * s.waterFoam * s.waterFoam * 1.6
+            fold = SIMD2(Float(o.foldThreshold(coverage: w, amp: s.waterWaves, chop: s.waterChop)), Float(o.foldThreshold(coverage: min(w * 4, 0.6), amp: s.waterWaves, chop: s.waterChop)))
+        }
+        u.ocean = SIMD4(Float(min(max(150 * crest, 20), 1500)), fold.x, fold.y, 0)
         return u
     }
 
@@ -503,6 +535,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setFragmentBuffer(hashFlux, offset: 0, index: 6)
             enc.setFragmentBuffer(gridCells, offset: 0, index: 7)
             enc.setFragmentBuffer(gridList, offset: 0, index: 8)
+            enc.setFragmentBuffer(oceanBuf, offset: 0, index: 9)
             if !meshResources.isEmpty { enc.useResources(meshResources, usage: .read, stages: .fragment) }
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
@@ -524,7 +557,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     // ------------------------------------------------------------ picking
     private func runPick(_ u: Uniforms) -> PickResult {
         var uu = u
-        guard let out = device.makeBuffer(length: 16, options: .storageModeShared), let cmd = queue.makeCommandBuffer(),
+        guard let out = device.makeBuffer(length: 48, options: .storageModeShared), let cmd = queue.makeCommandBuffer(),
               let enc = cmd.makeComputeCommandEncoder() else { return PickResult(kind: .none) }
         enc.setComputePipelineState(pickPipe)
         enc.setBytes(&uu, length: MemoryLayout<Uniforms>.stride, index: 0)
@@ -549,6 +582,31 @@ final class Renderer: NSObject, MTKViewDelegate {
         u.flags.w = 1
         u.pickNdc = SIMD4(Float(ndc.x), Float(ndc.y), 0, 0)
         return runPick(u)
+    }
+    // the sea where a ray meets it (the self-test): the point, the surface's normal and height there, its Jacobian, the
+    // slope variance turned roughness, and the foam
+    func seaProbe(ro: SIMD3<Double>, rd: SIMD3<Double>, footprint: Float = 1e-6) -> (point: SIMD3<Double>, normal: SIMD3<Double>, height: Double, jacobian: Double, variance: Double, foam: Double)? {
+        repackIfNeeded()
+        var u = uniforms(width: 1000, height: 1000, quality: .final)
+        u.res.z = footprint
+        u.counts.y = 400
+        u.flags.w = 2
+        u.pickRo = SIMD4(Float(ro.x), Float(ro.y), Float(ro.z), 1)
+        u.pickRd = SIMD4(Float(rd.x), Float(rd.y), Float(rd.z), 0)
+        guard let out = device.makeBuffer(length: 48, options: .storageModeShared), let cmd = queue.makeCommandBuffer(),
+              let enc = cmd.makeComputeCommandEncoder() else { return nil }
+        enc.setComputePipelineState(pickPipe)
+        enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+        enc.setBuffer(partsBuf, offset: 0, index: 1)
+        enc.setBuffer(out, offset: 0, index: 2)
+        bindMeshes(enc)
+        enc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+        enc.endEncoding()
+        cmd.commit(); cmd.waitUntilCompleted()
+        let v = out.contents().bindMemory(to: SIMD4<Float>.self, capacity: 3)
+        guard Int(v[0].x.rounded()) == -2 else { return nil }
+        let d = { (x: SIMD4<Float>) in SIMD3<Double>(Double(x.x), Double(x.y), Double(x.z)) }
+        return (d(SIMD4(v[0].y, v[0].z, v[0].w, 0)), d(v[1]), Double(v[1].w), Double(v[2].x), Double(v[2].y), Double(v[2].z))
     }
     func pick(ro: SIMD3<Double>, rd: SIMD3<Double>) -> PickResult {
         repackIfNeeded()

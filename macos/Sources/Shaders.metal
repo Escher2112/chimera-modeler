@@ -30,8 +30,10 @@ struct Uniforms {
   float4 lights;      // x first light row in the parts buffer, y light count (Model.swift appendLights)
   float4 haze;        // x thickness at the ground (per metre, 0 = none), y the height over which it thins to 1/e
   float4 hazeCol;     // rgb: the haze's own light (linear)
-  float4 water;       // x 1 = the floor is open water, y wave strength, z wave size (metres)
+  float4 water;       // x 1 = the floor is open water, y waves (amplitude), z choppiness, w foam
   float4 waterCol;    // rgb: the water body's colour (linear)
+  float4 ocean;       // x how far out the true wave surface is traced (metres; the flat sea beyond), y the fold (Jacobian)
+                      // under which whitecaps lie (measured coverage for the wind, Ocean.swift), z the same for foam trails
 };
 
 constant float PI = 3.14159265358979;
@@ -131,7 +133,8 @@ struct MeshInfo {
 };
 
 // cells: per grid cell (first entry, count) into list; list entries are part row | object number << 10
-struct Ctx { constant Uniforms& U; device const float4* parts; device const MeshInfo* meshes; device const uint2* cells; device const uint* list; };
+struct Ctx { constant Uniforms& U; device const float4* parts; device const MeshInfo* meshes; device const uint2* cells; device const uint* list;
+             device const float4* ocean; };
 
 inline float4 T(Ctx c, int i, int k) { return c.parts[i * 8 + k]; }
 
@@ -1025,30 +1028,197 @@ float3 shadePart(Ctx c, float3 p, float3 n, float3 rd, Mat m) {
 }
 
 float fresnelDielectric(float cosi, float eta);
-// Open water's waves: ten wave trains, wavelengths from 4x the wave size down to a tenth of it, each as steep for its size
-// (height 1.2% of its length), mostly running with one wind (spread +-0.55 rad round it). A train shorter than a few
-// pixels at this distance fades out (foot = one pixel's width there), so far water doesn't shimmer.
-float3 waterNormal(Ctx c, float3 p, float foot) {
-  float2 g = float2(0.0), x = p.xz;
-  float size = max(c.U.water.z, 0.05);
-  for (int i = 0; i < 10; i++) {
-    float fi = float(i);
-    float L = size * 4.0 * pow(0.68, fi), k = 2.0 * PI / L, amp = 0.012 * L;
-    float ang = 0.35 + 0.55 * sin(fi * 4.08);
-    float2 d = float2(cos(ang), sin(ang));
-    float fade = smoothstep(4.0 * foot, 8.0 * foot, L);
-    g += fade * amp * k * d * cos(k * dot(d, x) + fi * 1.3);
+float3 sunIrr(Ctx c);
+// ---------- open water: the ocean (Ocean.swift builds the buffer: header, then per cascade two maps with mip chains) ----------
+inline int oceanN(Ctx c) { return int(c.ocean[0].x + 0.5); }
+inline bool oceanOn(Ctx c) { return c.U.water.x > 0.5 && oceanN(c) > 0 && c.U.water.y > 0.0; }
+inline int oceanMipOff(int N, int l) { int n = N >> l; return (4 * N * N - 4 * n * n) / 3; }
+// bilinear, wrapping, at level l of map m (0: Dx, eta, Dz, dDx/dz; 1: slope x, slope z, dDx/dx, dDz/dz) of cascade k;
+// uv in patches (texel (x, z) sits at (x + 0.5) / size)
+float4 oceanBil(Ctx c, int k, int m, int l, float2 uv) {
+  int N = oceanN(c), S = N >> l;
+  int base = 32 + (k * 2 + m) * ((4 * N * N - 4) / 3 + 1) + oceanMipOff(N, l);
+  float2 q = (uv - floor(uv)) * float(S) - 0.5;
+  float2 fl = floor(q), f = q - fl;
+  int x0 = int(fl.x) & (S - 1), z0 = int(fl.y) & (S - 1), x1 = (x0 + 1) & (S - 1), z1 = (z0 + 1) & (S - 1);
+  device const float4* O = c.ocean + base;
+  return mix(mix(O[z0 * S + x0], O[z0 * S + x1], f.x), mix(O[z1 * S + x0], O[z1 * S + x1], f.x), f.y);
+}
+float4 oceanTri(Ctx c, int k, int m, float lod, float2 uv) {
+  int top = int(c.ocean[0].y + 0.5) - 1;
+  lod = clamp(lod, 0.0, float(top));
+  int l0 = int(floor(lod));
+  float t = lod - float(l0);
+  float4 a = oceanBil(c, k, m, l0, uv);
+  if (t < 1e-3 || l0 >= top) return a;
+  return mix(a, oceanBil(c, k, m, l0 + 1, uv), t);
+}
+// the slope variance a level can't show (its waves averaged away), at a fractional level
+float oceanLost(Ctx c, int k, float lod) {
+  int top = int(c.ocean[0].y + 0.5) - 1;
+  lod = clamp(lod, 0.0, float(top));
+  int l0 = int(floor(lod)), l1 = min(l0 + 1, top);
+  float4 a = c.ocean[3 + k * (top + 1) + l0], b = c.ocean[3 + k * (top + 1) + l1];
+  return mix(a.x + a.y, b.x + b.y, lod - float(l0));
+}
+inline float oceanLod(Ctx c, int k, float foot) { return log2(max(foot, 1e-7) * c.ocean[0].x / c.ocean[1][k]); }
+// Undo the sideways displacement: find the point x whose wave carries it over X (x + D(x) = X). One plain step
+// (x = X - D(X)), then Newton steps with the displacement's own derivatives (its Jacobian, held invertible the same way as
+// the normal), which converge even on steep crests where plain repeats wander and leave seams.
+float2 oceanUndo(Ctx c, float2 X, thread const float* lod, int newton) {
+  float amp = c.U.water.y, chop = c.U.water.z, k2 = amp * chop;
+  float2 d = float2(0.0);
+  for (int k = 0; k < 3; k++) d += oceanTri(c, k, 0, lod[k], X / c.ocean[1][k]).xz;
+  float2 x = X - d * k2;
+  for (int it = 0; it < newton; it++) {
+    float4 A = float4(0.0), B = float4(0.0);
+    for (int k = 0; k < 3; k++) { float2 uv = x / c.ocean[1][k]; A += oceanTri(c, k, 0, lod[k], uv); B += oceanTri(c, k, 1, lod[k], uv); }
+    float2 F = x + A.xz * k2 - X;
+    float m11 = max(1.0 + k2 * B.z, 0.2), m22 = max(1.0 + k2 * B.w, 0.2), lim = 0.8 * sqrt(m11 * m22);
+    float m12 = clamp(k2 * A.w, -lim, lim), det = m11 * m22 - m12 * m12;
+    x -= float2(m22 * F.x - m12 * F.y, m11 * F.y - m12 * F.x) / det;
   }
-  return normalize(float3(-g.x * c.U.water.y, 1.0, -g.y * c.U.water.y));
+  return x;
+}
+// the sea's height over world point X (x, z); foot = a pixel's width on the water
+float oceanHeight(Ctx c, float2 X, float foot) {
+  float lod[3];
+  for (int k = 0; k < 3; k++) lod[k] = oceanLod(c, k, foot);
+  float2 x = oceanUndo(c, X, lod, 1);
+  float h = 0.0;
+  for (int k = 0; k < 3; k++) h += oceanTri(c, k, 0, lod[k], x / c.ocean[1][k]).y;
+  return h * c.U.water.y;
+}
+struct Sea { float h; float3 n; float J; float Jc; float var; };
+// the sea at X: height, normal of the displaced surface, the Jacobian (folding: J near 0 or below) here and blurred
+// (foam trails), and the slope variance the pixel can't show (-> roughness: alpha^2 = var)
+Sea oceanAt(Ctx c, float2 X, float foot) {
+  Sea s;
+  s.h = 0.0; s.n = float3(0.0, 1.0, 0.0); s.J = 1.0; s.Jc = 1.0; s.var = 0.0;
+  if (!oceanOn(c)) return s;
+  float amp = c.U.water.y, chop = c.U.water.z;
+  float lod[3];
+  for (int k = 0; k < 3; k++) lod[k] = oceanLod(c, k, foot);
+  float2 x = oceanUndo(c, X, lod, 2);
+  float4 A = float4(0.0), B = float4(0.0), Ac = float4(0.0), Bc = float4(0.0);
+  float var = c.ocean[2].w;
+  for (int k = 0; k < 3; k++) {
+    float2 uv = x / c.ocean[1][k];
+    A += oceanTri(c, k, 0, lod[k], uv); B += oceanTri(c, k, 1, lod[k], uv);
+    Ac += oceanTri(c, k, 0, lod[k] + 2.5, uv); Bc += oceanTri(c, k, 1, lod[k] + 2.5, uv);
+    var += oceanLost(c, k, lod[k]);
+  }
+  A *= amp; B *= amp; Ac *= amp; Bc *= amp;
+  // Where a crest folds over itself (J < 0) the displaced surface's tangents would cross and its normal turn under, a
+  // thin bright line on every breaking crest. The stretches are held at 0.2 or more, and the shear under them, so the
+  // normal always faces up; the foam still reads the true fold (J). (Ocean.swift surface() does the same.)
+  float sxx = max(1.0 + chop * B.z, 0.2), szz = max(1.0 + chop * B.w, 0.2), sxz = clamp(chop * A.w, -0.8 * sqrt(sxx * szz), 0.8 * sqrt(sxx * szz));
+  float3 tx = float3(sxx, B.x, sxz), tz = float3(sxz, B.y, szz);
+  s.h = A.y;
+  s.n = normalize(cross(tz, tx));
+  s.J = (1.0 + chop * B.z) * (1.0 + chop * B.w) - chop * chop * A.w * A.w;
+  s.Jc = (1.0 + chop * Bc.z) * (1.0 + chop * Bc.w) - chop * chop * Ac.w * Ac.w;
+  s.var = amp * amp * var;
+  return s;
+}
+// a pixel's width on the water at distance t, stretched the way a slanting look stretches it
+inline float oceanFoot(Ctx c, float t, float3 rd) { return c.U.res.z * t / sqrt(max(abs(rd.y), 0.03)); }
+float oceanNoise(float2 p) {                              // value noise, for breaking foam into bubbles and streaks
+  float2 i = floor(p), f = p - i, u = f * f * (3.0 - 2.0 * f);
+  float a = fract(sin(dot(i, float2(127.1, 311.7))) * 43758.5453), b = fract(sin(dot(i + float2(1, 0), float2(127.1, 311.7))) * 43758.5453);
+  float c0 = fract(sin(dot(i + float2(0, 1), float2(127.1, 311.7))) * 43758.5453), d = fract(sin(dot(i + float2(1, 1), float2(127.1, 311.7))) * 43758.5453);
+  return mix(mix(a, b, u.x), mix(c0, d, u.x), u.y);
+}
+// whitecaps: where the surface folds past the threshold that gives the measured coverage for this wind (U.ocean.y), and
+// softer trails around them (the blurred fold under U.ocean.z), broken into patches and bubbles by noise
+float oceanFoam(Ctx c, Sea s, float2 X) {
+  if (c.U.water.w <= 0.0 || c.U.ocean.y < -50.0) return 0.0;
+  float thr = c.U.ocean.y, thr2 = c.U.ocean.z;
+  float core = clamp((thr + 0.06 - s.J) / 0.12, 0.0, 1.0);
+  core = core * core * (3.0 - 2.0 * core);
+  float trail = 0.45 * clamp((thr2 - s.Jc) / 0.25, 0.0, 1.0);
+  float n = 0.6 * oceanNoise(X * 2.7) + 0.4 * oceanNoise(X * 9.1 + 17.0);
+  float foam = max(core, trail) * clamp(n * 1.8 - 0.35 + core, 0.0, 1.0);
+  return clamp(foam, 0.0, 1.0);
+}
+// light through the thin top of a crest (the green-blue glow of a wave with the sun behind it): strongest looking toward
+// a low sun, scaled by how high the crest stands
+float3 oceanGlow(Ctx c, Sea s, float3 rd) {
+  float hs = max(c.ocean[1].w * c.U.water.y, 1e-3);
+  float crest = clamp(s.h / (0.5 * hs), 0.0, 1.0);
+  float3 sd = normalize(c.U.lightDir.xyz);
+  float toward = pow(clamp(dot(normalize(float3(rd.x, 0.0, rd.z)), normalize(float3(sd.x, 0.0, sd.z))) * 0.5 + 0.5, 0.0, 1.0), 4.0);
+  float3 tint = clamp(c.U.waterCol.rgb * 5.0 + float3(0.0, 0.05, 0.04), 0.0, 1.0);
+  return tint * sunIrr(c) * crest * crest * (0.05 + 0.6 * toward) * (1.0 - clamp(sd.y, 0.0, 1.0) * 0.6) * 0.06;
+}
+// Where a ray meets the sea: the true wave surface out to U.ocean.x metres (marched; then halved down onto it), the flat
+// sea beyond (its waves live in the shading there). -1 if it never does. `gone`: how far the path has already come (the
+// pixel's footprint grows with it, so a bounced ray sees the sea as blurred as its shading did). A ray that starts under
+// the surface it sees (a bounce off a wave, at a finer level than it was shaded at) counts a hit only once it has been
+// above the sea: it never hits the water from below.
+float oceanHit(Ctx c, float3 ro, float3 rd, float gone) {
+  float y0 = c.U.floorCol.w;
+  float tPlane = (rd.y < -1e-6 && ro.y > y0) ? (y0 - ro.y) / rd.y : -1.0;
+  if (!oceanOn(c)) return tPlane;
+  float H = c.U.water.y * c.ocean[2].x + 1e-3;           // no crest stands higher (the cascades' highest, added)
+  if (ro.y < y0 - H) return -1.0;
+  float t0 = 0.0;
+  if (ro.y > y0 + H) { if (rd.y >= -1e-6) return -1.0; t0 = (y0 + H - ro.y) / rd.y; }
+  float near = c.U.ocean.x;
+  float tOut = rd.y < -1e-6 ? (y0 - H - ro.y) / rd.y : (rd.y > 1e-6 ? (y0 + H - ro.y) / rd.y : near);
+  float t1 = min(tOut, near);
+  if (t0 >= t1) return tPlane > t0 ? tPlane : -1.0;
+  float G = c.U.water.y * c.ocean[2].z * (1.0 + c.U.water.z) + 0.05;   // a bound on how steep it gets
+  float rate = abs(rd.y) + G * length(rd.xz);
+  float t = t0, tPrev = t0;
+  bool above = false;
+  for (int i = 0; i < 128; i++) {
+    float3 p = ro + rd * t;
+    float f = p.y - (y0 + oceanHeight(c, p.xz, c.U.res.z * (gone + t)));
+    if (f >= 0.0) above = true;
+    else if (!above) { tPrev = t; t = min(t + 1e-3 + 2e-4 * t, t1); if (t >= t1) break; continue; }
+    if (f < 0.0) {
+      float a = tPrev, b = t;
+      for (int j = 0; j < 14; j++) {                     // the step can be metres long: 14 halvings land within 0.3 mm
+        float m = 0.5 * (a + b);
+        float3 q = ro + rd * m;
+        if (q.y - (y0 + oceanHeight(c, q.xz, c.U.res.z * (gone + m))) < 0.0) b = m; else a = m;
+      }
+      return 0.5 * (a + b);
+    }
+    tPrev = t;
+    if (t >= t1) break;                                   // the end of the stretch was tested too: not met in it
+    t = min(t + max(1.6 * f / rate, 1e-3 + 2e-4 * t), t1);   // never step past the end without testing it
+  }
+  // not met within the traced stretch: the flat sea (beyond it, or where the march gave up)
+  return rd.y < -1e-6 ? tPlane : -1.0;
 }
 float3 shadeFloor(Ctx c, float3 p, float3 rd, float t, float fwv) {
   if (c.U.water.x > 0.5) {                               // open water: the sky mirrored by Fresnel over the deep colour
-    float3 n = waterNormal(c, p, c.U.res.z * t), r = reflect(rd, n);
+    Sea s = oceanAt(c, p.xz, oceanFoot(c, t, rd));
+    float3 v = -rd, n = s.n;
+    float nv = dot(n, v);
+    if (nv < 0.02) n = normalize(n + v * (0.02 - nv));   // facing the eye (as in the path tracer)
+    float3 r = reflect(rd, n);
     r.y = abs(r.y);
-    float F = fresnelDielectric(clamp(dot(-rd, n), 0.0, 1.0), 1.0 / 1.33);
+    float NoV = clamp(dot(v, n), 1e-3, 1.0), alpha = sqrt(max(s.var, 0.0));
+    float F = fresnelDielectric(NoV, 1.0 / 1.33);
     float3 L = normalize(c.U.lightDir.xyz);
-    float3 body = c.U.waterCol.rgb * (float3(0.30, 0.33, 0.40) * c.U.powers.y + max(L.y, 0.0) * keyCol(c) * c.U.powers.x);
-    return mix(body, envSky(c, r), F);
+    float3 key = keyCol(c) * c.U.powers.x;
+    float3 body = c.U.waterCol.rgb * (float3(0.30, 0.33, 0.40) * c.U.powers.y + max(L.y, 0.0) * key);
+    float3 env = mix(envSky(c, r), envSky(c, float3(0.0, 1.0, 0.0)) * 0.6 + 0.04, clamp(alpha * 1.5, 0.0, 1.0));
+    float3 col = mix(body, env, F);
+    float NoL = dot(n, L);
+    if (NoL > 0.0 && L.y > 0.0) {                        // the sun's glitter: GGX with the waves the pixel can't show as roughness
+      float3 h = normalize(L + v);
+      float a2 = max(alpha * alpha, 1e-5), NoH = max(dot(n, h), 0.0), dd = NoH * NoH * (a2 - 1.0) + 1.0;
+      float Fh = fresnelDielectric(clamp(dot(h, v), 0.0, 1.0), 1.0 / 1.33);
+      col += min(a2 / (PI * dd * dd) * Fh / (4.0 * NoV), 60.0) * key * 1.15;
+    }
+    col += oceanGlow(c, s, rd);
+    float foam = oceanFoam(c, s, p.xz);
+    col = mix(col, float3(0.85, 0.87, 0.90) * (float3(0.30, 0.33, 0.40) * c.U.powers.y + max(L.y, 0.0) * key), foam);
+    return col;
   }
   float3 alb = floorAlbedo(c, p.xz, fwv);
   float3 L = normalize(c.U.lightDir.xyz);
@@ -1077,6 +1247,7 @@ Hit castRay(Ctx c, float3 ro, float3 rd) {
   h.ro = ro; h.rd = rd; h.tHit = -1.0; h.tFloor = -1.0;
   float floorY = c.U.floorCol.w;
   if (c.U.flags.x == 1 && rd.y < -1e-6 && ro.y > floorY) h.tFloor = (floorY - ro.y) / rd.y;
+  if (c.U.flags.x == 1 && oceanOn(c)) h.tFloor = oceanHit(c, ro, rd, 0.0);
   if (c.U.counts.x > 0 && c.U.bound.w > 0.0) {
     float2 tb = sphIntersect(ro, rd, c.U.bound.xyz, c.U.bound.w);
     if (tb.y > 0.0) {
@@ -1109,8 +1280,8 @@ fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buff
                                constant PTParams& P [[buffer(2)]], device const float* caus [[buffer(3)]],
                                device const MeshInfo* meshes [[buffer(4)]], device const uint* hkeys [[buffer(5)]],
                                device const float* hflux [[buffer(6)]], device const uint2* gcells [[buffer(7)]],
-                               device const uint* glist [[buffer(8)]]) {
-  Ctx c{U, parts, meshes, gcells, glist};
+                               device const uint* glist [[buffer(8)]], device const float4* ocean [[buffer(9)]]) {
+  Ctx c{U, parts, meshes, gcells, glist, ocean};
   if (abs(U.magic.x - 1234.5) > 0.01) return float4(1.0, 0.0, 1.0, 1.0);   // Swift and Metal disagree about Uniforms
   float2 ndc = float2(in.position.x / U.res.x * 2.0 - 1.0, 1.0 - in.position.y / U.res.y * 2.0);
   float3 ro, rd;
@@ -1150,9 +1321,9 @@ fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buff
 // picking: one ray, answer (part row | -1 nothing | -2 floor, hit x, y, z)
 kernel void pickKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], device float4* out [[buffer(2)]],
                        device const MeshInfo* meshes [[buffer(4)]], device const uint2* gcells [[buffer(7)]],
-                       device const uint* glist [[buffer(8)]], uint gid [[thread_position_in_grid]]) {
+                       device const uint* glist [[buffer(8)]], device const float4* ocean [[buffer(9)]], uint gid [[thread_position_in_grid]]) {
   if (gid != 0) return;
-  Ctx c{U, parts, meshes, gcells, glist};
+  Ctx c{U, parts, meshes, gcells, glist, ocean};
   float3 ro, rd;
   if (U.flags.w == 2) { ro = U.pickRo.xyz; rd = normalize(U.pickRd.xyz); }
   else cameraRay(c, U.pickNdc.xy, ro, rd);
@@ -1164,6 +1335,12 @@ kernel void pickKernel(constant Uniforms& U [[buffer(0)]], device const float4* 
     out[0] = float4(float(idx), p);
   } else if (h.tFloor > 0.0) {
     out[0] = float4(-2.0, ro + rd * h.tFloor);
+    if (U.pickRo.w > 0.5) {                               // the self-test asks for the sea's normal there too
+      float3 p = ro + rd * h.tFloor;
+      Sea s = oceanAt(c, p.xz, oceanFoot(c, h.tFloor, rd));
+      out[1] = float4(s.n, s.h);
+      out[2] = float4(s.J, s.var, oceanFoam(c, s, p.xz), 0.0);
+    }
   } else {
     out[0] = float4(-1.0, 0.0, 0.0, 0.0);
   }
@@ -1375,6 +1552,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
     if (b >= P.a.y) break;
     float tF = -1.0;
     if (c.U.flags.x == 1 && rd.y < -1e-6 && ro.y > floorY) tF = (floorY - ro.y) / rd.y;
+    if (c.U.flags.x == 1 && oceanOn(c) && !inside) tF = oceanHit(c, ro, rd, travelled);
     float tH = -1.0;
     if (c.U.counts.x > 0 && c.U.bound.w > 0.0) {
       float2 tb = sphIntersect(ro, rd, c.U.bound.xyz, c.U.bound.w);
@@ -1409,25 +1587,22 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
     float3 p = ro + rd * t;
     if (inside) { Mat md; int i2; mapM(c, ro, md, i2); thr *= pow(max(md.col, float3(0.002)), float3(t * P.b.w)); }
     Mat m; float3 n;
-    bool waterBody = false;                              // under open water's surface: a purely matte body of its colour
+    bool isWater = false;                                // the open sea: a smooth dielectric skin (IOR 1.33) over a matte body
     if (isFloor && c.U.water.x > 0.5) {
-      // Open water: with the chance F (Fresnel, IOR 1.33, on the wave's own normal) the ray bounces off the surface (a
-      // mirror; a wave can't send it under, so it is kept going up); otherwise it enters the body, which glows with the
-      // light it gets, by its colour. Grazing rays nearly always bounce: the horizon is the sky, mirrored.
-      float3 nw = waterNormal(c, p, max(c.U.res.z * t, 1e-4));
-      float F = fresnelDielectric(clamp(dot(-rd, nw), 0.0, 1.0), 1.0 / 1.33);
-      travelled += t;
-      if (gA.w == 0.0) { gA = float4(max(c.U.waterCol.rgb, float3(0.02)), 1.0); gB = float4(0.0, 1.0, 0.0, travelled); }
-      if (rnd(seed) < F) {
-        rd = reflect(rd, nw); rd.y = abs(rd.y); rd = normalize(rd);
-        ro = p + float3(0.0, 1.0, 0.0) * max(2e-3, c.U.res.z * t);
-        lastDelta = true; covered = false;
-        continue;
-      }
-      travelled -= t;                                    // counted again below, with the body
-      n = float3(0.0, 1.0, 0.0);
-      m = Mat{c.U.waterCol.rgb, 1.0, 0.0, 0.0, 1.33, 0.0, 0.0, 0.0, 1.0};
-      waterBody = true;
+      // The surface reflects (Fresnel, F0 0.02) with a roughness made of the waves this pixel can't show (Ocean.swift);
+      // the rest enters the body, which gives back its colour diffusely. Foam is a rough white skin; crests glow.
+      Sea s = oceanAt(c, p.xz, oceanFoot(c, travelled + t, rd));
+      float foam = oceanFoam(c, s, p.xz);
+      n = s.n;
+      // The shading normal (smoothed, the chop held in) can face away from the eye on the back of a crest whose true
+      // surface still faces it; the path would then turn under the sea and come back black (dark lines along crests).
+      // Bend it just far enough to face the eye.
+      float nv = dot(n, -rd);
+      if (nv < 0.02) n = normalize(n + (-rd) * (0.02 - nv));
+      float alpha = sqrt(max(s.var, 0.0));
+      m = Mat{mix(c.U.waterCol.rgb, float3(0.85, 0.87, 0.90), foam), mix(sqrt(alpha), 0.85, foam), 0.0, 0.0, 1.33, 0.0, 0.0, 0.0, 1.0};
+      L += thr * oceanGlow(c, s, rd) * (1.0 - foam);
+      isWater = true;
     } else if (isFloor) {
       n = float3(0.0, 1.0, 0.0);
       m = Mat{floorAlbedo(c, p.xz, c.U.res.z * t * 1.5), 1.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 1.0};
@@ -1474,9 +1649,9 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
         continue;
       }
     }
-    float3 F0 = mix(float3(0.04), m.col, m.metal);
-    float3 Fv = waterBody ? float3(0.0) : F0 + (1.0 - F0) * pow(1.0 - NoV, 5.0);
-    float pSpec = waterBody ? 0.0 : (m.metal > 0.999 ? 1.0 : clamp(max(Fv.r, max(Fv.g, Fv.b)) * (1.0 - m.metal) + m.metal, 0.06, 0.94));
+    float3 F0 = isWater ? float3(0.0201) : mix(float3(0.04), m.col, m.metal);   // water: ((1.33 - 1) / 2.33)^2
+    float3 Fv = F0 + (1.0 - F0) * pow(1.0 - NoV, 5.0);
+    float pSpec = m.metal > 0.999 ? 1.0 : clamp(max(Fv.r, max(Fv.g, Fv.b)) * (1.0 - m.metal) + m.metal, 0.06, 0.94);
     float3 diffAlb = m.col * (1.0 - m.metal) * (1.0 - Fv);
     if (!isFloor && P.hash.y > 0.0) {                    // the hit is up to a pixel's width off the surface: step back onto it first
       float3 ps = p - nf * max(mapD(c, p), 0.0);
@@ -1486,7 +1661,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
     // a perfect mirror lobe (roughness about 0.045 or less) is never found by aiming at a light: it stays pure reflection.
     // (Before 2026-12-06 everything smoother than roughness 0.2 counted as a mirror, and small lights came out grainy.)
     bool delta = a <= 0.0021;
-    bool specOn = !delta && !waterBody;                  // the matte water body has no shiny lobe of its own
+    bool specOn = !delta;
     // sunlight onto a smooth metal that a photon-mapped surface already received by this mirror: don't count it twice
     bool sunInMap = covered && m.metal > 0.5 && m.rough < 0.2;
     if (c.U.powers.x > 0.0 && env != 3 && (pSpec < 1.0 || !delta) && !sunInMap) {
@@ -1522,6 +1697,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       float3x3 B = basisFrom(nf);
       float3 h = B * sampleVNDF(transpose(B) * wo, a, seed);
       float3 wi = reflect(rd, h);
+      if (isWater && wi.y < 0.0) wi.y = -wi.y;           // a wave can't send it under: it glances off the next one, upward
       float NoL = dot(nf, wi);
       if (NoL <= 0.0) break;
       float3 F = F0 + (1.0 - F0) * pow(1.0 - clamp(dot(wi, h), 0.0, 1.0), 5.0);
@@ -1535,7 +1711,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       thr *= diffAlb / (1.0 - pSpec);
       lastDelta = false;
       lastPdf = bsdfPdf(nf, wo, rd, a, pSpec, specOn);
-      covered = waterBody ? false : (isFloor ? P.recv.w > 0.0 : P.hash.y > 0.0);
+      covered = isWater ? false : (isFloor ? P.recv.w > 0.0 : P.hash.y > 0.0);
     }
     ro = p + nf * eps;
     if (b >= 3) {
@@ -1550,13 +1726,13 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
 kernel void ptKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], constant PTParams& P [[buffer(2)]],
                      device const float* caus [[buffer(3)]], device const MeshInfo* meshes [[buffer(4)]],
                      device const uint* hkeys [[buffer(5)]], device const float* hflux [[buffer(6)]],
-                     device const uint2* gcells [[buffer(7)]], device const uint* glist [[buffer(8)]],
+                     device const uint2* gcells [[buffer(7)]], device const uint* glist [[buffer(8)]], device const float4* ocean [[buffer(9)]],
                      texture2d<float, access::read_write> acc [[texture(0)]], texture2d<float, access::read_write> auxA [[texture(1)]],
                      texture2d<float, access::read_write> auxB [[texture(2)]], uint2 gid [[thread_position_in_grid]]) {
   uint w = acc.get_width(), h = acc.get_height();
   uint x = gid.x, y = gid.y + uint(P.a.z);
   if (x >= w || y >= h || int(gid.y) >= P.a.w) return;
-  Ctx c{U, parts, meshes, gcells, glist};
+  Ctx c{U, parts, meshes, gcells, glist, ocean};
   float4 prev = acc.read(uint2(x, y));
   uint seed = pcg(x + pcg(y + pcg(uint(prev.a) * 7919u + 13u)));
   float3 ro, rd;
@@ -1663,10 +1839,10 @@ fragment float4 ptDisplayFragment(VOut in [[stage_in]], constant Uniforms& U [[b
 kernel void photonKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], constant PTParams& P [[buffer(2)]],
                          device atomic_float* caus [[buffer(3)]], device const MeshInfo* meshes [[buffer(4)]],
                          device atomic_uint* hkeys [[buffer(5)]], device atomic_float* hflux [[buffer(6)]],
-                         device const uint2* gcells [[buffer(7)]], device const uint* glist [[buffer(8)]],
+                         device const uint2* gcells [[buffer(7)]], device const uint* glist [[buffer(8)]], device const float4* ocean [[buffer(9)]],
                          uint gid [[thread_position_in_grid]]) {
   if (int(gid) >= P.a.w) return;
-  Ctx c{U, parts, meshes, gcells, glist};
+  Ctx c{U, parts, meshes, gcells, glist, ocean};
   int grid = P.a.x;
   int id = int(gid) + P.a.z;
   uint seed = pcg(uint(id) * 9781u + pcg(uint(P.a.y) * 6271u + 17u));

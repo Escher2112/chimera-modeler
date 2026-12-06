@@ -59,6 +59,38 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 15:10: OCEAN V2 (asked for: "that water... seems very matrixy... go look at best practice for water
+generation in both game engines and current rendering engines").**
+- **Why the old water looked like a grid:** ten fixed sine trains bending a flat plane's normal. Replaced entirely.
+- **Now** (Ocean.swift; Shaders.metal ocean*): the film/game method (Tessendorf FFT ocean). A JONSWAP spectrum (wind,
+  fetch) with Hasselmann directional spreading, constants checked against the Aeolus Ocean paper (arXiv 2307.06688,
+  following Horvath 2015); random amplitudes per wave, seeded; three FFT cascades 256x256 (the biggest 12 peak wavelengths
+  across, each next 7.3x smaller, so no tiling); per cascade height, sideways "choppy" displacement (points move toward
+  crests: sharp crests, wide troughs), slopes and the displacement's derivatives, with mip chains, in one GPU buffer.
+- **On the GPU:** the true wave surface is marched (heightfield, halved down to 0.3 mm) out to 150x the crest height, the
+  flat sea beyond; the chop is undone with Newton steps (plain repeats wandered on steep crests and left seams); waves a
+  pixel can't show become roughness (their slope variance, exact per mip level, plus the spectrum's tail past the grids),
+  so far water turns into the soft glitter band under the sun with no shimmer; the surface is a dielectric skin (F0 0.02)
+  over a matte body in the path tracer (sun glitter by MIS like every other glossy surface); whitecaps where the surface
+  folds (the Jacobian), at the coverage MEASURED for the wind (Monahan and O'Muircheartaigh 1980: 0.5% at 8 m/s, 1.8% at
+  12); light through thin crests toward a low sun. Objects stand in it with true waterlines.
+- **Panel:** Wind (with its Beaufort name), Wind toward, Fetch, Waves, Choppiness, Foam, Wave pattern + Shuffle.
+- **Checks (self-test 175/175, 14 new for the ocean, every one against an outside number or a second derivation):** the
+  FFT's axes/scale/sign on single known waves; Parseval; the grids hold the spectrum (0.2082 vs 0.2071 m^2 by
+  quadrature); waves run with the wind (29.9 vs 30 degrees); Hs 1.82 m vs the growth law's 1.42 (the fits differ, known);
+  maps vs finite differences (correlation 0.9998); whitecaps on crests; the analytic normal vs finite differences of the
+  surface (0.83 degrees on 8.2); GPU = CPU (0.2 mm); slanting rays land on the waves; roughness exactly = the tail (sharp)
+  and tail + all waves (averaged); total slope variance 0.038 vs Cox and Munk's measured 0.044; whitecap coverage 1.80% vs
+  the law's 1.84%. Scenarios 27/820/0.
+- **Bugs found on the way (all fixed, each by looking first):** a march step could jump the whole wave band (1 m off; the
+  self-test caught it); bright lines along folded crests (chop: Newton fixed the undo, lower default chop 0.8 and a
+  bigger first patch made crests short and varied); dark olive lines on crest backs (the shading normal faced away from
+  the eye and paths went under the sea: bent toward the eye, as engines do).
+- **Renders:** golden hour through a ruin, and a force-6 day with whitecaps (kept outside the repo; where: the private
+  open-issues sheet).
+- Not yet: animation (time) is built into the method but not wired; foam is a flat white (a foam texture would help close
+  up); no refraction into clear shallow water (the body is opaque deep sea).
+
 **2026-12-06 13:30: PROFILES: EXTRUDE AND REVOLVE (asked for: "you can design a profile in 2D and then rotate it
 around... You need an extrude command").**
 - Two new part types (Profiles.swift; Shaders.metal sdProfile / profileDist, types 9 and 10): `extrude` (a 2D profile

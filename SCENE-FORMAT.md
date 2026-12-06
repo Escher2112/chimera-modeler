@@ -191,3 +191,14 @@ All are scaled so `blend` means the same thing: where two surfaces meet at equal
 ## Settings
 `floor` (bool), `floorY`, `shadows` (bool), `ao` (contact shading, bool), `lightAz` (degrees around), `lightEl` (degrees up),
 `bg` (background brightness), `res` (canvas pixels per screen pixel: 0.75, 1, 1.5, 2).
+
+### Open water (macOS app; the floor becomes an ocean to the horizon)
+`water: true` turns the floor (at `floorY`) into a sea built from a real wave spectrum (Ocean.swift). The sea state:
+`waterWind` (m/s at 10 m; default 8: about force 5), `waterWindDir` (degrees from +x toward +z: where the wind and the waves
+go; default 30), `waterFetch` (km of open water the wind has crossed; short = young and choppy, long = long rollers;
+default 120), `waterSeed` (the wave pattern; any whole number). The look: `waterWaves` (0 = a calm mirror, 1 = as the wind
+makes them, up to 3), `waterChop` (sharp crests and wide troughs, 0 to 2, default 0.8), `waterFoam` (0 = none, 1 = the
+whitecaps measured for that wind, 2 = four times as many), `waterColor` (the deep water's own colour, `#rrggbb`).
+`waterWaveSize` is only read from scenes made before 2026-12-06, to choose their wind.
+Guide: a glassy morning: wind 2, fetch 20. A fresh breeze: wind 9. A strong breeze with whitecaps: wind 12, fetch 300. A
+gale: wind 20, fetch 600, waves 1, foam 1.2. Swell rolling toward the camera: point `waterWindDir` at it.

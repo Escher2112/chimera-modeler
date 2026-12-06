@@ -582,9 +582,11 @@ func runScenarios(outDir: URL) -> Bool {
         R.act("repeat the column: 2 across, 6 feet apart") { R.state.repeatGrid(rows: 1, cols: 2, dx: 1.8288, dz: 1) }
         R.settings("open sky, sun low in the west") { $0.env = "sky"; $0.lightAz = 250; $0.lightEl = 9; $0.sunColor = "#ffc88a"; $0.clouds = 0.35 }
         R.settings("the floor becomes open water") { $0.floor = true; $0.floorY = 0; $0.water = true }
-        R.settings("bigger waves") { $0.waterWaves = 1.4; $0.waterWaveSize = 3 }
+        R.settings("a stronger wind over a long fetch") { $0.waterWind = 14; $0.waterFetch = 400; $0.waterWaves = 1.2 }
+        R.settings("the wind swings round, a new wave pattern") { $0.waterWindDir = 200; $0.waterSeed = 3 }
+        R.settings("glassy chop, no foam") { $0.waterChop = 0; $0.waterFoam = 0 }
         R.settings("calm water") { $0.waterWaves = 0 }
-        R.settings("a little wind again, deep teal") { $0.waterWaves = 0.9; $0.waterWaveSize = 2; $0.waterColor = "#0b3a40" }
+        R.settings("a little wind again, deep teal") { $0.waterWaves = 0.9; $0.waterWind = 6; $0.waterChop = 1; $0.waterFoam = 1; $0.waterColor = "#0b3a40" }
         R.settings("haze along the horizon") { $0.haze = 0.012; $0.hazeHeight = 40; $0.hazeColor = "#d8b89a" }
         R.settings("thick haze, then clear again") { $0.haze = 0.2; $0.hazeHeight = 5 }
         R.settings("back to a light haze") { $0.haze = 0.012; $0.hazeHeight = 40 }

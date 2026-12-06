@@ -449,8 +449,18 @@ struct SceneInspector: View {
         if state.doc.settings.water {
             ColorPicker("Water colour", selection: Binding(get: { Color(hex: state.doc.settings.waterColor) }, set: { state.doc.settings.waterColor = $0.hex; state.commit() }),
                         supportsOpacity: false).help("the deep water's own colour; the surface mirrors the sky over it")
-            NumberRow(label: "Waves", value: sb(\.waterWaves), range: 0...2, hard: 0...3, digits: 2, commit: state.commit)
-            NumberRow(label: "Wave size", value: sb(\.waterWaveSize), range: 0.2...10, hard: 0.05...100, digits: 2, tip: "metres", commit: state.commit)
+            NumberRow(label: "Wind", value: sb(\.waterWind), range: 1...25, hard: 0.5...40, digits: 1, tip: "metres a second at 10 m; the sea it raises", commit: state.commit)
+            Text(beaufort(state.doc.settings.waterWind)).font(.caption).foregroundStyle(.secondary)
+            NumberRow(label: "Wind toward", value: sb(\.waterWindDir), range: 0...360, digits: 0, tip: "degrees: where the wind and the waves go", commit: state.commit)
+            NumberRow(label: "Fetch", value: sb(\.waterFetch), range: 1...1000, hard: 0.2...5000, digits: 0, tip: "km of open water the wind has crossed: short = a young, choppy sea; long = long rollers", commit: state.commit)
+            NumberRow(label: "Waves", value: sb(\.waterWaves), range: 0...2, hard: 0...3, digits: 2, tip: "0 = a calm mirror, 1 = as the wind makes them", commit: state.commit)
+            NumberRow(label: "Choppiness", value: sb(\.waterChop), range: 0...2, digits: 2, tip: "sharp crests and wide troughs", commit: state.commit)
+            NumberRow(label: "Foam", value: sb(\.waterFoam), range: 0...2, digits: 2, tip: "whitecaps where crests break", commit: state.commit)
+            HStack {
+                Text("Wave pattern \(Int(state.doc.settings.waterSeed))").font(.callout)
+                Spacer()
+                Button("Shuffle") { state.doc.settings.waterSeed += 1; state.commit() }.help("the same sea, a different pattern of waves")
+            }
         }
         toggle("Shadows", \.shadows)
         toggle("Contact shading", \.ao)
@@ -793,4 +803,13 @@ struct SpaceMouseView: View {
         .padding(16)
         .frame(width: 460)
     }
+}
+
+// the wind as sailors name it (Beaufort scale, m/s at 10 m)
+func beaufort(_ v: Double) -> String {
+    let names: [(Double, String)] = [(0.5, "calm"), (1.6, "light air"), (3.4, "light breeze"), (5.5, "gentle breeze"), (8.0, "moderate breeze"),
+                                     (10.8, "fresh breeze"), (13.9, "strong breeze"), (17.2, "near gale"), (20.8, "gale"), (24.5, "strong gale"),
+                                     (28.5, "storm"), (32.7, "violent storm")]
+    for (i, (top, name)) in names.enumerated() where v < top { return "Force \(i): \(name)" }
+    return "Force 12: hurricane"
 }
