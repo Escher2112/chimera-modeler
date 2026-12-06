@@ -94,7 +94,7 @@ plant and architecture designers.
 3. **Instancing and arrays.** (First piece built 2026-12-06: the fabric, a grid of tiles drawn as one part by looking
    only at the nine tiles around a point; the same trick will do arrays of any part.) Linear, grid and radial arrays, and the distance field's own trick, domain repetition: a
    colonnade of 40 columns costs about the same to draw as one.
-4. **PINNED 2026-12-06: multiple importance sampling in the path tracer.** Today a surface smoother than roughness 0.2
+4. **DONE 2026-12-06 (see WHAT-THIS-IS.md, 11:45): multiple importance sampling in the path tracer.** Today a surface smoother than roughness 0.2
    (GGX alpha < 0.04) counts as a mirror: no light sampling, so it finds lights only by a reflected ray hitting them,
    which is grainy for small lights (dark specks the denoiser leaves behind; seen on the first background at 0.17).
    Fix: sample the lights AND the reflection everywhere and weight each by the balance heuristic (light pdf per area,

@@ -58,7 +58,8 @@ wider picture shows more at the sides, never more above and below.
 - Glass and caustics: put a light behind or above glass, so its light comes through and focuses on the surface in front.
   Coloured glass throws coloured light.
 - Shiny metal shows the lights it reflects, not its own colour: what it mirrors decides how it looks. Big soft lights
-  make broad sheens; small lights make crisp highlights.
+  make broad sheens; small lights make crisp highlights. Any roughness renders clean (the path tracer weighs light
+  sampling against reflection); below about 0.045 a surface is a perfect mirror.
 - Watch the colour of the light: one temperature for the key (6500 K neutral, 3000 K warm), maybe a cooler or warmer rim.
 
 3. COLOUR

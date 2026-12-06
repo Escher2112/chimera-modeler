@@ -59,6 +59,22 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 11:45: MULTIPLE IMPORTANCE SAMPLING in the path tracer (the pinned fix).**
+- **Why:** everything smoother than roughness 0.2 counted as a mirror: no aiming at lights, so small lights reached it only
+  by luck. Grain, and dark specks the denoiser left (the first fabric background at roughness 0.17).
+- **Now** (Shaders.metal misW, lightPdfHit, sampleLights, bsdfPdf, trace): every surface but a perfect mirror (roughness
+  under about 0.045), glass and clear coat is lit both ways, aiming at a light and following its own reflection, each
+  weighted by the power heuristic (Veach 1997). Lights met by any ray now stop it (a panel is opaque from the front).
+  Bulbs with a radius are sampled by the cone they fill (exact for a ball of even radiance); a spot's bulb dims outside
+  its beam when seen too. Radius-0 bulbs and lights hidden from view stay light sampling only. The sun is weighted the same
+  way; sunlight onto a smooth metal that a photon-mapped surface already got by that mirror is not counted twice.
+- **Checks** (self-test 127/127): a visible panel on matte 2.2961 vs hidden 2.2964; a 10 cm bulb = a point bulb (I / d^2);
+  metal at 0.12 and 0.30 mirroring a panel, weighted vs light sampling alone, 1.1% and 0.5%; the sun on matte 0.8545 vs
+  0.8549; furnace, caustic and earlier light checks unchanged. Scenarios 22 / 699 / 0.
+- **Seen:** the roughness-0.17 scene at 64 samples, no denoising: the old tracer's highlights are grainy with dark specks,
+  the new one's smooth. About 1.8x the time per sample there (more light sampling; measured while another render ran).
+  The roadmap's item 4 is done; backgrounds no longer need to stay at roughness 0.21 or above.
+
 **2026-12-06 10:20: COMPOSING LIKE A PHOTOGRAPHER; DENTS FOR EVERY BALL; GUIDES IN THE VIEW.**
 - **Asked for:** think like a photographer on every render (the first background was barely off centre), and bake the
   rules into the app so an agent is told them; toggles in the view for the rule of thirds, eye line, vanishing points.

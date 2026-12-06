@@ -24,7 +24,7 @@ VARIANTS = {
                   metal="#d6d1c9", rough=0.21, wave="swell", amp=0.17, length=1.9,
                   balls=[("Blue", 0.42, "#2f6fe0"), ("Amber", 0.27, "#e89a2c"), ("Violet", 0.18, "#b49af2")]),
     # the mirror of "woven": titanium, the big amber ball low on the right with ripples spreading from it, two up on the left
-    "titanium-ripples": dict(sheet=WOVEN_H, metal="#c2bab2", rough=0.22, wave="ripples", amp=0.05, length=0.7,
+    "titanium-ripples": dict(sheet=WOVEN_H, metal="#c2bab2", rough=0.22, wave="ripples", amp=0.09, length=0.95,
                              balls=[("Amber", 0.40, "#e89a2c"), ("Blue", 0.25, "#2f6fe0"), ("Ice", 0.16, "#cfe6f2")]),
 }
 LAYOUTS = {   # --at for each ball, by variant: the main ball on a thirds point, the others closing a triangle

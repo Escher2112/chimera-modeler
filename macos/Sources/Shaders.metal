@@ -794,9 +794,10 @@ float shadowTo(Ctx c, float3 ro, float3 rd, float dist, float k) {
   res = clamp(res, 0.0, 1.0);
   return res * res * (3.0 - 2.0 * res);
 }
-// the nearest glowing light a ray meets before tMax (the camera and mirrors see bulbs and panels): its radiance, and where
-float3 emitterHit(Ctx c, float3 ro, float3 rd, float tMax, thread float& tE) {
+// the nearest glowing light a ray meets before tMax: its radiance, where (tE), and which light (kE)
+float3 emitterHit(Ctx c, float3 ro, float3 rd, float tMax, thread float& tE, thread int& kE) {
   tE = tMax;
+  kE = -1;
   float3 Le = float3(0.0);
   int n = int(c.U.lights.y + 0.5);
   for (int k = 0; k < n; k++) {
@@ -810,13 +811,15 @@ float3 emitterHit(Ctx c, float3 ro, float3 rd, float tMax, thread float& tE) {
       float3 h = ro + rd * t - L.pos;
       float hw = length(L.r3.xyz);
       if (abs(dot(h, L.r3.xyz / max(hw, 1e-6))) > hw || abs(dot(h, areaDepthAxis(L))) > L.r3.w) continue;
-      tE = t; Le = L.emit;
+      tE = t; Le = L.emit; kE = k;
     } else if (L.radius > 0.0) {
       float2 ts = sphIntersect(ro, rd, L.pos, L.radius);
       if (ts.y <= 0.0) continue;
       float t = ts.x > 1e-4 ? ts.x : ts.y;
       if (t >= tE) continue;
-      tE = t; Le = L.emit / (PI * L.radius * L.radius);   // a ball sending I per steradian has radiance I / (pi r^2)
+      tE = t; kE = k;
+      Le = L.emit / (PI * L.radius * L.radius);           // a ball sending I per steradian has radiance I / (pi r^2)
+      if (L.type == 1) Le *= smoothstep(L.r3.x, max(L.r3.y, L.r3.x + 1e-4), dot(L.dir, -rd));   // a spot's, inside its beam
     }
   }
   return Le;
@@ -959,8 +962,8 @@ fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buff
   cameraRay(c, ndc, ro, rd);
   Hit h = castRay(c, ro, rd);
   if (U.lights.y > 0.5) {                                 // a bulb or panel in front of everything else
-    float tE;
-    float3 Le = emitterHit(c, ro, rd, h.tHit > 0.0 ? h.tHit : (h.tFloor > 0.0 ? h.tFloor : 1e9), tE);
+    float tE; int kE;
+    float3 Le = emitterHit(c, ro, rd, h.tHit > 0.0 ? h.tHit : (h.tFloor > 0.0 ? h.tFloor : 1e9), tE, kE);
     if (any(Le > 0.0)) return float4(finish(c, Le), 1.0);
   }
   float3 col;
@@ -1118,25 +1121,80 @@ bool occludedTo(Ctx c, float3 ro, float3 rd, float dist) {
   if (t1 <= t0) return false;
   return marchS(c, ro, rd, t0, t1, 1.0) > 0.0;
 }
-// light sampling: one light picked at random (weighted back by the count), at a random point on it: a random cell of an
-// area light, jittered inside it; anywhere inside a bulb with a radius (soft shadows). Returns light per unit cos, or 0.
-float3 sampleLights(Ctx c, float3 p, thread uint& seed, thread float3& wi) {
+// ---------- multiple importance sampling (2026-12-06) ----------
+// A surface that isn't a perfect mirror is lit two ways: by aiming at a light ("light sampling") and by following its own
+// reflection until it happens to meet one ("BSDF sampling"). Each way counts with a weight from the power heuristic
+// (Veach 1997): its own probability squared over the sum of both squared, for that direction, so the two always add to
+// one and each wins where it is the reliable one (light sampling on matte surfaces, the reflection on shiny ones). Perfect
+// mirrors, glass and clear coat stay pure reflection; bulbs of radius 0 and lights hidden from view stay pure light sampling.
+inline float misW(float a, float b) { float a2 = a * a, b2 = b * b; return a2 + b2 > 0.0 ? a2 / (a2 + b2) : 1.0; }
+inline float oneMinusCosCone(float r, float d) { float x = min(r * r / max(d * d, 1e-12), 1.0); return x / (1.0 + sqrt(1.0 - x)); }
+// a direction inside the cone of half-angle given by 1 - cos (exact for tiny cones: 1 - cos is used directly)
+float3 coneSampleS(float3 dir, float omc, thread uint& seed) {
+  float u = rnd(seed) * omc;                          // 1 - cos of the sampled direction
+  float cz = 1.0 - u, s = sqrt(max(u * (2.0 - u), 0.0)), phi = 2.0 * PI * rnd(seed);
+  return basisFrom(dir) * float3(s * cos(phi), s * sin(phi), cz);
+}
+// the probability (per solid angle, the light's pick of 1 in n included) that light sampling from ro chooses the direction
+// rd that met light k at distance t
+float lightPdfHit(Ctx c, int k, float3 ro, float3 rd, float t) {
+  if (k < 0) return 0.0;
+  float n = max(c.U.lights.y, 1.0);
+  LightG L = lightAt(c, k);
+  if (L.type == 2) {
+    float A = 4.0 * length(L.r3.xyz) * L.r3.w, cl = max(dot(L.dir, -rd), 1e-6);
+    return t * t / (cl * max(A, 1e-12)) / n;
+  }
+  float d = length(L.pos - ro);
+  if (L.radius <= 0.0 || d <= L.radius) return 0.0;
+  return 1.0 / (2.0 * PI * oneMinusCosCone(L.radius, d)) / n;
+}
+// light sampling: one light picked at random (weighted back by the count): a random cell of an area light, jittered inside
+// it; a bulb with a radius by the cone it fills in the sky (it glows with radiance I / pi r^2); a bulb of radius 0 at its
+// point. Returns light per unit cos (0 if blocked), the direction, its probability (per solid angle, with the pick), and
+// whether reflection could also have found it (mis: it can be met by a ray, so the two ways share it).
+float3 sampleLights(Ctx c, float3 p, thread uint& seed, thread float3& wi, thread float& pdf, thread bool& mis) {
   int n = int(c.U.lights.y + 0.5);
   int k = min(int(rnd(seed) * float(n)), n - 1);
   LightG L = lightAt(c, k);
-  float3 q = L.pos;
+  pdf = 0.0; mis = false;
+  float3 E;
+  float dist;
   if (L.type == 2) {
     float cu = max(L.cells.x, 1.0), cv = max(L.cells.y, 1.0);
     float su = (floor(rnd(seed) * cu) + rnd(seed)) / cu, sv = (floor(rnd(seed) * cv) + rnd(seed)) / cv;
-    q += (2.0 * su - 1.0) * L.r3.xyz + (2.0 * sv - 1.0) * L.r3.w * areaDepthAxis(L);
-  } else if (L.radius > 0.0) {
-    float z = 2.0 * rnd(seed) - 1.0, ph = 2.0 * PI * rnd(seed), s = sqrt(max(1.0 - z * z, 0.0));
-    q += L.radius * pow(rnd(seed), 1.0 / 3.0) * float3(s * cos(ph), s * sin(ph), z);
+    float3 q = L.pos + (2.0 * su - 1.0) * L.r3.xyz + (2.0 * sv - 1.0) * L.r3.w * areaDepthAxis(L);
+    E = lightFrom(L, p, q, wi, dist);
+    float A = 4.0 * length(L.r3.xyz) * L.r3.w, cl = dot(L.dir, -wi);
+    if (cl > 0.0) { pdf = dist * dist / (cl * max(A, 1e-12)) / float(n); mis = L.visible; }
+  } else if (L.radius > 0.0 && length(L.pos - p) > L.radius * 1.001) {
+    float3 toC = L.pos - p;
+    float d = length(toC), omc = oneMinusCosCone(L.radius, d);
+    wi = coneSampleS(toC / d, omc, seed);
+    float b = dot(toC, wi), h = b * b - (d * d - L.radius * L.radius);   // where the ray meets the ball
+    dist = b - sqrt(max(h, 0.0));
+    float pc = 1.0 / (2.0 * PI * omc);
+    E = L.emit / (PI * L.radius * L.radius) / pc;      // radiance / probability: light per unit cos
+    if (L.type == 1) E *= smoothstep(L.r3.x, max(L.r3.y, L.r3.x + 1e-4), dot(L.dir, -wi));
+    pdf = pc / float(n); mis = L.visible;
+  } else {
+    E = lightFrom(L, p, L.pos, wi, dist);
   }
-  float dist;
-  float3 E = lightFrom(L, p, q, wi, dist);
   if (max(E.r, max(E.g, E.b)) <= 0.0 || occludedTo(c, p, wi, dist)) return float3(0.0);
   return E * float(n);
+}
+// the probability (per solid angle) that this surface's own sampling picks wi: the shiny lobe (visible normals, Heitz
+// 2018: G1(v) D(h) / (4 n.v)) chosen with pSpec, the matte one (cos / pi) otherwise; specOn false when the shiny lobe is a
+// perfect mirror and so never lands on a sampled light
+float bsdfPdf(float3 nf, float3 wo, float3 wi, float a, float pSpec, bool specOn) {
+  float NoL = dot(nf, wi);
+  if (NoL <= 0.0) return 0.0;
+  float pd = (1.0 - pSpec) * NoL / PI;
+  if (!specOn) return pd;
+  float NoV = max(dot(nf, wo), 1e-4);
+  float3 h = normalize(wi + wo);
+  float NoH = max(dot(nf, h), 0.0), a2 = a * a, dd = NoH * NoH * (a2 - 1.0) + 1.0;
+  return pd + pSpec * smithG1(NoV, a) * (a2 / (PI * dd * dd)) / (4.0 * NoV);
 }
 
 // gA, gB: the denoiser's guide, taken at the first surface that isn't glass or a mirror (what the pixel really shows,
@@ -1147,7 +1205,11 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
   float travelled = 0.0;
   // covered: the last diffuse bounce took its caustics from a photon map (the floor's, or the grid), so sunlight reached
   // from there through glass or a mirror is already counted and mustn't be counted again
-  bool inside = false, lastSpec = true, covered = false;
+  // lastDelta: the ray came from the camera or a perfect mirror, glass or clear coat (whatever it meets counts in full);
+  // otherwise lastPdf is how likely the last bounce was to send it this way (for the weights, multiple importance sampling)
+  bool inside = false, lastDelta = true, covered = false;
+  float lastPdf = 0.0;
+  float pSun = 1.0 / (2.0 * PI * max(1.0 - c.U.lightDir.w, 1e-7));   // the sun's light sampling: uniform over its disc
   float3 sd = normalize(c.U.lightDir.xyz);
   float floorY = c.U.floorCol.w;
   int env = c.U.flags.z;
@@ -1164,12 +1226,12 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
         if (t1 > t0) tH = marchS(c, ro, rd, t0, t1, inside ? -1.0 : 1.0);
       }
     }
-    if (lastSpec && c.U.lights.y > 0.5) {                 // the camera and mirrors see bulbs and panels (light sampling covers the rest)
-      float tE;
-      float3 Le = emitterHit(c, ro, rd, tH > 0.0 ? tH : (tF > 0.0 ? tF : 1e9), tE);
+    if (c.U.lights.y > 0.5) {                             // a bulb or panel met by the ray: in full after a mirror, else weighted
+      float tE; int kE;
+      float3 Le = emitterHit(c, ro, rd, tH > 0.0 ? tH : (tF > 0.0 ? tF : 1e9), tE, kE);
       if (any(Le > 0.0)) {
         if (gA.w == 0.0) { gA = float4(1.0, 1.0, 1.0, 1.0); gB = float4(-rd, travelled + tE); }
-        L += thr * Le;
+        L += thr * Le * (lastDelta ? 1.0 : misW(lastPdf, lightPdfHit(c, kE, ro, rd, tE)));
         break;
       }
     }
@@ -1177,7 +1239,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       if (gA.w == 0.0) { gA = float4(1.0, 1.0, 1.0, 1.0); gB = float4(-rd, 1e4); }   // the sky: nothing to divide out
       float3 e = envSky(c, rd);
       bool viaMap = covered;
-      if (lastSpec && !viaMap && c.U.powers.x > 0.0 && env != 3 && dot(rd, sd) > c.U.lightDir.w) e += sunRad(c);
+      if (!viaMap && c.U.powers.x > 0.0 && env != 3 && dot(rd, sd) > c.U.lightDir.w) e += sunRad(c) * (lastDelta ? 1.0 : misW(lastPdf, pSun));
       if (b == 0) e *= c.U.powers.w;
       L += thr * e;
       break;
@@ -1216,7 +1278,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       float3 tdir = refract(rd, h, eta);
       if (rnd(seed) < F || dot(tdir, tdir) < 1e-6) { rd = reflect(rd, h); ro = p + nf * eps; }
       else { rd = normalize(tdir); ro = p - nf * eps; inside = !inside; }
-      lastSpec = true;
+      lastDelta = true;
       continue;
     }
     float3 nf = dot(n, wo) > 0.0 ? n : -n;
@@ -1228,7 +1290,7 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
         rd = reflect(rd, B * sampleVNDF(transpose(B) * wo, 0.03, seed));
         if (dot(rd, nf) <= 0.0) break;
         ro = p + nf * eps;
-        lastSpec = true;
+        lastDelta = true;
         covered = false;                                 // photons don't bounce off clear coat
         continue;
       }
@@ -1242,34 +1304,38 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       L += thr * diffAlb / PI * causticHashAt(P, hkeys, hflux, ps, nf, float2(rnd(seed), rnd(seed)) - 0.5);
     }
     float a = max(m.rough * m.rough, 0.002);
-    bool sharp = a < 0.04;
-    if (c.U.powers.x > 0.0 && env != 3 && (pSpec < 1.0 || !sharp)) {
+    // a perfect mirror lobe (roughness about 0.045 or less) is never found by aiming at a light: it stays pure reflection.
+    // (Before 2026-12-06 everything smoother than roughness 0.2 counted as a mirror, and small lights came out grainy.)
+    bool delta = a <= 0.0021;
+    // sunlight onto a smooth metal that a photon-mapped surface already received by this mirror: don't count it twice
+    bool sunInMap = covered && m.metal > 0.5 && m.rough < 0.2;
+    if (c.U.powers.x > 0.0 && env != 3 && (pSpec < 1.0 || !delta) && !sunInMap) {
       float3 ws = coneSample(sd, c.U.lightDir.w, seed);
       float cw = dot(nf, ws);
       if (cw > 0.0 && !occluded(c, p + nf * eps, ws)) {
         float3 f = diffAlb / PI;
-        if (!sharp) {
+        if (!delta) {
           float3 hh = normalize(ws + wo);
           float NoH = max(dot(nf, hh), 0.0), a2 = a * a, dd = NoH * NoH * (a2 - 1.0) + 1.0;
           float3 Fh = F0 + (1.0 - F0) * pow(1.0 - clamp(dot(ws, hh), 0.0, 1.0), 5.0);
           f += Fh * (a2 / (PI * dd * dd)) * smithG1(NoV, a) * smithG1(cw, a) / (4.0 * NoV * cw);
         }
-        L += thr * f * cw * sunIrr(c);
+        L += thr * f * cw * sunIrr(c) * misW(pSun, bsdfPdf(nf, wo, ws, a, pSpec, !delta));
       }
     }
-    if (c.U.lights.y > 0.5 && (pSpec < 1.0 || !sharp)) {   // the scene's lights, the same way as the sun
-      float3 wl;
-      float3 El = sampleLights(c, p + nf * eps, seed, wl);
+    if (c.U.lights.y > 0.5 && (pSpec < 1.0 || !delta)) {   // the scene's lights, the same way as the sun
+      float3 wl; float pl; bool mis;
+      float3 El = sampleLights(c, p + nf * eps, seed, wl, pl, mis);
       float cw = dot(nf, wl);
       if (cw > 0.0 && any(El > 0.0)) {
         float3 f = diffAlb / PI;
-        if (!sharp) {
+        if (!delta) {
           float3 hh = normalize(wl + wo);
           float NoH = max(dot(nf, hh), 0.0), a2 = a * a, dd = NoH * NoH * (a2 - 1.0) + 1.0;
           float3 Fh = F0 + (1.0 - F0) * pow(1.0 - clamp(dot(wl, hh), 0.0, 1.0), 5.0);
           f += Fh * (a2 / (PI * dd * dd)) * smithG1(NoV, a) * smithG1(cw, a) / (4.0 * NoV * cw);
         }
-        L += thr * f * cw * El;
+        L += thr * f * cw * El * (mis ? misW(pl, bsdfPdf(nf, wo, wl, a, pSpec, !delta)) : 1.0);
       }
     }
     if (rnd(seed) < pSpec) {
@@ -1281,12 +1347,14 @@ float3 trace(Ctx c, constant PTParams& P, device const float* caus, device const
       float3 F = F0 + (1.0 - F0) * pow(1.0 - clamp(dot(wi, h), 0.0, 1.0), 5.0);
       thr *= F * smithG1(NoL, a) / pSpec;
       rd = wi;
-      lastSpec = sharp;
+      lastDelta = delta;
+      lastPdf = bsdfPdf(nf, wo, wi, a, pSpec, !delta);
       if (!(m.metal > 0.5 && m.rough < 0.2)) covered = false;   // the photons' mirrors are smooth metals only
     } else {
       rd = cosineSample(nf, seed);
       thr *= diffAlb / (1.0 - pSpec);
-      lastSpec = false;
+      lastDelta = false;
+      lastPdf = bsdfPdf(nf, wo, rd, a, pSpec, !delta);
       covered = isFloor ? P.recv.w > 0.0 : P.hash.y > 0.0;
     }
     ro = p + nf * eps;

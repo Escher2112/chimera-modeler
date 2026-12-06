@@ -620,6 +620,48 @@ enum Headless {
             ok = abs(inBeam / want - 1) < 0.02 && outBeam < 1e-4
             lines.append(String(format: "%@ lights: a 20-degree spot lights the spot below like the bulb (%.4f) and nothing 37 degrees out (%.5f)", ok ? "ok  " : "FAIL", inBeam, outBeam))
             allOK = allOK && ok
+            // Multiple importance sampling (2026-12-06): a light the camera can see is found two ways (aimed at, and met by a
+            // reflected ray) and the two are weighted; a hidden one only by aiming. Both must give the same light.
+            var panelV = panel; panelV.visible = true
+            let gotV = probe([panelV], samples: 4096)
+            ok = abs(gotV / wantA - 1) < 0.03
+            lines.append(String(format: "%@ lights (MIS): the same panel, visible, on matte gives the same: got %.4f want %.4f", ok ? "ok  " : "FAIL", gotV, wantA))
+            allOK = allOK && ok
+            var ball = Light("point", name: "ball", pos: [0, 2, 0], power: 100); ball.radius = 0.1
+            let gotB = probe([ball], samples: 4096)
+            ok = abs(gotB / want - 1) < 0.02
+            lines.append(String(format: "%@ lights (MIS): a 10 cm bulb 2 m up, sampled by the cone it fills: E = I / d^2 exactly: got %.4f want %.4f", ok ? "ok  " : "FAIL", gotB, want))
+            allOK = allOK && ok
+            // shiny metal (roughness 0.12, which counted as a mirror before; and 0.3) mirroring a 1 m panel: visible and hidden agree
+            func probeMat(_ mat: Mat, _ lights: [Light], samples: Int) -> Double {
+                state.doc.parts = [P("box") { $0.size = [3, 0.5, 3]; $0.pos = [0, -0.5, 0]; $0.mat = mat; $0.color = "#d6d1c9" }]
+                state.doc.lights = lights
+                let v = renderer.ptProbe(ro: SIMD3(-1, 1, 0), rd: simd_normalize(SIMD3(1, -1, 0)), samples: samples) { u in u.flags.z = 2; u.flags.x = 0; u.powers.x = 0; u.powers.y = 0 }
+                return Double(v.x + v.y + v.z) / 3
+            }
+            for r in [0.12, 0.3] {
+                // 1 W: light sampling alone on a shiny lobe makes rare huge samples, and they must stay under the firefly cap (20)
+                var mirrored = Light("area", name: "mirrored", pos: [2, 2, 0], power: 1); mirrored.size = [1, 1]
+                mirrored.visible = false
+                let hidden = probeMat(Mat(rough: r, metal: 1), [mirrored], samples: 16384)
+                mirrored.visible = true
+                let seen = probeMat(Mat(rough: r, metal: 1), [mirrored], samples: 16384)
+                ok = abs(seen / hidden - 1) < 0.04 && hidden > 0.001
+                lines.append(String(format: "%@ lights (MIS): metal at roughness %.2f mirroring a panel: weighted %.4f vs light sampling alone %.4f", ok ? "ok  " : "FAIL", r, seen, hidden))
+                allOK = allOK && ok
+            }
+            // the sun, overhead, on white matte: light sampling and reflection weighted must still give E = 3 x its colour
+            do {
+                state.doc.parts = [P("box") { $0.size = [3, 0.5, 3]; $0.pos = [0, -0.5, 0]; $0.mat = Mat(rough: 1); $0.color = "#ffffff" }]
+                state.doc.lights = []
+                state.doc.settings.lightEl = 90; state.doc.settings.sunSize = 2.5
+                let v = renderer.ptProbe(ro: SIMD3(0, 1, 0), rd: SIMD3(0, -1, 0), samples: 4096) { u in u.flags.z = 2; u.flags.x = 0; u.powers.x = 1; u.powers.y = 0 }
+                let sc = hexToLinear(state.doc.settings.sunColor)
+                let wantS = f * 3 * Double(sc.x + sc.y + sc.z) / 3, gotS = Double(v.x + v.y + v.z) / 3
+                ok = abs(gotS / wantS - 1) < 0.02
+                lines.append(String(format: "%@ sun (MIS): overhead on white matte: radiance got %.4f want %.4f", ok ? "ok  " : "FAIL", gotS, wantS))
+                allOK = allOK && ok
+            }
             // (10 W: a sample is capped at the firefly limit, 20, and a 100 W panel seen head-on is 31.8; both are pure white)
             panel.visible = true; panel.power = 10
             let seen = probe([panel], ro: SIMD3(0, 1, 0), rd: SIMD3(0, 1, 0), samples: 64)
