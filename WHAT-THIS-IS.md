@@ -59,7 +59,7 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-06 17:10: FORESTS (the second half of "mountains and procedurally generated trees and forests"; models:
+**2026-12-06 14:13: FORESTS (the second half of "mountains and procedurally generated trees and forests"; models:
 Vue's EcoSystems, Plant Factory).**
 - A `forest` part (Forest.swift; Shaders.metal treeConifer / treeBroadleaf / forestDist / forestPaint; type 12): one tree
   slot per grid cell (jittered), filled by ecosystem rules on the CPU when the scene is packed: not steeper than the
@@ -76,7 +76,7 @@ Vue's EcoSystems, Plant Factory).**
   (a coarse canopy height grid would let rays skip the empty air between crowns). Crowns are still a little soft and
   round close up; leaves as cards or a canopy micro-noise would be the next step.
 
-**2026-12-06 16:20: TERRAIN (asked for: Ryan Bliss's tools, "mountains and procedurally generated trees and forests...
+**2026-12-06 13:59: TERRAIN (asked for: Ryan Bliss's tools, "mountains and procedurally generated trees and forests...
 get all that baked into this"; researched: Vue, Gaea, World Machine).**
 - A `terrain` part (Terrain.swift; Shaders.metal terrainDist / terrainPaint; type 11): a 512x512 heightfield in its box,
   made the way Gaea and World Machine make one: ridged multifractal (Musgrave) + fBm, domain-warped; an edge mask (a
@@ -97,7 +97,7 @@ get all that baked into this"; researched: Vue, Gaea, World Machine).**
   painted". Bugs caught: re-stretching heights after erosion undid the weathering (the self-test showed it).
 - Not yet: forests on it (next: item 5), close-up detail below a texel (a micro-noise layer), terrains in the web version.
 
-**2026-12-06 15:10: OCEAN V2 (asked for: "that water... seems very matrixy... go look at best practice for water
+**2026-12-06 13:36: OCEAN V2 (asked for: "that water... seems very matrixy... go look at best practice for water
 generation in both game engines and current rendering engines").**
 - **Why the old water looked like a grid:** ten fixed sine trains bending a flat plane's normal. Replaced entirely.
 - **Now** (Ocean.swift; Shaders.metal ocean*): the film/game method (Tessendorf FFT ocean). A JONSWAP spectrum (wind,
@@ -129,7 +129,7 @@ generation in both game engines and current rendering engines").**
 - Not yet: animation (time) is built into the method but not wired; foam is a flat white (a foam texture would help close
   up); no refraction into clear shallow water (the body is opaque deep sea).
 
-**2026-12-06 13:30: PROFILES: EXTRUDE AND REVOLVE (asked for: "you can design a profile in 2D and then rotate it
+**2026-12-06 13:05: PROFILES: EXTRUDE AND REVOLVE (asked for: "you can design a profile in 2D and then rotate it
 around... You need an extrude command").**
 - Two new part types (Profiles.swift; Shaders.metal sdProfile / profileDist, types 9 and 10): `extrude` (a 2D profile
   pushed out along the part's depth, every edge rounded by Rounding) and `revolve` (spun round the part's y axis).
@@ -150,7 +150,7 @@ around... You need an extrude command").**
 - Not yet: the goblet/lathe builder in Architecture.swift still builds from stacked parts; moving it onto `revolve` is a
   follow-up. The web version doesn't draw these two types.
 
-**2026-12-06 12:35: THE CSG TREE (asked for: "make sure everything is additive and subtractive and that things don't get
+**2026-12-06 12:31: THE CSG TREE (asked for: "make sure everything is additive and subtractive and that things don't get
 messy... how many levels of depth... pull things out and move them up a level").**
 - **Before:** a flat list; each part in an object; inside an object each part's op worked on everything above it (a left
   fold): one level, and (A - B) + (C - D) couldn't be said (D cut A too). Groups (`link`, this morning) only moved together.
