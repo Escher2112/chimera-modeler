@@ -43,7 +43,7 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 |---|---|
 | `id` | unique text; made up if missing or repeated |
 | `name` | shown in the parts list |
-| `type` | `sphere`, `box`, `cylinder`, `capsule`, `torus`, `cone`, `ellipsoid`, `mesh`, `fabric`, `extrude`, `revolve` (`mesh`, `fabric`, `extrude` and `revolve` are macOS app only for now; the web version leaves them out) |
+| `type` | `sphere`, `box`, `cylinder`, `capsule`, `torus`, `cone`, `ellipsoid`, `mesh`, `fabric`, `extrude`, `revolve` (`mesh`, `fabric`, `extrude`, `revolve` and `terrain` are macOS app only for now; the web version leaves them out) |
 | `parent` | the CSG group it sits in (an `id` in the scene's `groups`). Missing or unknown: the part goes into the top-level group named by its `group` (made if needed), which is how scenes from before the tree open unchanged. `group` is still written: the name of its top-level group (what the web version, which knows only objects, reads) |
 | `link` | (2026-12-06 morning only) read once and folded into the tree: a top-level group whose parts all shared one becomes one piece; then dropped |
 | `fabric` | for a `fabric` part: its tiles and surface (below, "Fabric"). Other parts have no `fabric` field |
@@ -73,6 +73,7 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 | fabric | half width of the sheet (x) | half thickness of one tile | half depth of the sheet (z) | the sheet's middle surface is at pos.y, its waves rise and fall around it |
 | extrude | stretches the profile's x (points at ±1 land at ±size[0]) | stretches the profile's y | half depth (along z) | the profile's lowest point at y = 0 |
 | revolve | stretches the profile's radius (1 lands at size[0]) | stretches its height | unused | the profile's lowest point at y = 0 |
+| terrain | half width (x) | half height: the lowest ground to the highest peak | half depth (z) | pos.y = size[1] (its lowest ground on the floor) |
 
 Settings for the macOS app's light and sky (the web version ignores them): `sunColor` (`#rrggbb`, default `#fff7ec`; warm
 it toward `#ffb46c` for golden hour), and for `env: "sky"` the clouds: `clouds` (cover, 0 to 1), `cloudSize`, `cloudSeed`
@@ -117,6 +118,22 @@ bowing up (−1, running right to left). Up to 64 points; at least 2 (two points
 - An arc stays a circle when the part is stretched (size[0] ≠ size[1]): stretch an arch and its legs grow while its
   crown stays a half circle of the stretched width. For an oval, use `smooth` points.
 - Distances are exact (lines and arcs, then extruded or revolved): no facets at any size.
+
+## Terrain (`terrain`)
+```json
+{ "type": "terrain", "pos": [0, 8, 0], "size": [60, 10, 60],
+  "terrain": { "seed": 4, "features": 3, "ridges": 0.7, "warp": 0.35, "erosion": 0.65, "scree": 0.35,
+               "edge": "island", "look": "alpine", "snow": 0.68 } }
+```
+A heightfield standing in the part's box (512 x 512 heights), made from the spec and nothing else (the same spec is always
+the same land; sizing it is instant). `features` (big shapes across: 1 a massif ... 8 many hills), `ridges` (0 rounded
+hills ... 1 sharp ridges), `roughness` (0.2 ... 0.8, fine detail), `warp` (bend the ranges), `erosion` (rain: 0 ... 1 =
+350,000 drops carving gullies and laying fans), `scree` (weathering: steep faces slump), `edge` (`island`: a noisy coast
+falling into the sea; `fade`: down to the floor at the box's sides; `block`: cut square), `look` (`alpine`, `desert`,
+`volcanic`, `arctic`: painted by slope, height, water flow and sediment; `plain`: the part's own colour and material),
+`snow` (the snow line, a fraction of the height; 1 = none). Kinds that work: alpine range (above), rolling hills
+(features 4, ridges 0.1, scree 0.6, edge fade, snow 1), desert mesas (features 2.5, ridges 0.45, warp 0.5, erosion 0.8,
+scree 0.15, look desert), volcanic island (features 1.5, look volcanic), arctic peaks (ridges 0.85, look arctic, snow 0.35).
 
 ## Fabric
 A sheet of rounded tiles (or square rings) with gaps between them, every tile lying flat on a smooth surface: one part, any

@@ -408,7 +408,47 @@ float profileDist(Ctx c, int i, float3 q, float3 s, float rnd, int type) {
   return sdProfile(B, float2(length(q.xz), q.y));
 }
 
-// Layout per part i (the WebGL texture rows, except the code's bits and row 7 of a fabric, extrude or revolve):
+float fbmN(float3 x, int oct);
+// ---------- terrain (Terrain.swift) ----------
+// A terrain's block: [0] (texels across R, tiles across T, look, snow line); then T*T tile slopes, four to a row (the
+// steepest the ground gets in the tile and round it, height 0...1 per texel); then R*R texels (height 0...1, flow,
+// deposit, 0), row-major from the part's (-x, -z) corner. The ground is a Catmull-Rom surface through the texels (smooth
+// normals up close); the distance is the height gap over the local slope bound (Lipschitz, per tile), never a step past
+// the tile's neighbours, and never less than the box's.
+inline float4 terrTex(device const float4* B, int R, int T, int x, int z) {
+  return B[1 + (T * T + 3) / 4 + clamp(z, 0, R - 1) * R + clamp(x, 0, R - 1)];
+}
+inline float terrCR(float p0, float p1, float p2, float p3, float t) {
+  return 0.5 * (2.0 * p1 + (p2 - p0) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t * t + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t * t * t);
+}
+float terrainHeight01(device const float4* B, float2 uv) {
+  int R = int(B[0].x + 0.5), T = int(B[0].y + 0.5);
+  float2 g = clamp(uv, 0.0, 1.0) * float(R - 1);
+  int2 i0 = int2(floor(g));
+  float2 f = g - float2(i0);
+  float r[4];
+  for (int j = 0; j < 4; j++) {
+    int z = i0.y - 1 + j;
+    r[j] = terrCR(terrTex(B, R, T, i0.x - 1, z).x, terrTex(B, R, T, i0.x, z).x, terrTex(B, R, T, i0.x + 1, z).x, terrTex(B, R, T, i0.x + 2, z).x, f.x);
+  }
+  return terrCR(r[0], r[1], r[2], r[3], f.y);
+}
+float terrainDist(Ctx c, int i, float3 q, float3 s) {
+  device const float4* B = c.parts + int(T(c, i, 7).x + 0.5);
+  float3 dq = abs(q) - s;
+  float box = length(max(dq, 0.0)) + min(max(dq.x, max(dq.y, dq.z)), 0.0);
+  if (box > 0.02 * (s.x + s.z)) return box;
+  int R = int(B[0].x + 0.5), T = int(B[0].y + 0.5);
+  float2 uv = q.xz / (2.0 * s.xz) + 0.5;
+  float hy = -s.y + 2.0 * s.y * terrainHeight01(B, uv);
+  int2 ti = clamp(int2(clamp(uv, 0.0, 1.0) * float(R - 1)) / 16, int2(0), int2(T - 1));
+  int tk = ti.y * T + ti.x;
+  float texel = 2.0 * min(s.x, s.z) / float(max(R - 1, 1));
+  float G = B[1 + tk / 4][tk % 4] * 2.0 * s.y / texel;   // metres up per metre across
+  float d = min((q.y - hy) / sqrt(1.0 + G * G), 15.0 * texel);
+  return max(box, d);
+}
+// Layout per part i (the WebGL texture rows, except the code's bits and row 7 of a fabric, extrude, revolve or terrain):
 //  0: pos.xyz, mirror bits      1: code (type | op<<4 | style<<7 | 1024 if this part starts a new object | mesh slot<<11),
 //                                  zone, bound radius, k
 //  2: inverse rotation row 0, round      3: row 1, waves      4: row 2, wave size
@@ -420,6 +460,7 @@ float partDist(Ctx c, int i, float3 v, int code) {
   if (type == 7) return meshDist(c, code >> 11, q, s.xyz, r0.w);   // a mesh; its slot is in the code's top bits
   if (type == 8) return fabricDist(c, i, q, s.xyz);
   if (type == 9 || type == 10) return profileDist(c, i, q, s.xyz, r0.w, type);
+  if (type == 11) return terrainDist(c, i, q, s.xyz);
   return sdPrim(type, q, s.xyz, r0.w);
 }
 
@@ -655,6 +696,48 @@ float mapM(Ctx c, float3 p, thread Mat& m, thread int& idx) {
 // Layers and bump of the material of the part that owns the surface at p (idx from mapM). Masks: 0 everywhere 1 edges
 // (convex: the field's Laplacian over the layer's scale) 2 cavity (occlusion along the normal) 3 facing up 4 facing down
 // 5 height (world y) 6 noise. Softness 0 = a hard line.
+// The terrain's own colours, as Gaea's selectors paint: rock where steep, ground (grass, scrub, sand) where gentle, darker
+// soil in the drainage channels (flow), pale sediment in the fans (deposit), snow above the snow line on all but the
+// steepest faces, sand by open water. Looks: 0 alpine, 1 desert, 2 volcanic, 3 arctic, 4 plain (the part's own colour).
+void terrainPaint(Ctx c, int idx, float3 p, float3 q, float3 n, thread Mat& m) {
+  device const float4* B = c.parts + int(T(c, idx, 7).x + 0.5);
+  int look = int(B[0].z + 0.5);
+  if (look >= 4) return;
+  float3 s = T(c, idx, 5).xyz;
+  int R = int(B[0].x + 0.5), Tn = int(B[0].y + 0.5);
+  float2 g = clamp(q.xz / (2.0 * s.xz) + 0.5, 0.0, 1.0) * float(R - 1);
+  int2 i0 = int2(floor(g));
+  float2 f = g - float2(i0);
+  float4 v = mix(mix(terrTex(B, R, Tn, i0.x, i0.y), terrTex(B, R, Tn, i0.x + 1, i0.y), f.x),
+                 mix(terrTex(B, R, Tn, i0.x, i0.y + 1), terrTex(B, R, Tn, i0.x + 1, i0.y + 1), f.x), f.y);
+  float flow = v.y, dep = v.z;
+  float h01 = clamp((q.y + s.y) / (2.0 * s.y), 0.0, 1.0);
+  float slope = 1.0 - clamp(n.y, 0.0, 1.0);
+  float nz = fbmN(p * (6.0 / max(s.x, 0.1)), 4), fine = fbmN(p * 3.1, 3);
+  float3 ground, rock, soil, sedi, snow = float3(0.80, 0.83, 0.88), sand = float3(0.52, 0.42, 0.25);
+  float snowLine = B[0].w;
+  if (look == 1)      { ground = float3(0.50, 0.29, 0.13); rock = float3(0.26, 0.11, 0.05); soil = float3(0.36, 0.17, 0.07); sedi = float3(0.56, 0.38, 0.20); snowLine = 2.0; }
+  else if (look == 2) { ground = float3(0.040, 0.036, 0.033); rock = float3(0.022, 0.019, 0.017); soil = float3(0.065, 0.040, 0.028); sedi = float3(0.13, 0.10, 0.08); }
+  else if (look == 3) { ground = float3(0.66, 0.72, 0.80); rock = float3(0.09, 0.10, 0.12); soil = float3(0.23, 0.27, 0.34); sedi = float3(0.53, 0.60, 0.70); }
+  else                { ground = float3(0.075, 0.105, 0.032); rock = float3(0.135, 0.115, 0.095); soil = float3(0.062, 0.042, 0.024); sedi = float3(0.22, 0.18, 0.11); }
+  ground *= 0.8 + 0.4 * fine;
+  rock *= 0.75 + 0.5 * nz;
+  float3 col = mix(ground, soil, smoothstep(0.45, 0.85, flow) * 0.85);
+  col = mix(col, sedi, smoothstep(0.2, 0.75, dep) * 0.55);
+  float rockAmt = smoothstep(0.26, 0.42, slope + (nz - 0.5) * 0.08 + (fine - 0.5) * 0.06);
+  col = mix(col, rock, rockAmt);
+  if (c.U.water.x > 0.5) col = mix(col, sand, (1.0 - smoothstep(0.15, 0.7, p.y - c.U.floorCol.w)) * (1.0 - rockAmt * 0.7));
+  // a ragged snow line: it reaches lower in the gullies (snow collects where water runs) and on shaded faces, higher on
+  // faces the sun warms, and it never holds on the steepest rock
+  float3 sd = normalize(c.U.lightDir.xyz);
+  float lineHere = snowLine - 0.12 * smoothstep(0.4, 0.9, flow) + 0.06 * clamp(dot(n, normalize(float3(sd.x, 0.0, sd.z))), -1.0, 1.0);
+  float snowAmt = smoothstep(lineHere - 0.03, lineHere + 0.05, h01 + (nz - 0.5) * 0.24 + (fine - 0.5) * 0.06) * (1.0 - smoothstep(0.42, 0.62, slope));
+  col = mix(col, snow, snowAmt);
+  m.col = col;
+  m.rough = mix(mix(0.92, 0.75, rockAmt), 0.55, snowAmt);
+  m.metal = 0.0; m.glass = 0.0;
+}
+
 void surfaceDetail(Ctx c, float3 p, thread float3& n, int idx, thread Mat& m) {
   if (idx < 0) return;
   int r = int(T(c, idx, 6).x + 0.5);
@@ -662,6 +745,7 @@ void surfaceDetail(Ctx c, float3 p, thread float3& n, int idx, thread Mat& m) {
   float3 q = partLocal(c, idx, mirrorP(p, t0.xyz, int(t0.w + 0.5)) - t0.xyz);
   float4 e5 = c.parts[r + 5];
   int start = int(e5.x + 0.5), cnt = int(e5.y + 0.5);
+  if ((int(T(c, idx, 1).x + 0.5) & 15) == 11) terrainPaint(c, idx, p, q, n, m);
   for (int k = 0; k < cnt; k++) {
     float4 L0 = c.parts[start + 2 * k], L1 = c.parts[start + 2 * k + 1];
     int mask = int(L0.y + 0.5);

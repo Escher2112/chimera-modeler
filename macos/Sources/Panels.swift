@@ -150,6 +150,12 @@ struct Toolbox: View {
                         Text("Column…").font(.caption2)
                     }.frame(width: 64, height: 44)
                 }.buttonStyle(.bordered).help("Design a column, a vase or a balustrade and add it (⇧⌘A)")
+                Button { state.select(nil); state.addPart("terrain") } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "mountain.2").font(.system(size: 18))
+                        Text("Terrain").font(.caption2)
+                    }.frame(width: 64, height: 44)
+                }.buttonStyle(.bordered).help("Mountains, hills or dunes: noise shaped, then eroded by rain and weathering, painted by slope and height")
                 Button { state.addPart("extrude") } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "square.stack.3d.forward.dottedline").font(.system(size: 18))
@@ -260,6 +266,9 @@ struct PartInspector: View {
                 MeshInfoView(state: state, part: p)
             } else if p.type == "fabric" {
                 Text("Fabric: a sheet of tiles riding a wave surface").font(.callout)
+            } else if p.type == "terrain" {
+                Text("Terrain: noise shaped, then rained on and weathered").font(.callout)
+                TerrainControls(state: state, id: p.id)
             } else if p.type == "extrude" || p.type == "revolve" {
                 Text(p.type == "extrude" ? "Extrude: a 2D profile pushed out to its depth" : "Revolve: a 2D profile spun round its axis").font(.callout)
                 ProfileEditor(state: state, id: p.id)
@@ -812,4 +821,52 @@ func beaufort(_ v: Double) -> String {
                                      (28.5, "storm"), (32.7, "violent storm")]
     for (i, (top, name)) in names.enumerated() where v < top { return "Force \(i): \(name)" }
     return "Force 12: hurricane"
+}
+
+// the terrain's controls (Terrain.swift): its shape, the weather that wore it, and its look
+struct TerrainControls: View {
+    @ObservedObject var state: AppState
+    let id: String
+    private var spec: TerrainSpec { state.doc.parts.first { $0.id == id }?.terrain ?? TerrainSpec() }
+    private func set(commit: Bool = true, _ f: @escaping (inout TerrainSpec) -> Void) {
+        guard let i = state.doc.parts.firstIndex(where: { $0.id == id }) else { return }
+        var t = state.doc.parts[i].terrain ?? TerrainSpec()
+        f(&t)
+        state.doc.parts[i].terrain = t
+        if commit { state.commit() } else { state.touch() }
+    }
+    // a slider: the terrain follows while it moves (only the shape it stops on is eroded), one undo step on release
+    private func num(_ kp: WritableKeyPath<TerrainSpec, Double>) -> Binding<Double> {
+        Binding(get: { spec[keyPath: kp] }, set: { v in set(commit: false) { $0[keyPath: kp] = v } })
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Menu("Kind") {
+                    Button("Alpine range") { set { $0.features = 3; $0.ridges = 0.7; $0.warp = 0.35; $0.erosion = 0.65; $0.scree = 0.35; $0.look = "alpine"; $0.snow = 0.7; $0.edge = "island" } }
+                    Button("Rolling hills") { set { $0.features = 4; $0.ridges = 0.1; $0.warp = 0.25; $0.erosion = 0.4; $0.scree = 0.6; $0.look = "alpine"; $0.snow = 1; $0.edge = "fade" } }
+                    Button("Desert mesas") { set { $0.features = 2.5; $0.ridges = 0.45; $0.warp = 0.5; $0.erosion = 0.8; $0.scree = 0.15; $0.look = "desert"; $0.snow = 1; $0.edge = "fade" } }
+                    Button("Volcanic island") { set { $0.features = 1.5; $0.ridges = 0.55; $0.warp = 0.2; $0.erosion = 0.75; $0.scree = 0.3; $0.look = "volcanic"; $0.snow = 0.9; $0.edge = "island" } }
+                    Button("Arctic peaks") { set { $0.features = 3.5; $0.ridges = 0.85; $0.warp = 0.3; $0.erosion = 0.5; $0.scree = 0.25; $0.look = "arctic"; $0.snow = 0.35; $0.edge = "island" } }
+                }.frame(width: 110)
+                Spacer()
+                Text("Pattern \(spec.seed)").font(.callout)
+                Button("Shuffle") { set { $0.seed += 1 } }.help("the same kind of land, a different lie of it")
+            }
+            NumberRow(label: "Features", value: num(\.features), range: 0.5...10, hard: 0.5...16, digits: 1, tip: "big shapes across it: 1 = one massif, 8 = many hills", commit: state.commit)
+            NumberRow(label: "Ridges", value: num(\.ridges), range: 0...1, digits: 2, tip: "0 = rounded hills, 1 = sharp ridges and peaks", commit: state.commit)
+            NumberRow(label: "Roughness", value: num(\.roughness), range: 0.2...0.8, digits: 2, tip: "how much fine detail each smaller scale keeps", commit: state.commit)
+            NumberRow(label: "Warp", value: num(\.warp), range: 0...1, digits: 2, tip: "bend and fold the ranges", commit: state.commit)
+            NumberRow(label: "Erosion", value: num(\.erosion), range: 0...1, digits: 2, tip: "rain: up to 350,000 drops carve gullies and lay down fans", commit: state.commit)
+            NumberRow(label: "Scree", value: num(\.scree), range: 0...1, digits: 2, tip: "weathering: steep faces slump into slopes of rubble", commit: state.commit)
+            Picker("Edge", selection: Binding(get: { spec.edge }, set: { v in set { $0.edge = v } })) {
+                Text("Island").tag("island"); Text("Fade to the floor").tag("fade"); Text("Cut block").tag("block")
+            }
+            Picker("Look", selection: Binding(get: { spec.look }, set: { v in set { $0.look = v } })) {
+                Text("Alpine").tag("alpine"); Text("Desert").tag("desert"); Text("Volcanic").tag("volcanic"); Text("Arctic").tag("arctic"); Text("Its own colour").tag("plain")
+            }
+            NumberRow(label: "Snow line", value: num(\.snow), range: 0...1, digits: 2, tip: "how high the snow starts (1 = none)", commit: state.commit)
+            if state.terrains.busy > 0 { Text("Eroding...").font(.caption).foregroundStyle(.secondary) }
+        }
+    }
 }

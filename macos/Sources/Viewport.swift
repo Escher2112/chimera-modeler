@@ -493,7 +493,7 @@ func scaledSize(_ type: String, _ s0: [Double], _ f: SIMD3<Double>, uniform: Boo
     let far = { (a: [Double]) in a.max { abs(log($0)) < abs(log($1)) } ?? 1 }
     switch type {
     case "sphere": let k = far([f.x, f.y, f.z]); return [c(s0[0] * k), c(s0[0] * k), c(s0[0] * k)]
-    case "box", "ellipsoid", "extrude": return [c(s0[0] * f.x), c(s0[1] * f.y), c(s0[2] * f.z)]
+    case "box", "ellipsoid", "extrude", "terrain": return [c(s0[0] * f.x), c(s0[1] * f.y), c(s0[2] * f.z)]
     case "revolve": let k = far([f.x, f.z]); return [c(s0[0] * k), c(s0[1] * f.y), c(s0[0] * k)]
     case "cylinder", "capsule": let k = far([f.x, f.z]); return [c(s0[0] * k), c(s0[1] * f.y), s0[2]]
     case "cone": let k = far([f.x, f.z]); return [c(s0[0] * k), c(s0[1] * f.y), max(0, r4(s0[2] * k))]

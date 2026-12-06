@@ -74,6 +74,7 @@ final class AppState: ObservableObject {
         }
     }
     let meshes = MeshLibrary()                         // the baked meshes the scene's mesh parts use (Mesh.swift)
+    let terrains = TerrainLibrary()                    // the terrains' fields, made in the background (Terrain.swift)
     var autoBake = true                                // the headless runs load and bake meshes themselves, in order
     private(set) var docVersion = 0                    // the scene itself changed (not just the camera): caustics start again
     @Published var renderMode: RenderMode = .studio { didSet { touch() } }
@@ -135,6 +136,8 @@ final class AppState: ObservableObject {
 
     init(fresh: Bool = false) {
         meshes.onChange = { [weak self] in self?.touch(); self?.publishPanels() }
+        terrains.onChange = { [weak self] in self?.touch(); self?.publishPanels() }
+        terrains.synchronous = !autoBake || Headless.active
         // the headless checks never touch the autosave: off outright (it used to rely on the run exiting before the 1.5 s timer)
         if fresh { autoBake = false; autosaveOff = true; load(demoScene(), url: nil); return }
         startSpaceMouse()

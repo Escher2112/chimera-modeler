@@ -59,6 +59,27 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 16:20: TERRAIN (asked for: Ryan Bliss's tools, "mountains and procedurally generated trees and forests...
+get all that baked into this"; researched: Vue, Gaea, World Machine).**
+- A `terrain` part (Terrain.swift; Shaders.metal terrainDist / terrainPaint; type 11): a 512x512 heightfield in its box,
+  made the way Gaea and World Machine make one: ridged multifractal (Musgrave) + fBm, domain-warped; an edge mask (a
+  noise-warped island coast, a fade, or a cut block); HYDRAULIC EROSION by raindrops (Beyer 2015 droplet method: up to
+  350,000 drops with inertia, capacity, erosion brush, deposition; speed grows downhill, the sign Lague's popular port
+  has backwards), keeping FLOW and DEPOSIT maps; a light smoothing that removes the droplets' pockmarks; THERMAL
+  EROSION (talus slumping). Then painted on the GPU by slope, height, flow and deposit (rock, ground, channel soil,
+  sediment fans, a ragged snow line lower in gullies and on shaded faces, sand by open water), in 4 looks or plain.
+- The GPU surface is a Catmull-Rom patch through the heights (smooth up close); the distance is the height gap over a
+  per-tile slope bound (16x16 texel tiles with their neighbours), never a step past a tile: safe and fast.
+- Made in the background (TerrainLibrary: newest wish per terrain wins, so dragging a slider erodes only where it stops;
+  the old land shows meanwhile); headless runs make it on the spot. About 5 s per terrain on the M32.
+- Panel: Kind (Alpine range, Rolling hills, Desert mesas, Volcanic island, Arctic peaks), Pattern + Shuffle, Features,
+  Ridges, Roughness, Warp, Erosion, Scree, Edge, Look, Snow line. Add panel: Terrain button.
+- Checks: self-test 180/180 (5 new: the same spec makes the same land; rain moved earth and never laid down more than it
+  took; water gathers low; scree cuts too-steep faces 34% -> 10%; GPU hits land on the CPU's own reading of the ground
+  within 0.4 mm, every miss checked as a true miss). Scenarios 28/839/0 incl. "terrain: an island range, eroded and
+  painted". Bugs caught: re-stretching heights after erosion undid the weathering (the self-test showed it).
+- Not yet: forests on it (next: item 5), close-up detail below a texel (a micro-noise layer), terrains in the web version.
+
 **2026-12-06 15:10: OCEAN V2 (asked for: "that water... seems very matrixy... go look at best practice for water
 generation in both game engines and current rendering engines").**
 - **Why the old water looked like a grid:** ten fixed sine trains bending a flat plane's normal. Replaced entirely.

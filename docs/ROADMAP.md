@@ -140,7 +140,7 @@ sizes, turned against each other, to hide the tiling; choppy horizontal displace
 (the Jacobian of the displacement <= 0); light through thin crests (subsurface tint); the surface's real height marched
 near the camera, normals only far away, and roughness rising with distance so the far sea stays right.
 
-**4. Terrain.** Ryan Bliss's landscapes: Vue (Vue d'Esprit) for scenes, Plant Factory for trees, Gaea and World Machine for
+**4. Terrain. DONE 2026-12-06 16:20 (eroded, painted terrain; see WHAT-THIS-IS.md).** Ryan Bliss's landscapes: Vue (Vue d'Esprit) for scenes, Plant Factory for trees, Gaea and World Machine for
 terrain. Their recipe: a fractal height field (fBm, ridged multifractal), then erosion (hydraulic: water carves gullies and
 deposits sediment; thermal: slopes slump), staged and recomputed when an upstream number changes. Here: a terrain part (a
 height field computed on the CPU, marched like the fabric's slab bound), materials by slope and height (layer masks exist).

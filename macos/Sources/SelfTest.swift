@@ -12,7 +12,9 @@ enum Headless {
         return Renderer(view: v, state: state)
     }
 
+    static var active = false                         // a headless run: terrains are made on the spot
     static func run(_ args: [String]) -> Bool {
+        active = args.contains { ["--selftest", "--capture", "--scenarios", "--settle", "--wallpaper", "--bake", "--plant"].contains($0) }
         // A windowless app is a candidate for App Nap, which stretches short sleeps a lot: the gentle renders (which pause
         // between GPU jobs) and the bakes crawled because of it. Say this is work the user asked for.
         let headless = ["--selftest", "--capture", "--bake", "--plant", "--arch", "--scenarios", "--settle"].contains { args.contains($0) }
@@ -927,6 +929,60 @@ enum Headless {
                 state.doc.settings.water = false; state.doc.settings.floor = false
                 state.commit()
             }
+            // ------------------------------------------------------------ terrain (Terrain.swift)
+            do {
+                func line(_ ok: Bool, _ text: String) { lines.append((ok ? "ok   " : "FAIL ") + text); allOK = allOK && ok }
+                var spec = TerrainSpec()
+                spec.seed = 11
+                let a = TerrainField(spec, res: 256), b = TerrainField(spec, res: 256)
+                line(a.height == b.height && a.flow == b.flow, "terrain: the same spec makes the same land (seeded; a saved scene reopens identical)")
+                line(a.erodedVolume > 0 && a.depositedVolume > 0.3 * a.erodedVolume && a.depositedVolume <= a.erodedVolume * 1.0001,
+                     String(format: "terrain: rain moved earth: %d drops eroded %.2f and laid down %.2f (never more than taken)", a.droplets, a.erodedVolume, a.depositedVolume))
+                // water gathers low: the flow in the lowest fifth of the land against the highest fifth
+                let idx = a.height.indices.sorted { a.height[$0] < a.height[$1] }, n5 = idx.count / 5
+                let low = idx.prefix(n5).reduce(0.0) { $0 + Double(a.flow[$1]) } / Double(n5), high = idx.suffix(n5).reduce(0.0) { $0 + Double(a.flow[$1]) } / Double(n5)
+                line(low > high * 1.3, String(format: "terrain: water gathers in the low ground: mean flow %.3f low vs %.3f high", low, high))
+                // scree: weathering leaves fewer faces steeper than the talus
+                func steep(_ f: TerrainField, _ lim: Float) -> Double {
+                    var c = 0
+                    for y in 0..<(f.res - 1) { for x in 0..<(f.res - 1) { let k = y * f.res + x; if max(abs(f.height[k + 1] - f.height[k]), abs(f.height[k + f.res] - f.height[k])) > lim { c += 1 } } }
+                    return Double(c) / Double(f.res * f.res)
+                }
+                var s0 = spec; s0.scree = 0; var s1 = spec; s1.scree = 1
+                let f0 = TerrainField(s0, res: 256), f1 = TerrainField(s1, res: 256), lim = TerrainField.talus(1, 256) * 1.5
+                line(steep(f1, lim) < steep(f0, lim) * 0.6, String(format: "terrain: scree softens the cliffs: %.2f%% of faces too steep to hold with no weathering, %.2f%% with it", steep(f0, lim) * 100, steep(f1, lim) * 100))
+                // the GPU stands on the same ground: straight down and slanting, the hit against the CPU's own reading
+                state.doc.parts = []; state.doc.lights = []; state.doc.groups = []
+                state.doc.settings.floor = false; state.doc.settings.water = false
+                var tp = Part(type: "terrain"); tp.pos = [0, 3, 0]; tp.size = [20, 3, 20]; tp.terrain = spec
+                state.doc.parts = [tp]; state.doc.normalizeTree(); state.commit()
+                guard let field = state.terrains.fields(for: state.doc.parts)[tp.id] else { line(false, "terrain: no field made"); throw CancellationError() }
+                var worst = 0.0, hits = 0
+                var rng = SplitMix(5)
+                for k in 0..<40 {
+                    let x = rng.uniform() * 36 - 18, z = rng.uniform() * 36 - 18
+                    let ro: SIMD3<Double>, rd: SIMD3<Double>
+                    if k < 20 { ro = SIMD3(x, 12, z); rd = SIMD3(0, -1, 0) }
+                    else { ro = SIMD3(x + 14, 14, z + 9); rd = simd_normalize(SIMD3(-14, -14 + rng.uniform() * 8, -9)) }
+                    let r = renderer.pick(ro: ro, rd: rd)
+                    guard r.kind == .part, let p = r.point else {
+                        // a miss must be a true one: walk the ray on the CPU in 2 cm steps through the box
+                        var t = 0.0, under = false
+                        while t < 60 && !under {
+                            let q = ro + rd * t
+                            if abs(q.x) < 20 && abs(q.z) < 20 && q.y < 2 * 3 * field.heightAt(u: q.x / 40 + 0.5, v: q.z / 40 + 0.5) { under = true }
+                            t += 0.02
+                        }
+                        if under { worst = 99 }
+                        continue
+                    }
+                    hits += 1
+                    let want = 0 + 2 * 3 * field.heightAt(u: p.x / 40 + 0.5, v: p.z / 40 + 0.5)   // pos.y - size.y + 2 size.y h
+                    worst = max(worst, abs(p.y - want))
+                }
+                line(hits >= 20 && worst < 0.01, String(format: "terrain: GPU hits land on the CPU's ground (%d of 40, straight down and slanting; every miss a true one): within %.4f m", hits, worst))
+                state.doc.parts = []; state.commit()
+            } catch {}
             // open water, calm, seen from straight above in that same glowing world: the surface reflects F = ((1.33-1)/(2.33))^2
             // of it, and the rest enters the matte body, which gives back its colour: F + (1 - F) x the colour (#808080)
             do {

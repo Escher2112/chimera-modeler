@@ -216,7 +216,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         refreshMeshes()
         refreshOcean()
         guard packedVersion != state.version else { return }
-        let pp = packScene(state.doc.parts, groups: state.doc.groups, library: state.doc.materials, meshSlots: meshSlots, into: &packed)
+        let pp = packScene(state.doc.parts, groups: state.doc.groups, library: state.doc.materials, meshSlots: meshSlots,
+                           terrains: state.terrains.fields(for: state.doc.parts), into: &packed)
         rows = pp.rows                                    // per program row: the part it is, or -1 for a group's row
         lightInfo = appendLights(state.doc.lights, parts: state.doc.parts, to: &packed)
         grid = partGridEnabled ? buildPartGrid(state.doc.parts, program: pp) : PartGrid()

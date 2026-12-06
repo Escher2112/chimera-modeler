@@ -521,6 +521,19 @@ func runScenarios(outDir: URL) -> Bool {
         if depthOf(knob) != 1 { R.fail("ungrouping did not bring the knob back to the top level's group (depth \(depthOf(knob)))") }
         R.act("undo, redo") { R.state.undo(); R.state.redo() }
     }
+    scene("terrain: an island range, eroded and painted") {
+        R.add("terrain", [0, 2, 0], [12, 2, 12], newObject: true) { $0.name = "range" }
+        R.edit("more ridges, a new lie of the land") { $0.terrain?.ridges = 0.85; $0.terrain?.seed = 3 }
+        R.edit("heavy rain") { $0.terrain?.erosion = 1 }
+        R.edit("no weathering, then a lot") { $0.terrain?.scree = 0 }
+        R.edit("scree back") { $0.terrain?.scree = 0.8 }
+        for look in terrainLooks { R.edit("look: \(look)") { $0.terrain?.look = look } }
+        R.edit("alpine, snow low") { $0.terrain?.look = "alpine"; $0.terrain?.snow = 0.45 }
+        for e in terrainEdges { R.edit("edge: \(e)") { $0.terrain?.edge = e } }
+        R.edit("taller and wider") { $0.size = [16, 3, 16]; $0.pos = [0, 3, 0] }
+        R.settings("the sea round it") { $0.floor = true; $0.floorY = 1.0; $0.water = true; $0.env = "sky"; $0.lightEl = 25 }
+        R.add("sphere", [3, 6, 2], [0.6, 0.6, 0.6], newObject: true) { $0.name = "a ball over it"; $0.color = "#c03a2a" }
+    }
     scene("profiles: extrude and revolve") {
         let arch = R.add("extrude", [-1.2, 0.6, 0], [0.5, 0.6, 0.12], newObject: true) { $0.name = "arch"; $0.color = "#e2d6bc" }
         R.edit("rounder edges") { $0.round = 0.04 }
