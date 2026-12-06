@@ -59,7 +59,7 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-06 (commit time below): DESKTOP BACKGROUNDS, ONE PER MONITOR.**
+**2026-12-06 18:06: DESKTOP BACKGROUNDS, ONE PER MONITOR.**
 - **Asked for** (17:31, three monitors now: a vertical 24" for code, a 24" above the Mac, the Mac): a different background
   for each, and a program to assign them; "one is a vertical and one is a different setup".
 - **The window** (Desktops.swift; Chimera menu "Desktop Backgrounds…", shift-command-B): the monitors drawn the way macOS
