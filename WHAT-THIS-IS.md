@@ -59,6 +59,24 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 11:40: DESIGNED LIGHT FIXTURES (asked for 2026-12-05: softbox panels with cells, a ceiling of them every 3
+feet, a chandelier, a wall sconce, "lights that are easy to use").**
+- The Light button's menu (and Insert > Add Light > Light Fixture, ⇧⌘L) opens the designer (FixtureView.swift): ceiling
+  panel (softbox: width, length, depth, bezel, egg-crate cells across and along, cell depth), recessed can (opening, beam),
+  pendant (shade radius, drop), wall sconce (cup radius), chandelier (arms, tiers, spread, drop); finish (white, black,
+  brass, chrome, bronze); light in watts and colour by temperature; the ceiling's height; Repeat as a grid every N feet or
+  metres. Fixtures.swift builds each from the modeler's own shapes plus its lights, attached to its housing (they move
+  with it); each fixture is one object and one group (a click selects it whole).
+- A panel's glowing face is its area light, set into the housing behind the egg-crate (its cells are also the light's
+  sampling cells); a sconce has an open metal cup. Frosted glass in front of a light would block the path tracer's aiming
+  at it (glass is solid to shadow rays) and the room would be lit only by chance: noise.
+- Lights now go with their parts: deleting a part deletes the lights attached to it; duplicating copies them onto the copy.
+- Checks: scenario "a room with designed light fixtures" (15 steps: a 2 x 3 grid of panels every 3 feet brings 6 attached
+  panel lights, a can, a pendant whose bulb moves with it, a two-tier chandelier duplicated (12 flames come) and deleted
+  (they go), a sconce; 21 fixture lights in all); all scenarios 24 / 737 / 0; self-test 127/127.
+- Known: the fast studio view draws blotchy shadows from a chandelier's arms (its quick soft-shadow estimate with many small
+  lights); the path-traced view is right.
+
 **2026-12-06 12:05: GROUPING (asked for 2026-12-05: "shift select multiple objects and group them together").**
 - Shift-click a part in the view (or shift/command-click in the list) to add it to the selection or take it out; Group
   (⌘G) gives the selected parts one `link`, and a click on any of them then selects them all; Ungroup is ⌥⌘G (⇧⌘G was

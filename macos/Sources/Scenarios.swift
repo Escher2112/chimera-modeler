@@ -441,6 +441,37 @@ func runScenarios(outDir: URL) -> Bool {
         if R.state.doc.parts.count != 4 { R.fail("deleting the selection left \(R.state.doc.parts.count) parts, not 4") }
         R.act("select all, then deselect") { R.state.selectAllParts(); R.state.select(nil) }
     }
+    scene("a room with designed light fixtures") {
+        R.add("box", [0, 2.85, 0], [3.2, 0.1, 2.4], newObject: true) { $0.color = "#e8e4dc"; $0.name = "ceiling" }      // its underside at 2.75
+        R.add("box", [0, 1.4, -2.4], [3.2, 1.5, 0.1], newObject: true) { $0.color = "#c9b9a0"; $0.name = "back wall" }   // its face at z -2.3
+        R.add("sphere", [-0.9, 0.45, 0.2], [0.45, 0.45, 0.45], newObject: true) { $0.color = "#3a6fd0"; $0.mat.rough = 0.3 }
+        func at(_ x: Double, _ y: Double, _ z: Double) { R.state.camera.target = SIMD3(x, y, z) }
+        let l0 = R.state.doc.lights.count
+        at(0, 1.2, 0)
+        R.act("a 2 x 3 grid of ceiling panels, every 3 feet") { R.state.addFixture(FixtureSpec(), mountY: 2.75, rows: 2, cols: 3, spacing: 0.9144) }
+        if R.state.doc.lights.filter({ $0.type == "area" && !$0.part.isEmpty }).count != 6 { R.fail("the panel grid did not bring 6 attached panel lights") }
+        if R.state.selection.count < 2 { R.fail("adding a fixture did not select it as a group") }
+        var can = FixtureSpec(); can.kind = "can"; can.power = 12; can.kelvin = 3000
+        at(1.8, 1.2, 0.6); R.act("a recessed can") { R.state.addFixture(can, mountY: 2.75) }
+        var pend = FixtureSpec(); pend.kind = "pendant"; pend.power = 15; pend.kelvin = 2700; pend.finish = "Black"; pend.radius = 0.18; pend.drop = 0.7
+        at(-1.8, 1.2, 0.6); R.act("a pendant") { R.state.addFixture(pend, mountY: 2.75) }
+        let pendant = R.state.selectedParts, bulb = R.state.doc.lights.last!
+        let w0 = lightWorld(bulb, parts: R.state.doc.parts).pos
+        R.act("move the pendant: its bulb comes along") { R.state.applyToParts(pendant, pivot: R.state.selectionPivot, move: SIMD3(0.5, 0, 0)); R.state.commit() }
+        if simd_distance(lightWorld(bulb, parts: R.state.doc.parts).pos, w0 + SIMD3(0.5, 0, 0)) > 1e-3 { R.fail("the pendant's bulb did not move with it") }
+        var chand = FixtureSpec(); chand.kind = "chandelier"; chand.power = 30; chand.kelvin = 1900; chand.finish = "Brass"; chand.arms = 6; chand.tiers = 2
+        at(0, 1.2, 0.9); R.act("a two-tier chandelier") { R.state.addFixture(chand, mountY: 2.75) }
+        let flames = R.state.doc.lights.count
+        R.act("duplicate the chandelier: its flames come too") { R.state.duplicate() }
+        if R.state.doc.lights.count != flames + 12 { R.fail("duplicating the chandelier made \(R.state.doc.lights.count - flames) flames, not 12") }
+        R.act("delete the copy: its flames go with it") { R.state.deleteSelected() }
+        if R.state.doc.lights.count != flames { R.fail("deleting the copy left \(R.state.doc.lights.count - flames) of its flames behind") }
+        var sconce = FixtureSpec(); sconce.kind = "sconce"; sconce.power = 8; sconce.kelvin = 2700; sconce.finish = "Brass"
+        at(1.2, 1.7, -2.3); R.act("a sconce on the back wall") { R.state.addFixture(sconce, mountY: 2.75) }
+        if R.state.doc.lights.count != l0 + 6 + 1 + 1 + 12 + 1 { R.fail("the room has \(R.state.doc.lights.count - l0) fixture lights, not 21") }
+        R.settings("night: no sun, a dim world") { $0.env = "dark"; $0.sunPower = 0; $0.skyPower = 0.05; $0.floorColor = "#8a8378"; $0.grid = false }
+        R.state.camera.set(pos: [2.6, 1.5, 3.6], target: [-0.2, 1.4, -0.6]); R.keepCamera = true
+    }
     scene("a big random scene") {
         var g = SystemRandomNumberGenerator()
         let lib = starterMaterials()

@@ -89,6 +89,9 @@ extension AppState {
             if let l = q.link { if newLinks[l] == nil { newLinks[l] = "g" + newId().dropFirst() }; q.link = newLinks[l] }
             doc.parts.insert(q, at: i + 1)
             copies.append(q.id)
+            for l in doc.lights where l.part == id {            // a fixture's lights come along, on the copy
+                var c = l; c.id = newId(); c.part = q.id; doc.lights.append(c)
+            }
         }
         selLight = nil; selId = copies.first; extraSel = Array(copies.dropFirst())
         commit()

@@ -99,6 +99,7 @@ final class AppState: ObservableObject {
     @Published var guides = Guides() { didSet { touch() } }
     // more parts selected besides selId (shift-click, the list, a group): moved, turned and sized together (Grouping.swift)
     @Published var extraSel: [String] = [] { didSet { touch() } }
+    @Published var showFixtures = false                 // the light fixture designer (FixtureView.swift)
     @Published var status = ""
     @Published var canUndo = false
     @Published var canRedo = false
@@ -262,8 +263,14 @@ final class AppState: ObservableObject {
         commit()
     }
     func deleteSelected() {
-        if selection.count > 1 { let ids = Set(selection); doc.parts.removeAll { ids.contains($0.id) }; select(nil); commit(); return }
+        if selection.count > 1 {
+            let ids = Set(selection)
+            doc.parts.removeAll { ids.contains($0.id) }; doc.lights.removeAll { ids.contains($0.part) }   // and lights on them
+            select(nil); commit(); return
+        }
         guard let i = selectedIndex else { return }
+        let gone = doc.parts[i].id
+        doc.lights.removeAll { $0.part == gone }
         doc.parts.remove(at: i)
         selId = doc.parts.isEmpty ? nil : doc.parts[min(i, doc.parts.count - 1)].id
         commit()

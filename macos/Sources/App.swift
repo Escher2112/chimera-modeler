@@ -34,6 +34,7 @@ struct ChimeraModelerApp: App {
                     Button("Point Light (a Bulb)") { state.addLight("point") }
                     Button("Spotlight") { state.addLight("spot") }
                     Button("Area Light (a Panel)") { state.addLight("area") }
+                    Button("Light Fixture…") { state.showFixtures = true }.keyboardShortcut("l", modifiers: [.command, .shift])
                 }
                 Button("Architecture…") { state.showArchitecture = true }.keyboardShortcut("a", modifiers: [.command, .shift])
                 Divider()

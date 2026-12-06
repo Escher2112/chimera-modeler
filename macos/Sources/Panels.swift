@@ -64,6 +64,7 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $state.showArchitecture) { ArchitectureView(state: state) }
+        .sheet(isPresented: $state.showFixtures) { FixtureView(state: state) }
         .sheet(isPresented: $state.showSpaceMouse) { SpaceMouseView(state: state, sm: SpaceMouse.shared) }
         .onAppear {                                       // for screenshots of the designer and the SpaceMouse panel
             if CommandLine.arguments.contains("--show-architecture") { state.showArchitecture = true }
@@ -107,6 +108,8 @@ struct Toolbox: View {
                     Button("Point light (a bulb)") { state.addLight("point") }
                     Button("Spotlight") { state.addLight("spot") }
                     Button("Area light (a panel)") { state.addLight("area") }
+                    Divider()
+                    Button("Light fixture… (panel, can, pendant, sconce, chandelier)") { state.showFixtures = true }
                 } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "lightbulb").font(.system(size: 18))
