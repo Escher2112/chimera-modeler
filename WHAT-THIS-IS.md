@@ -59,6 +59,23 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 17:10: FORESTS (the second half of "mountains and procedurally generated trees and forests"; models:
+Vue's EcoSystems, Plant Factory).**
+- A `forest` part (Forest.swift; Shaders.metal treeConifer / treeBroadleaf / forestDist / forestPaint; type 12): one tree
+  slot per grid cell (jittered), filled by ecosystem rules on the CPU when the scene is packed: not steeper than the
+  slope limit, under a ragged tree line (and stunted toward it), never in open water, more often where the terrain's
+  flow map says water runs; seeded. On the GPU, instancing by the grid: a point reads only its 3x3 slots, so thousands of
+  trees cost what nine do; steps never pass half a slot unseen, and above every crown they drop straight to the
+  tallest. Trees: a five-tier conifer with notched branch tips, a broadleaf of five clumped balls broken by two noises;
+  trunks and crowns coloured apart, crowns varied tree to tree.
+- Panel: Trees (conifers / broadleaf / mixed), Shuffle, Grows on (a terrain or the floor), Spacing, Tree height,
+  Variation, Density, Tree line, Steepest, Likes water. The terrain panel has Plant a forest on it (sized to the land).
+- Checks: self-test 182/182 (2 new: 3,403 trees placed, none above the tree line or on ground too steep; on open ground
+  every slot filled and the GPU meets each conifer's tip where its slot says, within 4.5 cm). Scenarios 28/845/0.
+- Cost: a forested island path-traces in about 225 s at 1500x1000 / 96 samples (40 s bare): the next thing to speed up
+  (a coarse canopy height grid would let rays skip the empty air between crowns). Crowns are still a little soft and
+  round close up; leaves as cards or a canopy micro-noise would be the next step.
+
 **2026-12-06 16:20: TERRAIN (asked for: Ryan Bliss's tools, "mountains and procedurally generated trees and forests...
 get all that baked into this"; researched: Vue, Gaea, World Machine).**
 - A `terrain` part (Terrain.swift; Shaders.metal terrainDist / terrainPaint; type 11): a 512x512 heightfield in its box,

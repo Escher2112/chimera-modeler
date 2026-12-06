@@ -7,7 +7,7 @@ import simd
 // "mesh" must stay eighth and "fabric" ninth: the shaders treat type 7 as a mesh (Mesh.swift) and 8 as a fabric (a sheet of
 // tiles on a wave surface, FabricSpec below). Neither is in the shape picker: meshes come in through File > Import Mesh,
 // a fabric from its own button.
-let partTypes = ["sphere", "box", "cylinder", "capsule", "torus", "cone", "ellipsoid", "mesh", "fabric", "extrude", "revolve", "terrain"]   // (14, 15: a group's rows)
+let partTypes = ["sphere", "box", "cylinder", "capsule", "torus", "cone", "ellipsoid", "mesh", "fabric", "extrude", "revolve", "terrain", "forest"]   // (14, 15: a group's rows)
 let primitiveTypes = Array(partTypes.prefix(7))
 let partOps = ["add", "subtract", "intersect", "paint"]
 let blendStyles = ["smooth", "smoother", "round", "chamfer", "goop"]
@@ -36,6 +36,8 @@ let typeInfo: [String: TypeInfo] = [
     "revolve": TypeInfo(label: "Revolve", size: [0.3, 0.4, 0.3], round: false, fields: [("Radius", 0, 1), ("Height", 1, 2)]),
     // a heightfield in its box (Terrain.swift): size = half width, half height (the lowest ground to the highest peak), half depth
     "terrain": TypeInfo(label: "Terrain", size: [4, 0.9, 4], round: false, fields: [("Width", 0, 2), ("Height", 1, 2), ("Depth", 2, 2)]),
+    // a field of trees over its box (Forest.swift), growing on a terrain part or the floor
+    "forest": TypeInfo(label: "Forest", size: [6, 3, 6], round: false, fields: [("Width", 0, 2), ("Height", 1, 2), ("Depth", 2, 2)]),
 ]
 
 // ------------------------------------------------------------ the fabric: a sheet of soft tiles riding a wave surface
@@ -489,6 +491,7 @@ struct Part: Codable, Equatable, Identifiable {
     var hardEdge = false    // its material meets the others in its object with a crisp line, even where the shapes blend
     var fabric: FabricSpec? // a fabric part's tiles and waves (nil for every other type, and then not saved at all)
     var terrain: TerrainSpec?   // a terrain part's shape, erosion and look (Terrain.swift; nil for every other type)
+    var forest: ForestSpec?     // a forest part's trees and where they grow (Forest.swift; nil for every other type)
     var link: String?       // (2026-12-06 morning only: a move-together group; read once, folded into the tree, then dropped)
     var parent = ""         // the CSG group it sits in (SceneDoc.groups); "" = the top-level group named by `group`
     var profile: ProfileSpec?   // an extrude or revolve part's 2D profile (Profiles.swift; nil for every other type)
@@ -502,10 +505,11 @@ struct Part: Codable, Equatable, Identifiable {
         if type == "fabric" { fabric = FabricSpec(); color = "#d6d2cb"; mat = Mat(rough: 0.28, metal: 1); blend = 0 }   // platinum-ish
         if type == "extrude" { profile = extrudePresets[1].1; round = 0.02 }      // an arch
         if type == "terrain" { terrain = TerrainSpec(); color = "#8a7d6a"; mat = Mat(rough: 0.92); blend = 0 }
+        if type == "forest" { forest = ForestSpec(); forest?.spacing = 1.2; forest?.height = 2.6; color = "#2f4a22"; mat = Mat(rough: 0.85); blend = 0 }
         if type == "revolve" { profile = revolvePresets[0].1 }                    // a vase
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge, fabric, link, parent, profile, terrain }
+    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge, fabric, link, parent, profile, terrain, forest }
     struct Bad: Error { let why: String }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -530,6 +534,7 @@ struct Part: Codable, Equatable, Identifiable {
         if let v = (try? c.decodeIfPresent(Mat.self, forKey: .mat)) ?? nil { mat = v }
         if t == "fabric", let v = (try? c.decodeIfPresent(FabricSpec.self, forKey: .fabric)) ?? nil { fabric = v }
         if t == "terrain" { terrain = ((try? c.decodeIfPresent(TerrainSpec.self, forKey: .terrain)) ?? nil) ?? TerrainSpec() }
+        if t == "forest" { forest = ((try? c.decodeIfPresent(ForestSpec.self, forKey: .forest)) ?? nil) ?? ForestSpec() }
         if let v = c.str(.link), !v.isEmpty { link = String(v.prefix(32)) }
         if let v = c.str(.parent) { parent = String(v.prefix(40)) }
         if t == "extrude" || t == "revolve", let v = (try? c.decodeIfPresent(ProfileSpec.self, forKey: .profile)) ?? nil, v.points.count >= 2 { profile = v }
@@ -540,7 +545,7 @@ struct Part: Codable, Equatable, Identifiable {
         let s = size
         switch type {
         case "sphere": return s[0]
-        case "box", "mesh", "terrain": return (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).squareRoot()
+        case "box", "mesh", "terrain", "forest": return (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).squareRoot()
         case "extrude": let r = profileReach(self); return (r * r + s[2] * s[2]).squareRoot()
         case "revolve": return profileReach(self)
         case "cylinder": return (s[0] * s[0] + s[1] * s[1]).squareRoot()
@@ -1015,13 +1020,13 @@ func packParts(_ parts: [Part], groups: [CSGGroup] = [], meshSlots: [String: Int
 // (Shaders.metal matAt / surfaceDetail / fabricDist).
 @discardableResult
 func packScene(_ parts: [Part], groups: [CSGGroup] = [], library: [MaterialDef], meshSlots: [String: Int] = [:],
-               terrains: [String: TerrainField] = [:], into out: inout [SIMD4<Float>]) -> PackedProgram {
+               terrains: [String: TerrainField] = [:], waterLevel: Double? = nil, into out: inout [SIMD4<Float>]) -> PackedProgram {
     var t = buildMaterialTable(library)
-    let pp = packParts(parts, groups: groups, meshSlots: meshSlots, terrains: terrains, table: &t, into: &out)
+    let pp = packParts(parts, groups: groups, meshSlots: meshSlots, terrains: terrains, waterLevel: waterLevel, table: &t, into: &out)
     let rows = pp.rows
     let base = out.count, layerBase = base + t.mats.count, fabricBase = layerBase + t.layers.count
     for k in rows.indices where rows[k] >= 0 { out[k * 8 + 6].x = Float(base) + out[k * 8 + 6].x * 6 }
-    for k in rows.indices where rows[k] >= 0 && ["fabric", "extrude", "revolve", "terrain"].contains(parts[rows[k]].type) { out[k * 8 + 7].x = Float(fabricBase) + out[k * 8 + 7].x }
+    for k in rows.indices where rows[k] >= 0 && ["fabric", "extrude", "revolve", "terrain", "forest"].contains(parts[rows[k]].type) { out[k * 8 + 7].x = Float(fabricBase) + out[k * 8 + 7].x }
     for j in stride(from: 5, to: t.mats.count, by: 6) { t.mats[j].x = Float(layerBase) + t.mats[j].x * 2 }
     for j in stride(from: 0, to: t.layers.count, by: 2) { t.layers[j].x = Float(base) + t.layers[j].x * 6 }
     out += t.mats
@@ -1057,7 +1062,7 @@ private func sphereAround(_ s: [(SIMD3<Double>, Double)]) -> SIMD4<Double> {
 }
 // table: the scene's library materials (built with buildMaterialTable); a part with its own material gets an entry appended
 func packParts(_ parts: [Part], groups: [CSGGroup] = [], meshSlots: [String: Int] = [:], terrains: [String: TerrainField] = [:],
-               table: inout MaterialTable, into out: inout [SIMD4<Float>]) -> PackedProgram {
+               waterLevel: Double? = nil, table: inout MaterialTable, into out: inout [SIMD4<Float>]) -> PackedProgram {
     var pp = PackedProgram()
     out.removeAll(keepingCapacity: true)
     pp.tree = csgTree(parts, groups)
@@ -1117,6 +1122,11 @@ func packParts(_ parts: [Part], groups: [CSGGroup] = [], meshSlots: [String: Int
             } else if p.type == "terrain" {                       // a terrain: row 7 .x is its block (Terrain.swift gpu)
                 out.append(SIMD4(Float(table.fabric.count), 0, 0, 0))
                 table.fabric += terrains[p.id]?.gpuBlock ?? TerrainField.flatGPU()
+            } else if p.type == "forest" {                        // a forest: row 7 .x is its block (Forest.swift)
+                out.append(SIMD4(Float(table.fabric.count), 0, 0, 0))
+                let fs = p.forest ?? ForestSpec()
+                let ground = parts.first { $0.id == fs.on && $0.type == "terrain" }.flatMap { t in terrains[t.id].map { (part: t, field: $0) } }
+                table.fabric += ForestBuilder.gpu(fs, forest: p, ground: ground, waterLevel: waterLevel)
             } else {
                 out.append(SIMD4(f(p.mat.metal), f(p.mat.glass), f(p.mat.ior), f(p.mat.glow)))
             }

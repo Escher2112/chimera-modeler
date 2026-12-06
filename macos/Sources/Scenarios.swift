@@ -533,6 +533,10 @@ func runScenarios(outDir: URL) -> Bool {
         R.edit("taller and wider") { $0.size = [16, 3, 16]; $0.pos = [0, 3, 0] }
         R.settings("the sea round it") { $0.floor = true; $0.floorY = 1.0; $0.water = true; $0.env = "sky"; $0.lightEl = 25 }
         R.add("sphere", [3, 6, 2], [0.6, 0.6, 0.6], newObject: true) { $0.name = "a ball over it"; $0.color = "#c03a2a" }
+        R.act("plant a forest on the range") { if let t = R.state.doc.parts.first(where: { $0.type == "terrain" }) { R.state.plantForest(on: t.id) } }
+        for k in forestKinds { R.edit("trees: \(k)") { $0.forest?.kind = k } }
+        R.edit("a lower tree line, only gentle ground") { $0.forest?.treeline = 0.4; $0.forest?.maxSlope = 20 }
+        R.edit("trees that crowd the gullies") { $0.forest?.moisture = 1 }
     }
     scene("profiles: extrude and revolve") {
         let arch = R.add("extrude", [-1.2, 0.6, 0], [0.5, 0.6, 0.12], newObject: true) { $0.name = "arch"; $0.color = "#e2d6bc" }

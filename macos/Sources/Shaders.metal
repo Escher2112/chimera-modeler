@@ -448,7 +448,69 @@ float terrainDist(Ctx c, int i, float3 q, float3 s) {
   float d = min((q.y - hy) / sqrt(1.0 + G * G), 15.0 * texel);
   return max(box, d);
 }
-// Layout per part i (the WebGL texture rows, except the code's bits and row 7 of a fabric, extrude, revolve or terrain):
+// ---------- forests (Forest.swift) ----------
+// A tree in its own frame (y up from its foot), H tall: a conifer of three stacked cones on a trunk, or a broadleaf, a
+// trunk under a crown of three blended balls; v (0...1) varies it. Crowns get a little noise (the march takes 0.8 of the
+// distance for it) so they read as foliage, not plastic.
+float vnoise(float3 p);
+float treeConifer(float3 p, float H, float v) {
+  float trunk = max(length(p.xz) - 0.03 * H, abs(p.y - 0.15 * H) - 0.15 * H);
+  // five tiers, each a cone whose rim is notched into branch tips (the notches turn with the tier), drooping a little
+  float a = atan2(p.z, p.x), r = length(p.xz), crown = 1e9;
+  for (int k = 0; k < 5; k++) {
+    float fk = float(k), h = H * (0.30 - 0.03 * fk), y0 = H * (0.14 + 0.16 * fk);
+    float R = H * (0.23 - 0.038 * fk) * (0.9 + 0.2 * v);
+    float notch = 1.0 - 0.18 * pow(0.5 + 0.5 * sin(a * (7.0 + fk) + fk * 1.7 + v * 6.0), 3.0);
+    float3 q = float3(p.x, p.y - y0 - 0.5 * h + 0.05 * H * (r / max(R, 1e-3)), p.z);
+    crown = min(crown, sdCone(q, 0.5 * h, R * notch, 0.0));
+  }
+  crown += 0.02 * H * (vnoise(p * (9.0 / H) + v * 13.0) - 0.5);
+  return min(trunk, crown * 0.85);
+}
+float treeBroadleaf(float3 p, float H, float v) {
+  float trunk = max(length(p.xz) - 0.04 * H, abs(p.y - 0.3 * H) - 0.3 * H);
+  // a crown of five clumps round a centre, blended loosely, then broken up by two scales of noise
+  float3 c0 = float3(0.0, 0.64 * H, 0.0);
+  float k = 0.06 * H, sum = 0.0;
+  for (int i = 0; i < 5; i++) {
+    float fi = float(i), an = fi * 2.399 + v * 6.283;
+    float3 o = float3(cos(an) * 0.17, (fract(fi * 0.618 + v) - 0.5) * 0.22, sin(an) * 0.17) * H;
+    float rr = H * (0.15 + 0.05 * fract(fi * 0.754 + v * 3.1));
+    sum += exp(-(length(p - c0 - o) - rr) / k);
+  }
+  float crown = -log(sum) * k;
+  crown += 0.05 * H * (vnoise(p * (5.0 / H) + v * 7.0) - 0.5) + 0.025 * H * (vnoise(p * (14.0 / H) + 3.0) - 0.5);
+  return min(trunk, crown * 0.8);
+}
+// the forest: the 3 x 3 slots round the point, each tree measured in its own frame; a step never passes half a slot
+// unseen; above every crown, straight down to the tallest
+float forestDist(Ctx c, int i, float3 q, float3 s, thread int* hitSlot) {
+  device const float4* B = c.parts + int(T(c, i, 7).x + 0.5);
+  float3 dq = abs(q) - s;
+  float box = length(max(dq, 0.0)) + min(max(dq.x, max(dq.y, dq.z)), 0.0);
+  int nx = int(B[0].x + 0.5), nz = int(B[0].y + 0.5);
+  float sp = B[0].z, H = B[0].w;
+  if (B[1].w < 0.5) return max(box, sp);                  // no trees at all
+  if (box > sp) return box;
+  float2 mn = B[1].xy;
+  int2 c0 = int2(floor((q.xz - mn) / sp));
+  float d = 1e9;
+  for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+    int2 cc = c0 + int2(dx, dz);
+    if (cc.x < 0 || cc.y < 0 || cc.x >= nx || cc.y >= nz) continue;
+    int k = cc.y * nx + cc.x;
+    float4 r = B[2 + k];
+    if (r.w == 0.0) continue;
+    float sc = abs(r.w), v = fract(float(k) * 0.6180339);
+    float3 tp = (q - float3(mn.x + (float(cc.x) + 0.5) * sp + r.x, r.z, mn.y + (float(cc.y) + 0.5) * sp + r.y)) / sc;
+    float t = (r.w > 0.0 ? treeConifer(tp, H, v) : treeBroadleaf(tp, H, v)) * sc * 0.8;
+    if (t < d) { d = t; if (hitSlot) *hitSlot = k; }
+  }
+  d = min(d, 0.5 * sp);
+  if (q.y > B[1].z) d = max(d, q.y - B[1].z);
+  return max(box, d);
+}
+// Layout per part i (the WebGL texture rows, except the code's bits and row 7 of a fabric, extrude, revolve, terrain or forest):
 //  0: pos.xyz, mirror bits      1: code (type | op<<4 | style<<7 | 1024 if this part starts a new object | mesh slot<<11),
 //                                  zone, bound radius, k
 //  2: inverse rotation row 0, round      3: row 1, waves      4: row 2, wave size
@@ -461,6 +523,7 @@ float partDist(Ctx c, int i, float3 v, int code) {
   if (type == 8) return fabricDist(c, i, q, s.xyz);
   if (type == 9 || type == 10) return profileDist(c, i, q, s.xyz, r0.w, type);
   if (type == 11) return terrainDist(c, i, q, s.xyz);
+  if (type == 12) return forestDist(c, i, q, s.xyz, nullptr);
   return sdPrim(type, q, s.xyz, r0.w);
 }
 
@@ -738,6 +801,28 @@ void terrainPaint(Ctx c, int idx, float3 p, float3 q, float3 n, thread Mat& m) {
   m.metal = 0.0; m.glass = 0.0;
 }
 
+// a forest's colours: trunk or crown by where the point sits in its tree; crowns vary tree to tree
+void forestPaint(Ctx c, int idx, float3 q, thread Mat& m) {
+  device const float4* B = c.parts + int(T(c, idx, 7).x + 0.5);
+  int slot = -1;
+  forestDist(c, idx, q, T(c, idx, 5).xyz, &slot);
+  if (slot < 0) return;
+  int nx = int(B[0].x + 0.5);
+  float sp = B[0].z, H = B[0].w;
+  float4 r = B[2 + slot];
+  float sc = abs(r.w), v = fract(float(slot) * 0.6180339), w = fract(float(slot) * 0.7548777);
+  int2 cc = int2(slot % nx, slot / nx);
+  float3 tp = (q - float3(B[1].x + (float(cc.x) + 0.5) * sp + r.x, r.z, B[1].y + (float(cc.y) + 0.5) * sp + r.y)) / sc;
+  bool conifer = r.w > 0.0;
+  float trunkR = (conifer ? 0.035 : 0.045) * H * 1.25, trunkTop = (conifer ? 0.3 : 0.56) * H;
+  if (length(tp.xz) < trunkR && tp.y < trunkTop) { m.col = float3(0.07, 0.045, 0.03) * (0.8 + 0.4 * w); m.rough = 0.9; m.metal = 0.0; return; }
+  float3 crown = conifer ? float3(0.018, 0.045, 0.022) : float3(0.045, 0.085, 0.022);
+  crown *= 0.7 + 0.6 * v;
+  crown = mix(crown, crown * float3(1.25, 1.1, 0.7), w * 0.5);
+  m.col = crown * (0.75 + 0.5 * vnoise(q * 3.0));
+  m.rough = 0.8; m.metal = 0.0; m.glass = 0.0;
+}
+
 void surfaceDetail(Ctx c, float3 p, thread float3& n, int idx, thread Mat& m) {
   if (idx < 0) return;
   int r = int(T(c, idx, 6).x + 0.5);
@@ -746,6 +831,7 @@ void surfaceDetail(Ctx c, float3 p, thread float3& n, int idx, thread Mat& m) {
   float4 e5 = c.parts[r + 5];
   int start = int(e5.x + 0.5), cnt = int(e5.y + 0.5);
   if ((int(T(c, idx, 1).x + 0.5) & 15) == 11) terrainPaint(c, idx, p, q, n, m);
+  if ((int(T(c, idx, 1).x + 0.5) & 15) == 12) forestPaint(c, idx, q, m);
   for (int k = 0; k < cnt; k++) {
     float4 L0 = c.parts[start + 2 * k], L1 = c.parts[start + 2 * k + 1];
     int mask = int(L0.y + 0.5);

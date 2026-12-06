@@ -156,6 +156,12 @@ struct Toolbox: View {
                         Text("Terrain").font(.caption2)
                     }.frame(width: 64, height: 44)
                 }.buttonStyle(.bordered).help("Mountains, hills or dunes: noise shaped, then eroded by rain and weathering, painted by slope and height")
+                Button { state.select(nil); state.addPart("forest") } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "tree").font(.system(size: 18))
+                        Text("Forest").font(.caption2)
+                    }.frame(width: 64, height: 44)
+                }.buttonStyle(.bordered).help("A field of trees (on the floor; on a terrain, use its Plant a forest button)")
                 Button { state.addPart("extrude") } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "square.stack.3d.forward.dottedline").font(.system(size: 18))
@@ -269,6 +275,9 @@ struct PartInspector: View {
             } else if p.type == "terrain" {
                 Text("Terrain: noise shaped, then rained on and weathered").font(.callout)
                 TerrainControls(state: state, id: p.id)
+            } else if p.type == "forest" {
+                Text("Forest: trees where the ground lets them grow").font(.callout)
+                ForestControls(state: state, id: p.id)
             } else if p.type == "extrude" || p.type == "revolve" {
                 Text(p.type == "extrude" ? "Extrude: a 2D profile pushed out to its depth" : "Revolve: a 2D profile spun round its axis").font(.callout)
                 ProfileEditor(state: state, id: p.id)
@@ -867,6 +876,45 @@ struct TerrainControls: View {
             }
             NumberRow(label: "Snow line", value: num(\.snow), range: 0...1, digits: 2, tip: "how high the snow starts (1 = none)", commit: state.commit)
             if state.terrains.busy > 0 { Text("Eroding...").font(.caption).foregroundStyle(.secondary) }
+            Button("Plant a forest on it") { state.plantForest(on: id) }.help("trees over this land: below the tree line, off the steep rock, thicker where water runs")
+        }
+    }
+}
+
+// the forest's controls (Forest.swift)
+struct ForestControls: View {
+    @ObservedObject var state: AppState
+    let id: String
+    private var spec: ForestSpec { state.doc.parts.first { $0.id == id }?.forest ?? ForestSpec() }
+    private func set(commit: Bool = true, _ f: @escaping (inout ForestSpec) -> Void) {
+        guard let i = state.doc.parts.firstIndex(where: { $0.id == id }) else { return }
+        var t = state.doc.parts[i].forest ?? ForestSpec()
+        f(&t)
+        state.doc.parts[i].forest = t
+        if commit { state.commit() } else { state.touch() }
+    }
+    private func num(_ kp: WritableKeyPath<ForestSpec, Double>) -> Binding<Double> {
+        Binding(get: { spec[keyPath: kp] }, set: { v in set(commit: false) { $0[keyPath: kp] = v } })
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Picker("Trees", selection: Binding(get: { spec.kind }, set: { v in set { $0.kind = v } })) {
+                    Text("Conifers").tag("conifer"); Text("Broadleaf").tag("broadleaf"); Text("Mixed").tag("mixed")
+                }
+                Button("Shuffle") { set { $0.seed += 1 } }.help("the same forest, the trees stood differently")
+            }
+            Picker("Grows on", selection: Binding(get: { spec.on }, set: { v in set { $0.on = v } })) {
+                Text("The floor").tag("")
+                ForEach(state.doc.parts.filter { $0.type == "terrain" }, id: \.id) { t in Text(t.name).tag(t.id) }
+            }
+            NumberRow(label: "Spacing", value: num(\.spacing), range: 0.3...20, hard: 0.3...100, digits: 2, tip: "metres between trees", commit: state.commit)
+            NumberRow(label: "Tree height", value: num(\.height), range: 0.5...40, hard: 0.2...120, digits: 1, tip: "metres, a grown tree", commit: state.commit)
+            NumberRow(label: "Variation", value: num(\.variation), range: 0...1, digits: 2, tip: "how much trees differ in size", commit: state.commit)
+            NumberRow(label: "Density", value: num(\.density), range: 0...1, digits: 2, tip: "the share of good ground that holds a tree", commit: state.commit)
+            NumberRow(label: "Tree line", value: num(\.treeline), range: 0...1, digits: 2, tip: "the highest ground trees grow on (share of the land's height)", commit: state.commit)
+            NumberRow(label: "Steepest", value: num(\.maxSlope), range: 0...60, hard: 0...90, digits: 0, tip: "degrees: steeper ground stays bare", commit: state.commit)
+            NumberRow(label: "Likes water", value: num(\.moisture), range: 0...1, digits: 2, tip: "how much the trees crowd where water runs", commit: state.commit)
         }
     }
 }

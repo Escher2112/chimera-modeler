@@ -145,7 +145,7 @@ terrain. Their recipe: a fractal height field (fBm, ridged multifractal), then e
 deposits sediment; thermal: slopes slump), staged and recomputed when an upstream number changes. Here: a terrain part (a
 height field computed on the CPU, marched like the fabric's slab bound), materials by slope and height (layer masks exist).
 
-**5. Forests.** Plant generators (Plant Factory, SpeedTree; our L-systems) and ecosystem scattering: density from masks
+**5. Forests. DONE 2026-12-06 17:10 (ecosystem-placed instanced forests; see WHAT-THIS-IS.md; speed and close-up leaves left).** Plant generators (Plant Factory, SpeedTree; our L-systems) and ecosystem scattering: density from masks
 (slope, altitude, moisture), Poisson-disk spacing, varied size and turn per plant; drawn as instances (one shape, many
 placements), not thousands of parts.
 

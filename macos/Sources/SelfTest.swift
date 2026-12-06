@@ -981,6 +981,40 @@ enum Headless {
                     worst = max(worst, abs(p.y - want))
                 }
                 line(hits >= 20 && worst < 0.01, String(format: "terrain: GPU hits land on the CPU's ground (%d of 40, straight down and slanting; every miss a true one): within %.4f m", hits, worst))
+                // forests: the ecosystem's rules hold for every tree placed, and the GPU's trees stand where the slots say
+                var fs = ForestSpec(); fs.on = tp.id; fs.spacing = 0.5; fs.height = 0.6; fs.treeline = 0.5; fs.maxSlope = 25; fs.density = 1
+                var fp = Part(type: "forest"); fp.pos = [0, 3.3, 0]; fp.size = [20, 3.3, 20]; fp.forest = fs
+                let rows = ForestBuilder.gpu(fs, forest: fp, ground: (tp, field), waterLevel: nil)
+                let nx = Int(rows[0].x), sp = Double(rows[0].z), mn = SIMD2(Double(rows[1].x), Double(rows[1].y))
+                var placed = 0, broken = 0
+                for k in 2..<rows.count where rows[k].w != 0 {
+                    placed += 1
+                    let i = (k - 2) % nx, j = (k - 2) / nx
+                    let wx = mn.x + (Double(i) + 0.5) * sp + Double(rows[k].x), wz = mn.y + (Double(j) + 0.5) * sp + Double(rows[k].y)
+                    let u = wx / 40 + 0.5, v = wz / 40 + 0.5, h01 = field.heightAt(u: u, v: v), du = 1.0 / Double(field.res - 1)
+                    let gx = (field.heightAt(u: u + du, v: v) - field.heightAt(u: u - du, v: v)) * 6 / (2 * du * 40)
+                    let gz = (field.heightAt(u: u, v: v + du) - field.heightAt(u: u, v: v - du)) * 6 / (2 * du * 40)
+                    let slope = atan((gx * gx + gz * gz).squareRoot()) * 180 / .pi
+                    if h01 > 0.5 + 0.026 || slope > 25 + 3.01 { broken += 1 }
+                }
+                line(placed > 200 && broken == 0, "terrain: a forest grows only where it may: \(placed) trees, \(broken) above the tree line or on ground too steep")
+                // on the floor, every slot filled; straight down onto a conifer's tip: the top tier's apex, 0.96 of its height up
+                var ff = ForestSpec(); ff.kind = "conifer"; ff.spacing = 2; ff.height = 3; ff.density = 1; ff.variation = 0
+                var fl = Part(type: "forest"); fl.pos = [0, 2, 0]; fl.size = [5, 2, 5]; fl.forest = ff
+                state.doc.parts = [fl]; state.doc.normalizeTree(); state.commit()
+                let fr = ForestBuilder.gpu(ff, forest: fl, ground: nil, waterLevel: nil)
+                let fnx = Int(fr[0].x), fsp = Double(fr[0].z), fmn = SIMD2(Double(fr[1].x), Double(fr[1].y))
+                var tipErr = 0.0, tips = 0
+                for k in 2..<fr.count where fr[k].w > 0 {
+                    let i = (k - 2) % fnx, j = (k - 2) / fnx
+                    let x = fmn.x + (Double(i) + 0.5) * fsp + Double(fr[k].x), z = fmn.y + (Double(j) + 0.5) * fsp + Double(fr[k].y)
+                    let r = renderer.pick(ro: SIMD3(x, 9, z), rd: SIMD3(0, -1, 0))
+                    guard r.kind == .part, let p = r.point else { tipErr = 99; continue }
+                    tips += 1
+                    tipErr = max(tipErr, abs(p.y - 0.96 * 3 * Double(fr[k].w)))
+                }
+                line(fr.count - 2 == fnx * Int(fr[0].y) && tips == fnx * Int(fr[0].y) && tipErr < 0.1,
+                     String(format: "forest: every slot filled on open ground, and the GPU meets each conifer's tip where its slot puts it (%d trees, within %.3f m)", tips, tipErr))
                 state.doc.parts = []; state.commit()
             } catch {}
             // open water, calm, seen from straight above in that same glowing world: the surface reflects F = ((1.33-1)/(2.33))^2

@@ -43,7 +43,7 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 |---|---|
 | `id` | unique text; made up if missing or repeated |
 | `name` | shown in the parts list |
-| `type` | `sphere`, `box`, `cylinder`, `capsule`, `torus`, `cone`, `ellipsoid`, `mesh`, `fabric`, `extrude`, `revolve` (`mesh`, `fabric`, `extrude`, `revolve` and `terrain` are macOS app only for now; the web version leaves them out) |
+| `type` | `sphere`, `box`, `cylinder`, `capsule`, `torus`, `cone`, `ellipsoid`, `mesh`, `fabric`, `extrude`, `revolve` (`mesh`, `fabric`, `extrude`, `revolve`, `terrain` and `forest` are macOS app only for now; the web version leaves them out) |
 | `parent` | the CSG group it sits in (an `id` in the scene's `groups`). Missing or unknown: the part goes into the top-level group named by its `group` (made if needed), which is how scenes from before the tree open unchanged. `group` is still written: the name of its top-level group (what the web version, which knows only objects, reads) |
 | `link` | (2026-12-06 morning only) read once and folded into the tree: a top-level group whose parts all shared one becomes one piece; then dropped |
 | `fabric` | for a `fabric` part: its tiles and surface (below, "Fabric"). Other parts have no `fabric` field |
@@ -74,6 +74,7 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 | extrude | stretches the profile's x (points at ±1 land at ±size[0]) | stretches the profile's y | half depth (along z) | the profile's lowest point at y = 0 |
 | revolve | stretches the profile's radius (1 lands at size[0]) | stretches its height | unused | the profile's lowest point at y = 0 |
 | terrain | half width (x) | half height: the lowest ground to the highest peak | half depth (z) | pos.y = size[1] (its lowest ground on the floor) |
+| forest | half width of the field (x) | half height of its box (the ground's span + the trees) | half depth (z) | its box's bottom on the floor (on a terrain: the terrain's box, raised by half a tree) |
 
 Settings for the macOS app's light and sky (the web version ignores them): `sunColor` (`#rrggbb`, default `#fff7ec`; warm
 it toward `#ffb46c` for golden hour), and for `env: "sky"` the clouds: `clouds` (cover, 0 to 1), `cloudSize`, `cloudSeed`
@@ -134,6 +135,19 @@ falling into the sea; `fade`: down to the floor at the box's sides; `block`: cut
 `snow` (the snow line, a fraction of the height; 1 = none). Kinds that work: alpine range (above), rolling hills
 (features 4, ridges 0.1, scree 0.6, edge fade, snow 1), desert mesas (features 2.5, ridges 0.45, warp 0.5, erosion 0.8,
 scree 0.15, look desert), volcanic island (features 1.5, look volcanic), arctic peaks (ridges 0.85, look arctic, snow 0.35).
+
+## Forest (`forest`)
+```json
+{ "type": "forest", "pos": [0, 9.7, 0], "size": [60, 11.7, 60],
+  "forest": { "kind": "mixed", "on": "t1", "spacing": 1.5, "height": 3.4, "variation": 0.4, "density": 0.85,
+              "treeline": 0.55, "maxSlope": 34, "moisture": 0.5, "seed": 2 } }
+```
+Trees over the part's box, one slot every `spacing` metres (jittered), growing on the terrain part whose id is `on` (or,
+with `on` empty, the floor at the box's bottom). `kind`: `conifer`, `broadleaf` or `mixed`; `height`: a grown tree
+(metres); `variation`: size spread; `density`: the share of good ground that holds a tree; `treeline`: the highest ground
+trees grow on, as a share of the terrain's height (they shrink toward it); `maxSlope`: degrees, steeper ground stays bare;
+`moisture`: how much they crowd where water runs (the terrain's flow); `seed`. They never stand in open water. The
+easiest way: select a terrain and press Plant a forest on it.
 
 ## Fabric
 A sheet of rounded tiles (or square rings) with gaps between them, every tile lying flat on a smooth surface: one part, any
