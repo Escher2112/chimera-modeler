@@ -539,10 +539,12 @@ struct Part: Codable, Equatable, Identifiable {
         if t == "forest" { forest = ((try? c.decodeIfPresent(ForestSpec.self, forKey: .forest)) ?? nil) ?? ForestSpec() }
         if let v = c.str(.link), !v.isEmpty { link = String(v.prefix(32)) }
         if let v = c.str(.parent) { parent = String(v.prefix(40)) }
-        if t == "extrude" || t == "revolve", let v = (try? c.decodeIfPresent(ProfileSpec.self, forKey: .profile)) ?? nil, v.points.count >= 2 { profile = v }
         if t == "extrude" || t == "revolve" {
+            // exactly what was saved: a sketched part has no profile; one with neither gets the type's starting shape
+            profile = ((try? c.decodeIfPresent(ProfileSpec.self, forKey: .profile)) ?? nil).flatMap { $0.points.count >= 2 ? $0 : nil }
             sketch = (try? c.decodeIfPresent(Sketch.self, forKey: .sketch)) ?? nil
             extrude = (try? c.decodeIfPresent(ExtrudeSpec.self, forKey: .extrude)) ?? nil
+            if profile == nil && sketch == nil { profile = t == "extrude" ? extrudePresets[1].1 : revolvePresets[0].1 }
         }
     }
 

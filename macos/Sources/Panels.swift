@@ -21,15 +21,19 @@ struct ContentView: View {
         let _ = Perf.shared.count("ui")
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Toolbox(state: state).frame(width: 82)
-                Divider()
+                // while sketching, the sketcher takes the tools' and the inspector's place; the 3D view (kept alive, the
+                // same view) shows beside it or folds away
+                if let sk = state.sketcher { SketchEditorView(ctl: sk); Divider() }
+                else { Toolbox(state: state).frame(width: 82); Divider() }
                 ZStack(alignment: .bottomLeading) {
                     ViewportView(state: state)
-                    Text("drag a shape to move it · shift-click: select more · option-drag: along the floor · drag empty space or two fingers to orbit · shift: pan · pinch: zoom")
-                        .font(.caption2).foregroundStyle(.secondary).padding(8).allowsHitTesting(false)
+                    if state.sketcher == nil {
+                        Text("drag a shape to move it · shift-click: select more · option-drag: along the floor · drag empty space or two fingers to orbit · shift: pan · pinch: zoom")
+                            .font(.caption2).foregroundStyle(.secondary).padding(8).allowsHitTesting(false)
+                    }
                 }
-                Divider()
-                Inspector(state: state).frame(width: 320)
+                .frame(width: state.sketcher == nil ? nil : (state.sketcher!.show3D ? 380 : 0))
+                if state.sketcher == nil { Divider(); Inspector(state: state).frame(width: 320) }
             }
             Divider()
             StatusLine(state: state)
@@ -78,6 +82,9 @@ struct ContentView: View {
                let doc = try? JSONDecoder().decode(SceneDoc.self, from: d) {
                 state.autosaveOff = true
                 state.load(doc, url: nil)
+                if let j = args.firstIndex(of: "--sketch"), j + 1 < args.count, let p = state.doc.parts.first(where: { $0.name == args[j + 1] }) {
+                    state.openSketch(p.id)
+                }
                 if let j = args.firstIndex(of: "--select"), j + 1 < args.count {
                     let n = args[j + 1]
                     if let g = state.doc.groups.first(where: { $0.name == n }) { state.selectGroup(g.id, extend: false) }
@@ -162,6 +169,18 @@ struct Toolbox: View {
                         Text("Forest").font(.caption2)
                     }.frame(width: 64, height: 44)
                 }.buttonStyle(.bordered).help("A field of trees (on the floor; on a terrain, use its Plant a forest button)")
+                Button { state.newSketch("extrude") } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "pencil.and.ruler").font(.system(size: 18))
+                        Text("Sketch").font(.caption2)
+                    }.frame(width: 64, height: 44)
+                }.buttonStyle(.bordered).help("Draw a 2D sketch on the floor and extrude it up: parts, plates, plans (K)")
+                Button { state.newSketch("revolve") } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "rotate.3d.fill").font(.system(size: 18))
+                        Text("Sketch turn").font(.caption2)
+                    }.frame(width: 64, height: 44)
+                }.buttonStyle(.bordered).help("Draw a half profile and spin it round: vases, shafts, knobs")
                 Button { state.addPart("extrude") } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "square.stack.3d.forward.dottedline").font(.system(size: 18))
@@ -279,8 +298,10 @@ struct PartInspector: View {
                 Text("Forest: trees where the ground lets them grow").font(.callout)
                 ForestControls(state: state, id: p.id)
             } else if p.type == "extrude" || p.type == "revolve" {
-                Text(p.type == "extrude" ? "Extrude: a 2D profile pushed out to its depth" : "Revolve: a 2D profile spun round its axis").font(.callout)
-                ProfileEditor(state: state, id: p.id)
+                Text(p.type == "extrude" ? "Extrude: a 2D sketch pushed out to its depth" : "Revolve: a 2D sketch spun round its axis").font(.callout)
+                Button { state.openSketch(p.id) } label: { Label("Edit the sketch", systemImage: "pencil.and.ruler") }
+                    .buttonStyle(.borderedProminent).help("the sketcher: draw, constrain and dimension it in 2D (K)")
+                if p.sketch == nil { ProfileEditor(state: state, id: p.id) }
             } else {
                 Picker("Shape", selection: Binding(get: { p.type }, set: { state.setType($0) })) {
                     ForEach(primitiveTypes, id: \.self) { Text(typeInfo[$0]!.label).tag($0) }

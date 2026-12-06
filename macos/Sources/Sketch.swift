@@ -115,7 +115,10 @@ func formatLength(_ v: Double, _ units: String) -> String {
         let ft = (abs(x)).rounded(.down), inch = (abs(x) - ft) * 12
         return String(format: "%@%.0f' %.2f\"", x < 0 ? "-" : "", ft, inch)
     }
-    return String(format: x.magnitude >= 100 ? "%.1f %@" : "%.3g %@", x, name).replacingOccurrences(of: " ", with: " ")
+    // as written on a drawing: no trailing zeros (120 mm, 12.5 mm, 0.375 in)
+    var t = String(format: "%.3f", x)
+    while t.contains(".") && (t.hasSuffix("0") || t.hasSuffix(".")) { t.removeLast() }
+    return t + " " + name
 }
 // what someone typed as a length, in the sketch's units unless they wrote their own (12 in, 3.5 cm, 4' 6", 0.3 m)
 func parseLength(_ s: String, _ units: String) -> Double? {
@@ -203,6 +206,22 @@ final class SketchSystem {
                 }
             case "tangent":
                 if let a = cv(0), let b = cv(1) {
+                    // Touching at a shared end (fillets, slots, tangent arcs): the radius to that end square to the line,
+                    // or both centres in line with it. Written this way because "the distance from the centre to the line
+                    // equals the radius" meets the line at a double root: the end could slide along the line unseen, and
+                    // the freedom count would wrongly call it free.
+                    func arcEnds(_ c: SKCurve) -> [String] { c.kind == "arc" ? [c.p[1], c.p[2]] : [] }
+                    let ln = a.kind == "line" ? a : (b.kind == "line" ? b : nil), rd = a.kind == "line" ? b : a
+                    if let ln, rd.kind != "line", let t = ln.p.first(where: { arcEnds(rd).contains($0) }) {
+                        let r = P(t, v) - centre(rd, v), d = dir(ln, v)
+                        out.append((k.id, S * simd_dot(r, d) / max(simd_length(r) * simd_length(d), 1e-18)))
+                        break
+                    }
+                    if a.kind != "line" && b.kind != "line", let t = arcEnds(a).first(where: { arcEnds(b).contains($0) }) {
+                        let r1 = P(t, v) - centre(a, v), r2 = P(t, v) - centre(b, v)
+                        out.append((k.id, S * cross(r1, r2) / max(simd_length(r1) * simd_length(r2), 1e-18)))
+                        break
+                    }
                     if a.kind == "line" && b.kind != "line" { out.append((k.id, lineDist(centre(b, v), a, v) - R(b, v))) }
                     else if b.kind == "line" && a.kind != "line" { out.append((k.id, lineDist(centre(a, v), b, v) - R(a, v))) }
                     else if a.kind != "line" && b.kind != "line" {
@@ -469,6 +488,54 @@ extension Sketch {
                 if bl < 0 { s.addArc(centre: cid, start: a, end: b) } else { s.addArc(centre: cid, start: b, end: a) }
             }
         }
+        return s
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ a demonstration part
+extension Sketch {
+    // A bracket plate, built the way a person would in the sketcher: a 120 x 80 mm rectangle, two corners filleted 12 mm,
+    // two bolt holes (10 mm, 15 mm in from the edges) and a slot, every size a dimension, the corner pinned: fully
+    // defined. Used by the self-test, the scenarios and --sketch-demo.
+    static func demoPlate() -> Sketch {
+        var s = Sketch()
+        s.units = "mm"
+        let ls = s.addRectangle(SIMD2(0, 0), SIMD2(0.118, 0.083))
+        let p0 = s.curve(ls[0])!.p[0]
+        if let i = s.points.firstIndex(where: { $0.id == p0 }) { s.points[i].fixed = true }
+        s.constrain("length", [ls[0]], value: 0.12)
+        s.constrain("length", [ls[1]], value: 0.08)
+        _ = s.solve()
+        let tr = s.curve(ls[1])!.p[1], tl = s.curve(ls[2])!.p[1]
+        if let a = s.fillet(at: tr, radius: 0.012), let b = s.fillet(at: tl, radius: 0.012) {
+            s.constraints.removeAll { $0.kind == "radius" && $0.refs == [b] }
+            s.constrain("equal", [a, b])
+        }
+        // two bolt holes
+        let h1c = s.addPoint(0.016, 0.014), h2c = s.addPoint(0.103, 0.016)
+        let h1 = s.addCircle(centre: h1c, r: 0.0052), h2 = s.addCircle(centre: h2c, r: 0.0049)
+        s.constrain("diameter", [h1], value: 0.010); s.constrain("equal", [h1, h2])
+        s.constrain("dx", [p0, h1c], value: 0.015); s.constrain("dy", [p0, h1c], value: 0.015)
+        s.constrain("horizontal", [h1c, h2c]); s.constrain("distance", [h1c, h2c], value: 0.09)
+        // a slot across the middle
+        let sl = s.addSlot(SIMD2(0.042, 0.047), SIMD2(0.079, 0.048), halfWidth: 0.0058)
+        let arcs = sl.compactMap { s.curve($0) }.filter { $0.kind == "arc" }
+        if arcs.count == 2 {
+            s.constrain("radius", [arcs[0].id], value: 0.006)
+            s.constrain("horizontal", [arcs[0].p[0], arcs[1].p[0]])
+            s.constrain("distance", [arcs[0].p[0], arcs[1].p[0]], value: 0.036)
+            s.constrain("dx", [p0, arcs[1].p[0]], value: 0.042); s.constrain("dy", [p0, arcs[1].p[0]], value: 0.048)
+        }
+        // the labels where a person would put them (offsets from each dimension's own default place, metres)
+        func place(_ kind: String, _ value: Double, _ at: [Double]) {
+            if let i = s.constraints.firstIndex(where: { $0.kind == kind && abs(abs($0.value) - value) < 1e-9 }) { s.constraints[i].label = at }
+        }
+        place("length", 0.12, [0, -0.03]); place("length", 0.08, [-0.022, 0])
+        place("dx", 0.015, [0, -0.026]); place("dy", 0.015, [0.026, 0])
+        place("distance", 0.09, [0, -0.008]); place("diameter", 0.010, [-0.014, 0.012])
+        place("dx", 0.042, [0, -0.047]); place("dy", 0.048, [0.064, 0])
+        place("distance", 0.036, [0, 0.012]); place("radius", 0.006, [0.012, 0.010])
+        _ = s.solve()
         return s
     }
 }

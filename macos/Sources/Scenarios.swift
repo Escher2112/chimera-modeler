@@ -28,7 +28,15 @@ final class ScenarioRunner {
         steps += 1
         guard let a = try? state.encoded(state.doc) else { fail("\(what): the scene would not encode"); return }
         if let d = try? JSONDecoder().decode(SceneDoc.self, from: a), let b = try? state.encoded(d) {
-            if a != b { fail("\(what): the scene changed after save + open (\(firstDifference(a, b)))") }
+            if a != b {
+                fail("\(what): the scene changed after save + open (\(firstDifference(a, b)))")
+                if ProcessInfo.processInfo.environment["CHIMERA_DIFF"] != nil {     // both versions round the first difference
+                    let x = [UInt8](a), y = [UInt8](b)
+                    let i = (0..<min(x.count, y.count)).first { x[$0] != y[$0] } ?? min(x.count, y.count)
+                    func around(_ v: [UInt8]) -> String { String(decoding: v[max(0, i - 160)..<min(v.count, i + 160)], as: UTF8.self) }
+                    print("     saved:  " + around(x).replacingOccurrences(of: "\n", with: " ")); print("     reread: " + around(y).replacingOccurrences(of: "\n", with: " "))
+                }
+            }
         } else { fail("\(what): the saved scene would not open") }
         if state.canUndo {
             let sel = state.selectedPart?.id, selL = state.selLight, extra = state.extraSel, selG = state.selGroups   // undo + redo drops the selection
@@ -537,6 +545,44 @@ func runScenarios(outDir: URL) -> Bool {
         for k in forestKinds { R.edit("trees: \(k)") { $0.forest?.kind = k } }
         R.edit("a lower tree line, only gentle ground") { $0.forest?.treeline = 0.4; $0.forest?.maxSlope = 20 }
         R.edit("trees that crowd the gullies") { $0.forest?.moisture = 1 }
+    }
+    scene("sketcher: draw, constrain, dimension, extrude") {
+        R.act("a new sketch on the floor") { R.state.newSketch("extrude") }
+        guard let ctl = R.state.sketcher else { R.fail("the sketcher didn't open"); return }
+        R.act("a rectangle, crooked") { ctl.apply { s in _ = s.addRectangle(SIMD2(0, 0), SIMD2(0.11, 0.07)) } }
+        R.act("the corner pinned") { ctl.selection = [ctl.sketch.points[0].id]; ctl.constrainSelection("fix") }
+        R.act("dimension the bottom 120 mm") {
+            let l = ctl.sketch.curves[0].id
+            ctl.apply { s in _ = s.constrain("length", [l], value: 0.11) }
+            if let k = ctl.sketch.constraints.last?.id { ctl.setDimension(k, "120") }
+        }
+        R.act("and the side 3 in") {
+            let l = ctl.sketch.curves[1].id
+            ctl.apply { s in _ = s.constrain("length", [l], value: 0.07) }
+            if let k = ctl.sketch.constraints.last?.id { ctl.setDimension(k, "3 in") }
+        }
+        if ctl.report.dof != 0 { R.fail("the rectangle isn't fully defined: \(ctl.report.dof) left") }
+        R.act("a conflicting constraint is refused") {
+            let before = ctl.sketch
+            ctl.selection = [ctl.sketch.curves[0].id]; ctl.constrainSelection("vertical")
+            if ctl.sketch != before { R.fail("a conflict was let in") }
+        }
+        R.act("a hole and its diameter") {
+            ctl.apply { s in let o = s.addPoint(0.03, 0.03); let c = s.addCircle(centre: o, r: 0.006); _ = s.constrain("diameter", [c], value: 0.012) }
+        }
+        R.act("round a corner") { if let p = ctl.sketch.points.first(where: { abs($0.x - 0.12) < 1e-6 && abs($0.y - 0.0762) < 1e-6 }) { ctl.apply { s in _ = s.fillet(at: p.id, radius: 0.01) } } else { R.fail("no top-right corner") } }
+        R.act("extrude 10 mm, then a 5 degree taper") {
+            if let i = R.state.doc.parts.firstIndex(where: { $0.id == ctl.partId }) {
+                R.state.doc.parts[i].extrude?.d1 = 0.01; R.state.doc.parts[i].extrude?.taper = 5; R.state.doc.parts[i].fitToSketch(); R.state.commit()
+            }
+        }
+        R.act("undo, redo") { ctl.undo(); ctl.redo() }
+        R.act("finish") { ctl.finish() }
+        if R.state.sketcher != nil { R.fail("still sketching") }
+        if let p = R.state.doc.parts.first(where: { $0.id == ctl.partId }) {
+            if abs(p.size[0] - 0.12) > 1e-4 || abs(p.size[1] - 0.0762) > 1e-4 { R.fail(String(format: "the part's size didn't follow the sketch: %.4f x %.4f", p.size[0], p.size[1])) }
+        }
+        R.state.camera.set(pos: [0.15, 0.18, 0.22], target: [0.06, 0, -0.03]); R.keepCamera = true
     }
     scene("profiles: extrude and revolve") {
         let arch = R.add("extrude", [-1.2, 0.6, 0], [0.5, 0.6, 0.12], newObject: true) { $0.name = "arch"; $0.color = "#e2d6bc" }

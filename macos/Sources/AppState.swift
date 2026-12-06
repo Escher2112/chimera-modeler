@@ -104,6 +104,7 @@ final class AppState: ObservableObject {
     // parts are in the selection above too, so the handles move them
     @Published var selGroups: [String] = [] { didSet { touch() } }
     @Published var showFixtures = false                 // the light fixture designer (FixtureView.swift)
+    @Published var sketcher: SketchController? = nil     // the sketcher, open on a part (SketchEditor.swift)
     @Published var status = ""
     @Published var canUndo = false
     @Published var canRedo = false

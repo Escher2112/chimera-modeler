@@ -210,9 +210,20 @@ extension Sketch {
         let ccw = (t1 - o).x * (t2 - o).y - (t1 - o).y * (t2 - o).x > 0
         let arc = ccw ? addArc(centre: oc, start: i1, end: i2) : addArc(centre: oc, start: i2, end: i1)
         constrain("tangent", [ls[0].id, arc]); constrain("tangent", [ls[1].id, arc]); constrain("radius", [arc], value: r)
-        constraints.removeAll { $0.refs.contains(p) && $0.kind != "fix" }
-        if !constraints.contains(where: { $0.refs.contains(p) }) { points.removeAll { $0.id == p && !$0.fixed } }
+        keepVirtualSharp(p, ls)
         return arc
+    }
+    // The corner rounded or cut away stays as a "virtual sharp", as CAD sketchers keep it: a point on both lines' runs,
+    // still holding whatever was tied to it, and a length given to either line becomes the distance from its far end to
+    // that corner, so rounding a corner never moves the part's own sizes.
+    private mutating func keepVirtualSharp(_ p: String, _ ls: [SKCurve]) {
+        for l in ls {
+            constrain("pointOnCurve", [p, l.id])
+            let far = l.p[0] == p ? l.p[1] : l.p[0]
+            for i in constraints.indices where constraints[i].kind == "length" && constraints[i].refs == [l.id] {
+                constraints[i].kind = "distance"; constraints[i].refs = [far, p]
+            }
+        }
     }
     @discardableResult mutating func chamfer(at p: String, distance d: Double) -> String? {
         let ls = curves.filter { $0.kind == "line" && $0.p.contains(p) }
@@ -224,8 +235,8 @@ extension Sketch {
         let i1 = addPoint(t1.x, t1.y), i2 = addPoint(t2.x, t2.y)
         for (k, l) in ls.enumerated() { setEnd(l.id, l.p[0] == p ? 0 : 1, k == 0 ? i1 : i2) }
         let ln = addLine(i1, i2)
-        constraints.removeAll { $0.refs.contains(p) && $0.kind != "fix" }
-        if !constraints.contains(where: { $0.refs.contains(p) }) { points.removeAll { $0.id == p && !$0.fixed } }
+        constrain("distance", [p, i1], value: d); constrain("distance", [p, i2], value: d)
+        keepVirtualSharp(p, ls)
         return ln
     }
     // ---------------------------------------------------------------- offset

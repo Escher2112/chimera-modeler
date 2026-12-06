@@ -130,6 +130,31 @@ enum Headless {
             print(ok ? "PASS" : "FAIL")
             return true
         }
+        if let i = args.firstIndex(of: "--sketch-demo") {   // a scene with a sketched, fully defined plate, extruded 8 mm
+            let out = i + 1 < args.count ? args[i + 1] : "sketch-demo.json"
+            var d = SceneDoc()
+            d.name = "sketch demo"
+            var p = Part(type: "extrude")
+            p.name = "plate"; p.profile = nil; p.sketch = Sketch.demoPlate()
+            var e = ExtrudeSpec(); e.mode = "one"; e.d1 = 0.008; p.extrude = e
+            p.rot = [-90, 0, 0]; p.pos = [-0.06, 0, 0.04]; p.color = "#b8bcc4"; p.mat = Mat(rough: 0.35, metal: 1); p.round = 0.0008
+            p.fitToSketch()
+            d.parts = [p]
+            d.camera = CameraState(pos: [0.12, 0.16, 0.2], target: [0, 0, 0])
+            d.normalizeTree()
+            let rep = d.parts[0].sketch!.solve()
+            print("demo plate: \(rep.converged ? "solved" : "NOT solved"), \(rep.dof) degrees of freedom left, \(d.parts[0].sketch!.constraints.count) constraints")
+            if ProcessInfo.processInfo.environment["CHIMERA_DIFF"] != nil {
+                let sk = d.parts[0].sketch!
+                for p in sk.points where !rep.defined.contains(p.id) {
+                    let uses = sk.curves.filter { $0.p.contains(p.id) }.map { "\($0.kind) \($0.id)" } + sk.constraints.filter { $0.refs.contains(p.id) }.map { "\($0.kind)" }
+                    print(String(format: "  free: %@ at (%.4f, %.4f): ", p.id, p.x, p.y) + uses.joined(separator: ", "))
+                }
+            }
+            let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try? enc.encode(d).write(to: URL(fileURLWithPath: out))
+            return true
+        }
         if let i = args.firstIndex(of: "--capture") {
             let out = i + 1 < args.count ? args[i + 1] : "capture.png"
             let state = AppState(fresh: true)
@@ -367,6 +392,19 @@ enum Headless {
                 let ac = arc.flatMap { f.curve($0) }
                 line(rf.converged && ac != nil && abs(f.radius(ac!) - 0.01) < 1e-9 && simd_length(f.P(ac!.p[0]) - SIMD2(0.09, 0.04)) < 1e-9,
                      "sketch tools: a fillet rounds a corner, tangent, radius 10 mm about (90, 40) mm")
+                // a fillet keeps the part's sizes: a 100 x 50 rectangle (fixed corner, both sizes given) rounded 10 mm at the
+                // top right stays 100 x 50 (the corner lives on as a virtual sharp) and stays fully defined
+                var v = Sketch()
+                let vl = v.addRectangle(SIMD2(0, 0), SIMD2(0.1, 0.05))
+                if let i = v.points.firstIndex(where: { $0.id == v.curve(vl[0])!.p[0] }) { v.points[i].fixed = true }
+                v.constrain("length", [vl[0]], value: 0.1); v.constrain("length", [vl[1]], value: 0.05)
+                _ = v.solve()
+                let vc = v.curve(vl[1])!.p[1]
+                _ = v.fillet(at: vc, radius: 0.01)
+                let rv = v.solve()
+                let top = v.curve(vl[2])!
+                line(rv.converged && rv.dof == 0 && abs(v.P(vc).y - 0.05) < 1e-9 && abs(v.P(top.p[0]).y - 0.05) < 1e-9 && abs(v.P(top.p[0]).x - 0.09) < 1e-9,
+                     String(format: "sketch tools: a fillet keeps the sizes (corner kept at %.1f mm high as a virtual sharp; %d degrees of freedom)", v.P(vc).y * 1000, rv.dof))
                 // offset: that rectangle 5 mm outward: the copy spans 110 x 60 mm
                 var o = Sketch()
                 let rl = o.addRectangle(SIMD2(0, 0), SIMD2(0.1, 0.05))

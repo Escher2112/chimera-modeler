@@ -59,6 +59,31 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 (see the commit): THE SKETCHER, PARTS 2 AND 3: THE EDITING KIT AND THE SKETCHER WINDOW.**
+- SketchOps.swift (part 2): intersections; trim; extend; fillet and chamfer that keep a VIRTUAL SHARP (the corner stays
+  as a point on both lines, lengths given to the lines become distances to it, so rounding never moves the part's
+  sizes, as NX / Fusion do); offset of line/arc chains and circles (lines held parallel at the distance); mirror (held
+  symmetric); linear and circular patterns; rectangle, slot and polygon builders; DXF and SVG import.
+- SketchEditor.swift (part 3): the sketcher takes the window while you sketch (the 3D view stays beside it, live). An
+  NX-style palette: Draw (select, line chains, rectangle, centre rectangle, circle, 3-point arc, tangent arc, slot,
+  polygon, spline, point), Modify (trim, extend, fillet, chamfer, mirror; More: offset, patterns, construction, delete),
+  Measure (smart dimension: click, place, type), Constrain (12, applied to the selection; a constraint that would
+  over-define the sketch is refused and says so). Snaps that become constraints as you draw (endpoint, midpoint, on a
+  curve, H/V with the last point, alignment guides, grid). Type a number mid-line for an exact length. Colours: blue
+  free, white decided, orange dashed construction, red conflicting; the status bar counts degrees of freedom ("Fully
+  defined"). Drawing-style dimensions; constraint badges; units mm / cm / m / in / ft (4' 6" understood); Insert a DXF /
+  SVG or a picture to trace (scaled, faded). Wheel zooms at the pointer, two fingers pan, right/middle drag pans, F fits.
+  Add panel: Sketch (on the floor, extruded up) and Sketch turn (revolve); every extrude/revolve has Edit the sketch.
+- Solver fix found on the way: tangency at a shared end is now "radius square to the line" (first-order exact); the
+  distance form meets at a double root, so the freedom count saw a fillet's ends as free.
+- Fixed: a sketched part read back with the type's starting profile added (decoding started from defaults).
+- Checks: self-test 206/206 (8 new: trim, fillet, fillet keeps sizes, offset, mirror, patterns, DXF, SVG). Scenarios
+  29/856/0 incl. "sketcher: draw, constrain, dimension, extrude" (a refused conflict, typed "120" and "3 in", undo/redo).
+  `--sketch-demo out.json` writes a fully defined bracket plate (32 constraints, 0 freedom); `--sketch NAME` opens the
+  sketcher on a part at launch.
+- NEXT (NX-class, agreed): sketch on a part's face or any plane, sweep along a path, loft between sketches; and the
+  Fusion 360 Gallery test set (8,625 sketch+extrude designs; licence: non-commercial research; needs his OK to download).
+
 **2026-12-06 14:54: THE SKETCHER, PART 1 OF 3: ITS CORE (level agreed: Full Sketcher, built so NX-class can follow).**
 - Sketch.swift: points, curves (line, arc, circle, spline; any as construction) and constraints named as Fusion 360
   names them (coincident, horizontal, vertical, parallel, perpendicular, tangent, equal, midpoint, symmetric, concentric,
