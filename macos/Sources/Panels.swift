@@ -303,6 +303,7 @@ struct PartInspector: View {
                     })).toggleStyle(.button).tint(axisTint[a])
                 }
             }
+            RepeatControls(state: state)
             HStack {
                 Button("Duplicate") { state.duplicate() }.help("⌘D")
                 Button(p.hidden ? "Show" : "Hide") { state.toggleHidden(id) }
@@ -349,9 +350,39 @@ struct SelectionInspector: View {
             Button("Deselect") { state.select(nil) }
             Button("Delete", role: .destructive) { state.deleteSelected() }
         }
+        RepeatControls(state: state)
         ForEach(ps) { p in
             Text("\(opInfo[p.op]!.sym) \(p.name)").font(.callout).foregroundStyle(.secondary)
         }.padding(.top, 4)
+    }
+}
+
+// Repeat what is selected: a grid every N feet or metres, or a ring round the view's centre (Grouping.swift)
+struct RepeatControls: View {
+    @ObservedObject var state: AppState
+    @State private var rows = 1
+    @State private var cols = 4
+    @State private var every = 3.0
+    @State private var feet = true
+    @State private var ring = 8
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("REPEAT").font(.caption2).foregroundStyle(.secondary).padding(.top, 10)
+            HStack { Stepper("Rows \(rows)", value: $rows, in: 1...30); Stepper("Across \(cols)", value: $cols, in: 1...30) }
+            HStack {
+                Text("Every").foregroundStyle(.secondary)
+                TextField("", value: $every, format: .number).frame(width: 60)
+                Picker("", selection: $feet) { Text("feet").tag(true); Text("metres").tag(false) }.labelsHidden().frame(width: 90)
+                Button("Make \(rows * cols)") {
+                    let s = feet ? every * 0.3048 : every
+                    state.repeatGrid(rows: rows, cols: cols, dx: s, dz: s)
+                }.disabled(rows * cols < 2 || every <= 0)
+            }.help("copies across (x) and along (z), starting from where it is; each copy its own object and group")
+            HStack {
+                Stepper("Ring of \(ring)", value: $ring, in: 2...60)
+                Button("Make the ring") { state.repeatRing(count: ring, centre: state.camera.target) }
+            }.help("copies evenly round the upright line through the view's centre (double-click a spot to centre the view there)")
+        }
     }
 }
 

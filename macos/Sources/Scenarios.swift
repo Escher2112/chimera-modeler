@@ -440,6 +440,20 @@ func runScenarios(outDir: URL) -> Bool {
         R.act("delete the copies") { R.state.deleteSelected() }
         if R.state.doc.parts.count != 4 { R.fail("deleting the selection left \(R.state.doc.parts.count) parts, not 4") }
         R.act("select all, then deselect") { R.state.selectAllParts(); R.state.select(nil) }
+        // repetition: a column (a capsule and its base) repeated 4 across every 3 feet, then a ring of 6 round a centre
+        let col = R.add("capsule", [3, 0.8, 2], [0.12, 0.6, 0.12], newObject: true)
+        let base = R.add("box", [3, 0.08, 2], [0.2, 0.08, 0.2], newObject: true)
+        R.act("select the column and its base, group them") { R.state.click(col, extend: false); R.state.click(base, extend: true); R.state.groupSelected() }
+        let n0 = R.state.doc.parts.count
+        R.act("repeat 4 across, every 3 feet") { R.state.repeatGrid(rows: 1, cols: 4, dx: 0.9144, dz: 0.9144) }
+        if R.state.doc.parts.count != n0 + 6 { R.fail("4 across made \(R.state.doc.parts.count - n0) new parts, not 6") }
+        let xs = R.state.doc.parts.filter { $0.type == "capsule" && abs($0.pos[2] - 2) < 1e-6 }.map { $0.pos[0] }.sorted()
+        if xs.count != 4 || zip(xs, xs.dropFirst()).contains(where: { abs($1 - $0 - 0.9144) > 1e-3 }) { R.fail("the columns are not 3 feet apart: \(xs)") }
+        if Set(R.state.doc.parts.filter { $0.type == "capsule" }.map(\.group)).count < 4 { R.fail("the copies share an object (they would melt together)") }
+        R.act("undo the row") { R.state.undo() }
+        R.act("a ring of 6 round (3, 0, 0)") { R.state.click(col, extend: false); R.state.repeatRing(count: 6, centre: SIMD3(3, 0, 0)) }
+        let ring = R.state.doc.parts.filter { $0.type == "capsule" }.map { simd_distance(SIMD2($0.pos[0], $0.pos[2]), SIMD2(3, 0)) }
+        if ring.count != 6 || ring.contains(where: { abs($0 - 2) > 1e-3 }) { R.fail("the ring's columns are not all 2 m from the centre: \(ring)") }
     }
     scene("a room with designed light fixtures") {
         R.add("box", [0, 2.85, 0], [3.2, 0.1, 2.4], newObject: true) { $0.color = "#e8e4dc"; $0.name = "ceiling" }      // its underside at 2.75

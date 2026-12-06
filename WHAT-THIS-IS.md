@@ -59,6 +59,12 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 11:55: REPETITION.** A part or a selection (inspector: REPEAT) repeats as a grid (rows x across, every N feet
+or metres, from where it is) or as a ring of N round the upright line through the view's centre (double-click to centre
+there), each copy turned to face the centre the same way. Each copy is its own object (neighbours never melt together)
+and its own group; lights on the parts come along (Grouping.swift repeatGrid / repeatRing). Checked in the grouping
+scenario: 4 across every 3 feet lands 0.9144 m apart in 4 objects; a ring of 6 puts every column 2 m from the centre.
+
 **2026-12-06 11:40: DESIGNED LIGHT FIXTURES (asked for 2026-12-05: softbox panels with cells, a ceiling of them every 3
 feet, a chandelier, a wall sconce, "lights that are easy to use").**
 - The Light button's menu (and Insert > Add Light > Light Fixture, ⇧⌘L) opens the designer (FixtureView.swift): ceiling

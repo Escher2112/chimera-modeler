@@ -97,3 +97,47 @@ extension AppState {
         commit()
     }
 }
+
+// ------------------------------------------------------------ repetition (arrays): a grid, or a ring
+// Copies of everything selected, each copy its own object (so neighbours never melt into each other) and its own group
+// (a click selects one copy whole); lights on the parts come along. The originals stay where they are and count as one.
+extension AppState {
+    // copies of the selection moved and turned by `place(k)` for k = 1...count-1 (k = 0 is the original)
+    private func repeatSelection(count: Int, place: (Int) -> (move: SIMD3<Double>, turn: simd_quatd?, pivot: SIMD3<Double>)) {
+        let src = selectedParts
+        guard !src.isEmpty, count > 1, count * src.count <= 2000 else { return }
+        var all = src.map(\.id)
+        for k in 1..<count {
+            var copies: [Part] = [], newLinks: [String: String] = [:], newGroups: [String: String] = [:]
+            for p in src {
+                var q = p
+                q.id = newId()
+                q.name = uniqueName(p.name.replacingOccurrences(of: #" \d+$"#, with: "", options: .regularExpression))
+                if newGroups[p.group] == nil { newGroups[p.group] = "\(p.group.isEmpty ? "Copy" : p.group) \(k + 1)" }
+                q.group = newGroups[p.group]!
+                let l = p.link ?? "solo"
+                if newLinks[l] == nil { newLinks[l] = "g" + newId().dropFirst() }
+                q.link = src.count > 1 || p.link != nil ? newLinks[l] : nil
+                copies.append(q)
+                for lt in doc.lights where lt.part == p.id { var c = lt; c.id = newId(); c.part = q.id; doc.lights.append(c) }
+            }
+            doc.parts += copies
+            let t = place(k)
+            applyToParts(copies, pivot: t.pivot, move: t.move, turn: t.turn)
+            all += copies.map(\.id)
+        }
+        selLight = nil; selId = all.first; extraSel = Array(all.dropFirst())
+        commit()
+    }
+    // rows x cols, `dx` apart across (x) and `dz` along (z), starting from where the selection is
+    func repeatGrid(rows: Int, cols: Int, dx: Double, dz: Double) {
+        let c = max(1, cols)
+        repeatSelection(count: max(1, rows) * c) { k in (SIMD3(Double(k % c) * dx, 0, Double(k / c) * dz), nil, .zero) }
+    }
+    // `count` copies in a ring around the upright line through `centre` (the view's centre), evenly round, each turned to face
+    // the same way to the centre (a circle of columns, chairs round a table)
+    func repeatRing(count: Int, centre: SIMD3<Double>) {
+        let n = max(1, count)
+        repeatSelection(count: n) { k in (.zero, simd_quatd(angle: 2 * .pi * Double(k) / Double(n), axis: SIMD3(0, 1, 0)), SIMD3(centre.x, 0, centre.z)) }
+    }
+}
