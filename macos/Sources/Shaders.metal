@@ -390,9 +390,27 @@ inline void partStep(Ctx c, int i, float3 p, float4 t1, int code, thread float& 
   else d = -smin2(-d, -b, t1.w, st);
 }
 
-// The distance to the scene. With the part grid on, only the parts listed for p's cell are visited (the list keeps their
-// order and their objects); every part left out is, by construction, at least (the way out of the cell + the margin)
-// away, so the answer is capped there and can never overstate the distance. Outside the grid, every part.
+// ---------- the CSG tree, as a program (Model.swift csgProgram / packParts) ----------
+// The rows are a program: parts, and groups' opening (type 15) and closing (type 14) rows. Opening a group puts what was
+// built so far on a stack and starts the group from nothing; its children fold in, each with its own op; closing it takes
+// the group's result and joins it to what the stack gave back, with the group's own op, blend and style, as a part would.
+// An add or subtract group whose bounding sphere is too far to matter is skipped whole (its opening row's row 2 .x is the
+// row that closes it). The top level holds groups only (objects), joined with blend 0: a clean union, as objects always were.
+#define CSG_DEPTH 16
+inline void joinGroup(thread float& d, float b, float k, int op, int st) {
+  if (op == 0) d = smin2(d, b, k, st);
+  else if (op == 1) d = -smin2(-d, b, k, st);
+  else d = -smin2(-d, -b, k, st);
+}
+inline bool skipGroup(Ctx c, int i, float3 p, float4 t1, int code, float d) {
+  int op = (code >> 4) & 7;
+  float lb = length(p - T(c, i, 0).xyz) - t1.z;
+  return (op == 0 && lb >= max(d, 0.0) + t1.y) || (op == 1 && lb >= max(-d, 0.0) + t1.y);
+}
+
+// The distance to the scene. With the part grid on, only the rows listed for p's cell are run (in program order, every
+// group they sit in opened and closed round them); every part left out is, by construction, at least (the way out of the
+// cell + the margin) away, so the answer is capped there and can never overstate the distance. Outside the grid, all rows.
 float mapDAll(Ctx c, float3 p);
 float mapD(Ctx c, float3 p) {
   if (c.U.gridN.w == 0) return mapDAll(c, p);
@@ -402,29 +420,38 @@ float mapD(Ctx c, float3 p) {
   uint2 cell = c.cells[(ci.z * c.U.gridN.y + ci.y) * c.U.gridN.x + ci.x];
   float3 f = g - float3(ci);
   float exitD = min(min(min(f.x, f.y), f.z), min(min(1.0 - f.x, 1.0 - f.y), 1.0 - f.z)) * c.U.gridO.w;
-  float d = 1e9, dAll = 1e9;
-  uint cur = 0xFFFFFFFFu;
+  float stk[CSG_DEPTH];
+  int sp = 0;
+  float d = 1e9;
   for (uint k = 0; k < cell.y; k++) {
-    uint e = c.list[cell.x + k];
-    int i = int(e & 1023u);
-    uint obj = e >> 10;
-    if (obj != cur) { dAll = min(dAll, d); d = 1e9; cur = obj; }
+    int i = int(c.list[cell.x + k]);
     float4 t1 = T(c, i, 1);
-    partStep(c, i, p, t1, int(t1.x + 0.5), d);
+    int code = int(t1.x + 0.5), type = code & 15;
+    if (type == 15) { if (sp < CSG_DEPTH) stk[sp] = d; sp++; d = 1e9; continue; }
+    if (type == 14) { float b = d; sp--; d = (sp >= 0 && sp < CSG_DEPTH) ? stk[sp] : 1e9; joinGroup(d, b, t1.w, (code >> 4) & 7, (code >> 7) & 7); continue; }
+    partStep(c, i, p, t1, code, d);
   }
-  return min(min(dAll, d), exitD + c.U.gridX.x);
+  return min(d, exitD + c.U.gridX.x);
 }
 
 float mapDAll(Ctx c, float3 p) {
-  float d = 1e9, dAll = 1e9;     // d: the object being built; dAll: the finished objects, joined with a hard min
+  float stk[CSG_DEPTH];
+  int sp = 0;
+  float d = 1e9;
   int n = c.U.counts.x;
   for (int i = 0; i < n; i++) {
     float4 t1 = T(c, i, 1);
-    int code = int(t1.x + 0.5);
-    if ((code & 1024) != 0) { dAll = min(dAll, d); d = 1e9; }  // a new object: nothing blends across objects
+    int code = int(t1.x + 0.5), type = code & 15;
+    if (type == 15) {
+      if (skipGroup(c, i, p, t1, code, d)) { i = int(T(c, i, 2).x + 0.5); continue; }   // on to just past its closing row
+      if (sp < CSG_DEPTH) stk[sp] = d;
+      sp++; d = 1e9;
+      continue;
+    }
+    if (type == 14) { float b = d; sp--; d = (sp >= 0 && sp < CSG_DEPTH) ? stk[sp] : 1e9; joinGroup(d, b, t1.w, (code >> 4) & 7, (code >> 7) & 7); continue; }
     partStep(c, i, p, t1, code, d);
   }
-  return min(dAll, d);
+  return d;
 }
 
 struct Mat { float3 col; float rough; float metal; float glass; float ior; float glow; float coat; float waves; float wsize; };
@@ -514,22 +541,42 @@ float3 waveNormal(float3 n, float3 p, Mat m) {
   return normalize(n + m.waves * smoothstep(0.3, 0.8, n.y) * float3(-g.x, 0.0, -g.y));
 }
 
+// The surface's material at p, and the part that owns it (idx): the same program as mapDAll, carrying each level's material
+// and owner on the stack too. A group joins its parent's material the way a part does (mixed across the blend; a cut keeps
+// what it cuts, but owns the cut surface for picking).
 float mapM(Ctx c, float3 p, thread Mat& m, thread int& idx) {
+  const Mat m0 = Mat{float3(0.5), 0.4, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 1.0};
+  float sd[CSG_DEPTH];
+  Mat sm[CSG_DEPTH];
+  int si[CSG_DEPTH];
+  int sp = 0;
   float d = 1e9;
-  m = Mat{float3(0.5), 0.4, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 1.0};
+  m = m0;
   idx = -1;
-  float dAll = 1e9;
-  Mat m0 = m, mAll = m;
-  int idxAll = -1;
   int n = c.U.counts.x;
   for (int i = 0; i < n; i++) {
     float4 t1 = T(c, i, 1);
-    int code = int(t1.x + 0.5);
-    if ((code & 1024) != 0) {                                 // a new object: keep the nearer one, start fresh
-      if (d < dAll) { dAll = d; mAll = m; idxAll = idx; }
-      d = 1e9; m = m0; idx = -1;
+    int code = int(t1.x + 0.5), type = code & 15;
+    if (type == 15) {
+      if (skipGroup(c, i, p, t1, code, d)) { i = int(T(c, i, 2).x + 0.5); continue; }
+      if (sp < CSG_DEPTH) { sd[sp] = d; sm[sp] = m; si[sp] = idx; }
+      sp++; d = 1e9; m = m0; idx = -1;
+      continue;
     }
-    int op = (code >> 4) & 7;
+    int op = (code >> 4) & 7, st = (code >> 7) & 7;
+    float cz = 0.6 * t1.w;
+    if (type == 14) {
+      float b = d; Mat mb = m; int ib = idx;
+      sp--;
+      if (sp >= 0 && sp < CSG_DEPTH) { d = sd[sp]; m = sm[sp]; idx = si[sp]; } else { d = 1e9; m = m0; idx = -1; }
+      float w;
+      if (op == 0) { w = wt(d - b, cz); d = smin2(d, b, t1.w, st); }
+      else if (op == 1) { w = wt(-b - d, cz); d = -smin2(-d, b, t1.w, st); }
+      else { w = wt(b - d, cz); d = -smin2(-d, -b, t1.w, st); }
+      if (op != 1 && w > 0.0) m = mixMat(m, mb, w);
+      if (w > 0.5) idx = ib;
+      continue;
+    }
     float4 t0 = T(c, i, 0);
     float3 v = mirrorP(p, t0.xyz, int(t0.w + 0.5)) - t0.xyz;
     float lb = length(v) - t1.z;
@@ -545,8 +592,6 @@ float mapM(Ctx c, float3 p, thread Mat& m, thread int& idx) {
     if (op == 0 && lb >= max(d, 0.0) + t1.y) continue;
     if (op == 1 && lb >= max(-d, 0.0) + t1.y) continue;
     float b = partDist(c, i, v, code);
-    int st = (code >> 7) & 7;
-    float cz = 0.6 * t1.w;
     float w;
     if (op == 0) { w = wt(d - b, cz); d = smin2(d, b, t1.w, st); }
     else if (op == 1) { w = wt(-b - d, cz); d = -smin2(-d, b, t1.w, st); }
@@ -555,10 +600,7 @@ float mapM(Ctx c, float3 p, thread Mat& m, thread int& idx) {
     if (op != 1 && w > 0.0) m = mixMat(m, partMat(c, i, v), w);
     if (w > 0.5) idx = i;
   }
-  if (d < dAll) { dAll = d; mAll = m; idxAll = idx; }
-  m = mAll;
-  idx = idxAll;
-  return dAll;
+  return d;
 }
 
 // Layers and bump of the material of the part that owns the surface at p (idx from mapM). Masks: 0 everywhere 1 edges

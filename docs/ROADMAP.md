@@ -119,7 +119,7 @@ plant and architecture designers.
 
 ## The next big pieces (asked for 2026-12-06; researched the same day)
 
-**1. A real CSG tree.** Today a scene is a flat list: each part belongs to an object, and inside an object each part's
+**1. A real CSG tree. DONE 2026-12-06 12:35 (see WHAT-THIS-IS.md).** Today a scene is a flat list: each part belongs to an object, and inside an object each part's
 add / subtract / intersect works on everything above it (a left fold). One level of objects, plus groups (`link`) that only
 move together. So (A - B) + (C - D) in one object can't be said: D also cuts A. The fix is the Blobtree idea (leaves are
 shapes, inner nodes are operations): groups inside groups to any depth (8 or more), each group combining its children and

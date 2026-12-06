@@ -44,7 +44,8 @@ So a hole must come *after* the thing it cuts, and a part added after a hole is 
 | `id` | unique text; made up if missing or repeated |
 | `name` | shown in the parts list |
 | `type` | `sphere`, `box`, `cylinder`, `capsule`, `torus`, `cone`, `ellipsoid`, `mesh`, `fabric` (`mesh` and `fabric` are macOS app only for now; the web version leaves them out) |
-| `link` | its group (Group, ⌘G in the app): parts with the same `link` are selected, moved, turned and sized together. Not the same as `group` (the object, which decides blending). Left out when the part is in no group |
+| `parent` | the CSG group it sits in (an `id` in the scene's `groups`). Missing or unknown: the part goes into the top-level group named by its `group` (made if needed), which is how scenes from before the tree open unchanged. `group` is still written: the name of its top-level group (what the web version, which knows only objects, reads) |
+| `link` | (2026-12-06 morning only) read once and folded into the tree: a top-level group whose parts all shared one becomes one piece; then dropped |
 | `fabric` | for a `fabric` part: its tiles and surface (below, "Fabric"). Other parts have no `fabric` field |
 | `mesh` | for a `mesh` part: the `id` of an entry in the scene's `meshes` list |
 | `pos` | centre, world units |
@@ -77,6 +78,24 @@ it toward `#ffb46c` for golden hour), and for `env: "sky"` the clouds: `clouds` 
 
 A mesh part's box is stretched onto its `size`, so sizes in the mesh's own proportions keep its shape. Other proportions
 stretch it, and then the distance is scaled by the smallest stretch, which keeps rendering safe.
+
+## Groups (the CSG tree)
+```json
+"groups": [ { "id": "gT", "name": "Table", "parent": "" },
+            { "id": "gH", "name": "Cup holes", "parent": "gTop", "op": "subtract", "blend": 0, "style": "smooth", "closed": true } ]
+```
+Every part sits in a group (its `parent`); groups sit in groups up to 16 deep; the top level holds groups only (the
+objects). Inside a group its children, parts and groups, come in order (the order of each one's first part in `parts`), and
+each folds into what came before it with its own op, blend and style; a group starts from nothing and, when it ends, joins
+its parent the same way with its own `op` (`add`, `subtract`, `intersect`), `blend` and `style`. So (A - B) + (C - D) is
+two groups, and D never touches A. Top-level groups join with blend 0: objects never blend into each other.
+| field | meaning (default) |
+|---|---|
+| `id`, `name` | which group; its name in the list |
+| `parent` | the group it sits in ("" = the top level) |
+| `op`, `blend`, `style` | how it joins what comes before it in its parent ("add", 0, "smooth") |
+| `hidden` | hides it and everything inside (false) |
+| `closed` | one piece: a click on any part inside selects the whole group (false; Group ⌘G makes one-piece groups) |
 
 ## Fabric
 A sheet of rounded tiles (or square rings) with gaps between them, every tile lying flat on a smooth surface: one part, any

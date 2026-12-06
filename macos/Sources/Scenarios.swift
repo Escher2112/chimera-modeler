@@ -31,9 +31,9 @@ final class ScenarioRunner {
             if a != b { fail("\(what): the scene changed after save + open (\(firstDifference(a, b)))") }
         } else { fail("\(what): the saved scene would not open") }
         if state.canUndo {
-            let sel = state.selectedPart?.id, selL = state.selLight, extra = state.extraSel   // undo + redo drops the selection
+            let sel = state.selectedPart?.id, selL = state.selLight, extra = state.extraSel, selG = state.selGroups   // undo + redo drops the selection
             state.undo(); state.redo()
-            state.select(sel); state.extraSel = extra; state.selLight = selL
+            state.select(sel); state.extraSel = extra; state.selLight = selL; state.selGroups = selG
             if (try? state.encoded(state.doc)) != a { fail("\(what): undo then redo did not give back the same scene") }
         }
         if render {
@@ -441,12 +441,16 @@ func runScenarios(outDir: URL) -> Bool {
         if zip(gaps(), g0).contains(where: { abs($0 - $1) > 2e-3 }) { R.fail("undo did not take the sizing back") }
         R.act("redo it") { R.state.redo() }
         R.act("duplicate the group") { R.state.click(a, extend: false); R.state.duplicate() }
-        let copies = R.state.selectedParts
-        if copies.count != 3 || R.state.doc.parts.count != 7 || copies.contains(where: { $0.link == nil || $0.link == R.state.doc.parts.first { $0.id == a }!.link }) {
-            R.fail("duplicating the group did not make a separate group of three copies")
+        let copies = R.state.selectedParts, origParent = R.state.doc.parts.first { $0.id == a }!.parent
+        if copies.count != 3 || R.state.doc.parts.count != 7 || copies.contains(where: { $0.parent == origParent }) || R.state.selGroups.count != 1
+            || R.state.selectedGroup?.closed != true {
+            R.fail("duplicating the group did not make a separate one-piece group of three copies")
         }
         R.act("ungroup the copies") { R.state.ungroupSelected() }
-        R.act("delete the copies") { R.state.deleteSelected() }
+        R.act("select the copies again and delete them") {
+            for (k, q) in copies.enumerated() { R.state.click(q.id, extend: k > 0) }
+            R.state.deleteSelected()
+        }
         if R.state.doc.parts.count != 4 { R.fail("deleting the selection left \(R.state.doc.parts.count) parts, not 4") }
         R.act("select all, then deselect") { R.state.selectAllParts(); R.state.select(nil) }
         // repetition: a column (a capsule and its base) repeated 4 across every 3 feet, then a ring of 6 round a centre
@@ -458,11 +462,64 @@ func runScenarios(outDir: URL) -> Bool {
         if R.state.doc.parts.count != n0 + 6 { R.fail("4 across made \(R.state.doc.parts.count - n0) new parts, not 6") }
         let xs = R.state.doc.parts.filter { $0.type == "capsule" && abs($0.pos[2] - 2) < 1e-6 }.map { $0.pos[0] }.sorted()
         if xs.count != 4 || zip(xs, xs.dropFirst()).contains(where: { abs($1 - $0 - 0.9144) > 1e-3 }) { R.fail("the columns are not 3 feet apart: \(xs)") }
-        if Set(R.state.doc.parts.filter { $0.type == "capsule" }.map(\.group)).count < 4 { R.fail("the copies share an object (they would melt together)") }
+        let colGroups = R.state.doc.parts.filter { $0.type == "capsule" }.map(\.parent)
+        if Set(colGroups).count < 4 || colGroups.contains(where: { gid in (R.state.doc.groups.first { $0.id == gid }?.blend ?? 1) != 0 }) {
+            R.fail("the copies are not each in a group of their own joining with a clean edge (they would melt together)")
+        }
         R.act("undo the row") { R.state.undo() }
         R.act("a ring of 6 round (3, 0, 0)") { R.state.click(col, extend: false); R.state.repeatRing(count: 6, centre: SIMD3(3, 0, 0)) }
         let ring = R.state.doc.parts.filter { $0.type == "capsule" }.map { simd_distance(SIMD2($0.pos[0], $0.pos[2]), SIMD2(3, 0)) }
         if ring.count != 6 || ring.contains(where: { abs($0 - 2) > 1e-3 }) { R.fail("the ring's columns are not all 2 m from the centre: \(ring)") }
+    }
+    scene("the CSG tree: nest, unnest, reorder, drop in") {
+        // a box with two holes, each hole a group of its own; a handle; then the tree moves around under it
+        let box = R.add("box", [0, 0.4, 0], [0.6, 0.4, 0.4], newObject: true) { $0.round = 0.03; $0.name = "body" }
+        let h1 = R.add("cylinder", "subtract", [-0.25, 0.8, 0], [0.12, 0.3, 0.12]) { $0.name = "hole 1" }
+        let h2 = R.add("cylinder", "subtract", [0.25, 0.8, 0], [0.12, 0.3, 0.12]) { $0.name = "hole 2" }
+        let knob = R.add("sphere", [0.25, 0.9, 0], [0.1, 0.1, 0.1]) { $0.name = "knob"; $0.blend = 0 }
+        func parentName(_ id: String) -> String { R.state.doc.groups.first { $0.id == R.state.doc.parts.first { $0.id == id }!.parent }?.name ?? "?" }
+        func depthOf(_ id: String) -> Int { R.state.doc.depth(ofGroup: R.state.doc.parts.first { $0.id == id }!.parent) }
+        R.act("group the second hole with the knob") { R.state.click(h2, extend: false); R.state.click(knob, extend: true); R.state.groupSelected() }
+        let inner = R.state.selectedGroup?.id ?? ""
+        if depthOf(knob) != 2 || parentName(h2) != parentName(knob) { R.fail("grouping did not nest the hole and the knob one level down") }
+        // the knob comes after the hole in its group, so the hole doesn't cut the knob: the knob stands in the hole's place
+        R.state.meshes.syncNow(R.state.doc.meshes)
+        let top = R.renderer.pick(ro: SIMD3(0.25, 3, 0), rd: SIMD3(0, -1, 0)).point?.y ?? 0
+        if abs(top - 1.0) > 0.01 { R.fail("the knob is not on top of the cut in its group: hit y \(top)") }
+        R.act("the knob earlier than the hole: now the hole cuts it away") { R.state.clickPartItself(knob, extend: false); R.state.moveNode(-1) }
+        let top2 = R.renderer.pick(ro: SIMD3(0.25, 3, 0), rd: SIMD3(0, -1, 0)).point?.y ?? 9
+        if top2 > 0.95 { R.fail("moving the knob before the hole did not let the hole cut it: hit y \(top2)") }
+        R.act("the knob later again") { R.state.moveNode(1) }
+        R.act("the inner group as a whole: blend it a little into the body") {
+            R.state.selectGroup(inner, extend: false)
+            if let i = R.state.doc.groupIndex(inner) { R.state.doc.groups[i].blend = 0.04; R.state.commit() }
+        }
+        R.act("the first hole into the group above it (none: it is first) then the knob out a level") {
+            R.state.clickPartItself(h1, extend: false); R.state.intoGroupAbove()
+            R.state.clickPartItself(knob, extend: false); R.state.outOneLevel()
+        }
+        if depthOf(knob) != 1 { R.fail("out a level did not bring the knob up to the body's level (depth \(depthOf(knob)))") }
+        R.act("and back into the group above it") { R.state.clickPartItself(knob, extend: false); R.state.intoGroupAbove() }
+        if depthOf(knob) != 2 { R.fail("into the group above did not put the knob back (depth \(depthOf(knob)))") }
+        // a turned shape (a vase from the designer) dropped into the inner group keeps its place there
+        var spec = ArchSpec(); spec.kind = ArchKind.vase.rawValue; spec.setShape("urn"); spec.vaseHeight = 0.3; spec.belly = 0.12; spec.neck = 0.08; spec.foot = 0.07
+        R.state.camera.target = SIMD3(1.5, 0, 0); R.state.select(nil)
+        R.act("a small urn from the designer") { R.state.addArchitecture(spec, material: "Terracotta", resolution: 512) }
+        let urn = R.state.selectedPart?.id ?? ""
+        if urn.isEmpty { R.fail("the designer's urn did not arrive") }
+        R.act("drag the urn onto the inner group in the list") { R.state.dropNode(urn, onto: inner) }
+        if R.state.doc.parts.first(where: { $0.id == urn })?.parent != inner {
+            print("     debug: urn parent \(R.state.doc.parts.first(where: { $0.id == urn })?.parent ?? "none"), inner \(inner), groups \(R.state.doc.groups.map(\.id))")
+        }
+        if R.state.doc.parts.first(where: { $0.id == urn })?.parent != inner { R.fail("the urn did not land in the inner group") }
+        R.act("drag it out onto the body (it goes just before the body, in the body's group)") { R.state.dropNode(urn, onto: box) }
+        if R.state.doc.parts.first(where: { $0.id == urn })?.parent != R.state.doc.parts.first(where: { $0.id == box })?.parent { R.fail("the urn did not land beside the body") }
+        // sixteen levels: group and group again; the seventeenth is refused
+        R.act("group the knob over and over, sixteen levels down") { for _ in 0..<20 { R.state.clickPartItself(knob, extend: false); R.state.groupSelected() } }
+        if depthOf(knob) != maxTreeDepth { R.fail("nesting stopped at depth \(depthOf(knob)), not \(maxTreeDepth)") }
+        R.act("ungroup all the way back") { for _ in 0..<20 { R.state.clickPartItself(knob, extend: false); R.state.selectGroup(R.state.doc.parts.first { $0.id == knob }!.parent, extend: false); R.state.ungroupSelected() } }
+        if depthOf(knob) != 1 { R.fail("ungrouping did not bring the knob back to the top level's group (depth \(depthOf(knob)))") }
+        R.act("undo, redo") { R.state.undo(); R.state.redo() }
     }
     scene("a room with designed light fixtures") {
         R.add("box", [0, 2.85, 0], [3.2, 0.1, 2.4], newObject: true) { $0.color = "#e8e4dc"; $0.name = "ceiling" }      // its underside at 2.75

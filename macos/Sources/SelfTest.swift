@@ -259,6 +259,75 @@ enum Headless {
                                                       P("sphere") { $0.size = [0.2, 0.2, 0.2]; $0.pos = [0, 0.55, 0]; $0.group = "b" },
                                                       P("sphere") { $0.op = "subtract"; $0.size = [0.3, 0.3, 0.3]; $0.pos = [0, 0.5, 0]; $0.group = "a" }],
               along(Y), point: SIMD3(0, 0.75, 0), index: 1)
+        // ---------------------------------------------------------------- the CSG tree (groups inside groups)
+        do {
+            func G(_ id: String, _ parent: String = "", op: String = "add", blend: Double = 0, hidden: Bool = false) -> CSGGroup {
+                var g = CSGGroup(name: id, parent: parent); g.id = id; g.op = op; g.blend = blend; g.hidden = hidden; return g
+            }
+            func tree(_ name: String, _ groups: [CSGGroup], _ parts: [Part], _ ray: (SIMD3<Double>, SIMD3<Double>), point: SIMD3<Double>? = nil, none: Bool = false) {
+                state.doc.groups = groups
+                check(name, parts, ray, point: point, none: none)
+                state.doc.groups = []
+            }
+            // (A - B) + (C - D): D, a ball over the gap between two boxes, cuts C's top but never A's
+            let abcd = [G("O"), G("AB", "O"), G("CD", "O")]
+            let A = P("box") { $0.size = [0.4, 0.4, 0.4]; $0.pos = [-0.5, 0, 0]; $0.parent = "AB" }
+            let B = P("sphere") { $0.op = "subtract"; $0.size = [0.15, 0.15, 0.15]; $0.pos = [-0.9, 0.4, 0]; $0.parent = "AB" }
+            let C = P("box") { $0.size = [0.4, 0.4, 0.4]; $0.pos = [0.5, 0, 0]; $0.parent = "CD" }
+            let D = P("sphere") { $0.op = "subtract"; $0.size = [0.3, 0.3, 0.3]; $0.pos = [0, 0.4, 0]; $0.parent = "CD" }
+            tree("tree: (A - B) + (C - D): D leaves A's top whole", abcd, [A, B, C, D], along(Y, SIMD3(-0.2, 0, 0)), point: SIMD3(-0.2, 0.4, 0))
+            tree("tree: (A - B) + (C - D): D cuts C's top", abcd, [A, B, C, D], along(Y, SIMD3(0.2, 0, 0)), point: SIMD3(0.2, 0.4 - (0.09 - 0.04).squareRoot(), 0))
+            // a whole group subtracted: two balls cut out of a box together
+            let cut = [G("O"), G("cut", "O", op: "subtract")]
+            let box = P("box") { $0.size = [0.5, 0.5, 0.5]; $0.parent = "O" }
+            let s1 = P("sphere") { $0.size = [0.2, 0.2, 0.2]; $0.pos = [-0.2, 0.5, 0]; $0.parent = "cut" }
+            let s2 = P("sphere") { $0.size = [0.2, 0.2, 0.2]; $0.pos = [0.2, 0.5, 0]; $0.parent = "cut" }
+            tree("tree: a subtracted group cuts with all its parts (first ball)", cut, [box, s1, s2], along(Y, SIMD3(-0.2, 0, 0)), point: SIMD3(-0.2, 0.3, 0))
+            tree("tree: a subtracted group cuts with all its parts (second ball)", cut, [box, s1, s2], along(Y, SIMD3(0.2, 0, 0)), point: SIMD3(0.2, 0.3, 0))
+            // an intersected group: a big box kept only inside a ball
+            let inter = [G("O"), G("keep", "O", op: "intersect")]
+            let big = P("box") { $0.size = [1, 1, 1]; $0.parent = "O" }
+            let ball = P("sphere") { $0.size = [0.4, 0.4, 0.4]; $0.parent = "keep" }
+            tree("tree: an intersected group keeps only what is inside it", inter, [big, ball], along(X), point: SIMD3(0.4, 0, 0))
+            // two groups in one object, the second blending into the first: the same seam as two blended balls
+            let kb = 0.1, yk2 = ((0.5 + kb) * (0.5 + kb) - 0.25).squareRoot()
+            let blendTree = [G("O"), G("L", "O"), G("R", "O", blend: kb)]
+            tree("tree: a group blends into the group before it", blendTree,
+                 [P("sphere") { $0.size = [0.5, 0.5, 0.5]; $0.pos = [-0.5, 0, 0]; $0.parent = "L" }, P("sphere") { $0.size = [0.5, 0.5, 0.5]; $0.pos = [0.5, 0, 0]; $0.parent = "R" }],
+                 along(Y), point: SIMD3(0, yk2, 0))
+            // sixteen levels deep
+            var deep: [CSGGroup] = [G("d0")]
+            for k in 1..<maxTreeDepth { deep.append(G("d\(k)", "d\(k - 1)")) }
+            tree("tree: a part 16 groups deep", deep, [P("sphere") { $0.size = [0.3, 0.3, 0.3]; $0.parent = "d\(maxTreeDepth - 1)" }], along(Y), point: SIMD3(0, 0.3, 0))
+            tree("tree: a hidden group hides all inside it", [G("O"), G("h", "O", hidden: true)],
+                 [P("sphere") { $0.size = [0.3, 0.3, 0.3]; $0.parent = "h" }], along(Y), none: true)
+            // the part grid and group skipping against the plain walk: a nested scene with cut and kept groups, 40 rays
+            var gs: [CSGGroup] = [G("slab")]
+            var ps: [Part] = [P("box") { $0.size = [40, 0.2, 40]; $0.pos = [0, -0.4, 0]; $0.parent = "slab" }]
+            var rng = SystemRandomNumberGenerator()
+            func r(_ a: Double, _ b: Double) -> Double { Double.random(in: a...b, using: &rng) }
+            for o in 0..<6 {
+                gs.append(G("o\(o)")); gs.append(G("o\(o)a", "o\(o)")); gs.append(G("o\(o)c", "o\(o)", op: o % 2 == 0 ? "subtract" : "intersect"))
+                let c = SIMD3(r(-2.5, 2.5), r(0.2, 1), r(-2.5, 2.5))
+                for k in 0..<3 { ps.append(P(k == 0 ? "box" : "sphere") { p in p.size = [0.3, 0.25, 0.2]; p.pos = [c.x + r(-0.3, 0.3), c.y, c.z + r(-0.3, 0.3)]; p.blend = 0.05; p.parent = "o\(o)a" }) }
+                ps.append(P("sphere") { p in p.size = [o % 2 == 0 ? 0.2 : 0.45, 0.2, 0.2].map { $0 }; p.size = [p.size[0], p.size[0], p.size[0]]; p.pos = [c.x, c.y + 0.2, c.z]; p.parent = "o\(o)c" })
+            }
+            state.doc.groups = gs; state.doc.parts = ps
+            var worst = 0.0, misses = 0
+            for _ in 0..<40 {
+                let ro = SIMD3<Double>(r(-4, 4), r(2, 4), r(3, 6)), rd = simd_normalize(SIMD3<Double>(r(-2.5, 2.5), r(0, 1), r(-2.5, 2.5)) - ro)
+                renderer.partGridEnabled = true; state.touch()
+                let a = renderer.pick(ro: ro, rd: rd)
+                renderer.partGridEnabled = false; state.touch()
+                let b = renderer.pick(ro: ro, rd: rd)
+                if a.kind != b.kind || a.index != b.index { misses += 1; continue }
+                if let pa = a.point, let pb = b.point { worst = max(worst, simd_length(pa - pb)) }
+            }
+            renderer.partGridEnabled = true; state.touch(); state.doc.groups = []
+            let ok = misses == 0 && worst < 2e-3
+            allOK = allOK && ok
+            lines.append(String(format: "%@ tree + part grid: 40 rays through 6 objects with cut and kept groups, grid on vs off: %d disagree, worst %.5f", ok ? "ok  " : "FAIL", misses, worst))
+        }
         // ---------------------------------------------------------------- meshes
         // Meshes made in memory, baked here (not from the cache), then the same ray checks as the shapes above.
         if let dev = renderer.device as MTLDevice? {
@@ -550,16 +619,16 @@ enum Headless {
             d.parts = [P("sphere") { $0.material = "b" }, P("box") { $0.color = "#0000ff" }, P("sphere") { $0.material = "a"; $0.group = "other" },
                        P("box") { $0.material = "gone"; $0.color = "#ffff00" }]
             var out: [SIMD4<Float>] = []
-            let rows = packScene(d.parts, library: d.materials, into: &out)
-            var ok = rows.count == 4
-            for (k, r) in rows.enumerated() {
+            let rows = packScene(d.parts, library: d.materials, into: &out).rows
+            var ok = rows.filter { $0 >= 0 }.count == 4
+            for (k, r) in rows.enumerated() where r >= 0 {
                 let m = Int(out[k * 8 + 6].x)
                 let want = hexToLinear(d.parts[r].material == "gone" ? "#ffff00" : d.look(d.parts[r]).color)
                 ok = ok && m >= rows.count * 8 && m + 5 < out.count && simd_distance(SIMD3(out[m].x, out[m].y, out[m].z), want) < 1e-5
             }
-            let mb = Int(out[rows.firstIndex { d.parts[$0].material == "b" }! * 8 + 6].x)
+            let mb = Int(out[rows.firstIndex { $0 >= 0 && d.parts[$0].material == "b" }! * 8 + 6].x)
             let ls = Int(out[mb + 5].x), lc = Int(out[mb + 5].y)
-            ok = ok && out[mb + 1].x == 1 && lc == 1 && ls + 1 < out.count && Int(out[ls].x) == Int(out[rows.firstIndex { d.parts[$0].material == "a" }! * 8 + 6].x)
+            ok = ok && out[mb + 1].x == 1 && lc == 1 && ls + 1 < out.count && Int(out[ls].x) == Int(out[rows.firstIndex { $0 >= 0 && d.parts[$0].material == "a" }! * 8 + 6].x)
             allOK = allOK && ok
             lines.append("\(ok ? "ok  " : "FAIL") material table: 4 parts (library, own, library, missing) point at the right colours; a layer at its material")
         }

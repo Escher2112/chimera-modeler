@@ -59,6 +59,31 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 12:35: THE CSG TREE (asked for: "make sure everything is additive and subtractive and that things don't get
+messy... how many levels of depth... pull things out and move them up a level").**
+- **Before:** a flat list; each part in an object; inside an object each part's op worked on everything above it (a left
+  fold): one level, and (A - B) + (C - D) couldn't be said (D cut A too). Groups (`link`, this morning) only moved together.
+- **Now** (Model.swift CSGGroup / csgTree / csgProgram / packParts / buildPartGrid / normalizeTree; Shaders.metal
+  mapDAll / mapD / mapM): groups inside groups, 16 deep. A group starts from nothing, its children fold in (each with its
+  own op), and it joins its parent with its own op, blend and style. Order among siblings = where each one's first part is
+  in `parts`. On the GPU the tree is a program (part rows + a group's opening row 15 and closing row 14) run as a stack
+  machine; an add or subtract group whose bounding sphere is too far is skipped whole; the part grid lists, per cell, the
+  parts that reach it, every group they sit in, and every intersecting child of a present group (an empty one comes out
+  right). Old scenes: parts with no parent go into a top-level group named by their `group`: identical results.
+- **Editing** (Grouping.swift, Panels.swift Outliner / GroupInspector): the parts list is the tree (groups with op, lock
+  for one piece, blend; parts indented), drag a row onto a group to put it in, onto a part to put it just before; Group ⌘G
+  (a one-piece group where the first selected thing was), Ungroup ⌥⌘G, Out a level, Into the one above, Earlier / Later
+  ([ / ]), duplicate and repeat copy whole branches; a click on a part in a one-piece group selects the group, the list
+  reaches the part itself. Inspector: a part's "In group" picker (by path); a group's op, blend, style, one piece, hidden,
+  "level n of 16". Fixtures are one-piece groups; the morning's `link` folds into the tree and goes.
+- **Checks:** self-test 139/139: every older check unchanged (old scenes through the tree), plus (A - B) + (C - D) (D
+  leaves A whole, cuts C), a subtracted group, an intersected group, two groups blending, a part 16 deep, a hidden group,
+  grid vs plain walk on a nested scene (0 of 40 disagree). Scenarios 26 / 789 / 0, incl. "the CSG tree: nest, unnest,
+  reorder, drop in" (a knob before or after a cut in its group; out a level and back; a designer urn dropped into a group
+  and out again; 16 levels by grouping 20 times; ungroup all the way back; undo/redo).
+- **New flags for looking at the panels:** `--open scene.json --select NAME --window-snapshot out.png` (autosave off; the
+  app draws its own window into a picture, light mode, and quits).
+
 **2026-12-06 12:20: HAZE AND THE OCEAN (scene builders from the 2026-12-05 list).**
 - **Haze** (settings haze, hazeHeight, hazeColor; Shaders.metal hazeDepth / applyHaze): thickness sigma0 e^(-y/H) along
   the camera's first stretch, integrated exactly; what reaches the eye is the scene x e^(-depth) plus the haze's colour

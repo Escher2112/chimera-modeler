@@ -482,7 +482,8 @@ struct Part: Codable, Equatable, Identifiable {
     var material = ""       // a library material's id ("" = its own flat material)
     var hardEdge = false    // its material meets the others in its object with a crisp line, even where the shapes blend
     var fabric: FabricSpec? // a fabric part's tiles and waves (nil for every other type, and then not saved at all)
-    var link: String?       // its group (Group, ⌘G): parts with the same link are selected, moved, turned and sized together
+    var link: String?       // (2026-12-06 morning only: a move-together group; read once, folded into the tree, then dropped)
+    var parent = ""         // the CSG group it sits in (SceneDoc.groups); "" = the top-level group named by `group`
 
     init(type: String) {
         let info = typeInfo[type]!
@@ -493,7 +494,7 @@ struct Part: Codable, Equatable, Identifiable {
         if type == "fabric" { fabric = FabricSpec(); color = "#d6d2cb"; mat = Mat(rough: 0.28, metal: 1); blend = 0 }   // platinum-ish
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge, fabric, link }
+    enum CodingKeys: String, CodingKey { case id, name, type, op, pos, rot, size, round, blend, style, color, mirror, hidden, mat, group, mesh, material, hardEdge, fabric, link, parent }
     struct Bad: Error { let why: String }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -518,6 +519,7 @@ struct Part: Codable, Equatable, Identifiable {
         if let v = (try? c.decodeIfPresent(Mat.self, forKey: .mat)) ?? nil { mat = v }
         if t == "fabric", let v = (try? c.decodeIfPresent(FabricSpec.self, forKey: .fabric)) ?? nil { fabric = v }
         if let v = c.str(.link), !v.isEmpty { link = String(v.prefix(32)) }
+        if let v = c.str(.parent) { parent = String(v.prefix(40)) }
     }
 
     // a sphere around the centre that holds the part at any rotation
@@ -593,8 +595,9 @@ struct SceneDoc: Codable, Equatable {
     var meshes: [MeshRef] = []            // the mesh files the scene's mesh parts use
     var materials: [MaterialDef] = []     // the scene's material library
     var lights: [Light] = []              // point, spot and area lights
+    var groups: [CSGGroup] = []           // the CSG tree's groups (parts name theirs in `parent`)
     init() {}
-    enum CodingKeys: String, CodingKey { case format, version, name, settings, camera, parts, meshes, materials, lights }
+    enum CodingKeys: String, CodingKey { case format, version, name, settings, camera, parts, meshes, materials, lights, groups }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         name = String((c.str(.name) ?? "").prefix(64))
@@ -618,6 +621,7 @@ struct SceneDoc: Codable, Equatable {
         meshes = ((try? c.decodeIfPresent([MeshRef].self, forKey: .meshes)) ?? nil) ?? []
         materials = ((try? c.decodeIfPresent([MaterialDef].self, forKey: .materials)) ?? nil) ?? []
         lights = Array((((try? c.decodeIfPresent([Light].self, forKey: .lights)) ?? nil) ?? []).prefix(512))
+        groups = Array((((try? c.decodeIfPresent([CSGGroup].self, forKey: .groups)) ?? nil) ?? []).prefix(4096))
     }
     // what a part really looks like: its library material if it has one, else its own
     func look(_ p: Part) -> (color: String, mat: Mat) {
@@ -625,6 +629,69 @@ struct SceneDoc: Codable, Equatable {
         return (p.color, p.mat)
     }
     private struct Skip: Decodable {}
+}
+
+extension SceneDoc {
+    // Keep the tree tidy (run on every load and every edit): a part with no (or a lost) parent goes into the top-level group
+    // named after its `group` (made if needed; a morning-of-2026-12-06 `link` shared by all of a group's parts makes it one
+    // piece); a group whose parent is lost, or that sits in a loop or deeper than the GPU's stack, goes to the top level;
+    // groups with no parts left in them go; and every part's `group` is set to its top-level group's name (what the web
+    // version, which knows only objects, reads).
+    mutating func normalizeTree() {
+        var index: [String: Int] = [:]
+        for (i, g) in groups.enumerated() { if index[g.id] != nil { groups[i].id = "G" + String(newId().dropFirst()) }; index[groups[i].id] = i }
+        var made: [String: Int] = [:]
+        for i in parts.indices where parts[i].parent.isEmpty || index[parts[i].parent] == nil {
+            let name = parts[i].group
+            if let gi = made[name] ?? groups.firstIndex(where: { $0.parent.isEmpty && $0.name == name }) {
+                parts[i].parent = groups[gi].id; made[name] = gi
+            } else {
+                var g = CSGGroup(name: name)
+                let mates = parts.filter { ($0.parent.isEmpty || index[$0.parent] == nil) && $0.group == name }
+                if let l = mates.first?.link, mates.allSatisfy({ $0.link == l }) { g.closed = true }
+                groups.append(g); index[g.id] = groups.count - 1; made[name] = groups.count - 1
+                parts[i].parent = g.id
+            }
+        }
+        for i in parts.indices { parts[i].link = nil }
+        let t = csgTree(parts, groups)                    // its parents have the loops and the too-deep cut already
+        for i in groups.indices {
+            let pi = t.parentOfGroup[i]
+            groups[i].parent = pi >= 0 ? groups[pi].id : ""
+        }
+        var used = Set<Int>()
+        for i in parts.indices { var j = t.parentOfPart[i]; while j >= 0 && !used.contains(j) { used.insert(j); j = t.parentOfGroup[j] } }
+        groups = groups.enumerated().filter { used.contains($0.offset) }.map(\.element)
+        let byId = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
+        for i in parts.indices {
+            var g = byId[parts[i].parent]
+            while let up = g, !up.parent.isEmpty, let next = byId[up.parent] { g = next }
+            parts[i].group = g?.name ?? parts[i].group
+        }
+    }
+    func groupIndex(_ id: String) -> Int? { groups.firstIndex { $0.id == id } }
+    // a group's path from the top ("Room / Lamp / Shade"), for pickers
+    func groupPath(_ id: String) -> String {
+        var names: [String] = [], g = groups.first { $0.id == id }, n = 0
+        while let x = g, n < maxTreeDepth + 2 { names.insert(x.name.isEmpty ? "(shared)" : x.name, at: 0); g = groups.first { $0.id == x.parent }; n += 1 }
+        return names.joined(separator: " / ")
+    }
+    // every part inside a group, however deep
+    func partsInside(_ id: String) -> [Int] {
+        var inside: Set<String> = [id], grew = true
+        while grew { grew = false; for g in groups where !inside.contains(g.id) && inside.contains(g.parent) { inside.insert(g.id); grew = true } }
+        return parts.indices.filter { inside.contains(parts[$0].parent) }
+    }
+    func groupsInside(_ id: String) -> [String] {
+        var inside: [String] = [], set: Set<String> = [id], grew = true
+        while grew { grew = false; for g in groups where !set.contains(g.id) && set.contains(g.parent) { set.insert(g.id); inside.append(g.id); grew = true } }
+        return inside
+    }
+    func depth(ofGroup id: String) -> Int {
+        var d = 0, g = groups.first { $0.id == id }
+        while let x = g, d <= maxTreeDepth + 1 { d += 1; g = x.parent.isEmpty ? nil : groups.first { $0.id == x.parent } }
+        return d
+    }
 }
 
 func emptyScene() -> SceneDoc { SceneDoc() }
@@ -698,18 +765,102 @@ func eulerXYZ(_ m: [[Double]]) -> [Double] {
     return [x, y, z].map { ($0 * 180 / .pi * 100).rounded() / 100 }
 }
 
-// The parts as 8 float4 each (the same layout as web/js/renderer.js packParts). rows[r] = index into parts.
-// Objects: each object's parts are packed together (objects in order of first appearance, parts in list order inside
-// them) and the first part of each object after the first gets 1024 in its code, where the shader starts a new object.
-func objectOrder(_ parts: [Part]) -> [Int] {
-    var first: [String: Int] = [:]
-    for (i, p) in parts.enumerated() where !p.hidden && first[p.group] == nil { first[p.group] = i }
-    return parts.indices.filter { !parts[$0].hidden }.sorted { (first[parts[$0].group]!, $0) < (first[parts[$1].group]!, $1) }
+// ------------------------------------------------------------ the CSG tree (2026-12-06)
+// Every part sits in a group; groups sit in groups, up to maxTreeDepth deep; the scene's top level holds groups only (the
+// "objects" of before). Inside a group its children (parts and groups) come in order, each folding into what came before
+// it with its own op (add, subtract, intersect, and for parts paint), blend and style; a group starts from nothing, and when
+// it ends its result joins its parent's the same way, with the group's own op, blend and style. So (A - B) + (C - D) is two
+// groups, and D never touches A. Order among siblings: where each one's first part is in the scene's part list (so moving
+// parts in the list moves things in the tree too). A part with no parent (scenes from before 2026-12-06, and parts made by
+// code that only names an object) goes into a top-level group named after its `group`: the same scene as before, exactly.
+let maxTreeDepth = 16
+let groupOps = ["add", "subtract", "intersect"]
+struct CSGGroup: Codable, Equatable, Identifiable {
+    var id = "G" + String(newId().dropFirst())
+    var name = "Group"
+    var parent = ""                // the group it sits in ("" = the scene's top level)
+    var op = "add"                 // how it joins what came before it in its parent: add, subtract or intersect
+    var blend = 0.0                // how far it flows into that (0 = a clean edge: top-level objects never blend)
+    var style = "smooth"
+    var hidden = false
+    var closed = false             // one piece: a click on any part inside selects the whole group
+    init() {}
+    init(name: String, parent: String = "", closed: Bool = false) { self.name = name; self.parent = parent; self.closed = closed }
+    enum CodingKeys: String, CodingKey { case id, name, parent, op, blend, style, hidden, closed }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        if let v = c.str(.id), !v.isEmpty { id = String(v.prefix(40)) }
+        name = String((c.str(.name) ?? "Group").prefix(48)); parent = String((c.str(.parent) ?? "").prefix(40))
+        if let v = c.str(.op), groupOps.contains(v) { op = v }
+        blend = clampD(c.num(.blend) ?? 0, 0, 1000)
+        if let v = c.str(.style), blendStyles.contains(v) { style = v }
+        hidden = c.bool(.hidden) ?? false; closed = c.bool(.closed) ?? false
+    }
 }
-// meshSlots: MeshRef id -> its row in the renderer's mesh table. A mesh part whose mesh isn't ready yet is left out.
-// The part grid (the shader's mapD): a box of cells over the scene, each listing (in packed order) the rows whose reach
-// (bounding sphere + blend zone) comes within `margin` of the cell; an intersecting part is listed wherever any part of its
-// object is. A part left out of a cell is therefore at least (the way out of the cell + margin) away from any point in it.
+// The tree as the renderer sees it: the scene's groups, then a stand-in for each object named by parts with no parent.
+struct CSGTree {
+    var groups: [CSGGroup] = []
+    var parentOfPart: [Int] = []       // per part: its group (an index into groups)
+    var parentOfGroup: [Int] = []      // per group: its parent group, -1 = the top level
+    var depth: [Int] = []              // per group: 1 at the top level
+}
+func csgTree(_ parts: [Part], _ groups: [CSGGroup]) -> CSGTree {
+    var t = CSGTree()
+    t.groups = groups
+    var index: [String: Int] = [:]
+    for (i, g) in groups.enumerated() where index[g.id] == nil { index[g.id] = i }
+    var legacy: [String: Int] = [:]
+    t.parentOfPart = parts.map { p in
+        if !p.parent.isEmpty, let i = index[p.parent] { return i }
+        if let i = legacy[p.group] { return i }
+        var g = CSGGroup(name: p.group); g.id = "~" + p.group
+        t.groups.append(g); legacy[p.group] = t.groups.count - 1
+        return t.groups.count - 1
+    }
+    t.parentOfGroup = t.groups.map { g in g.parent.isEmpty ? -1 : (index[g.parent] ?? -1) }
+    // a loop, or a chain deeper than the GPU's stack, is cut: that group goes to the top level
+    for i in t.groups.indices {
+        var seen: Set<Int> = [i], j = t.parentOfGroup[i], d = 1
+        while j >= 0 {
+            if seen.contains(j) || d >= maxTreeDepth { t.parentOfGroup[i] = -1; break }
+            seen.insert(j); j = t.parentOfGroup[j]; d += 1
+        }
+    }
+    t.depth = t.groups.indices.map { i in var d = 1, j = t.parentOfGroup[i]; while j >= 0 { d += 1; j = t.parentOfGroup[j] }; return d }
+    return t
+}
+enum CSGStep: Equatable { case part(Int), begin(Int), end(Int) }   // a part (index into parts), a group opening or closing
+// The program: the tree walked depth first, siblings in order. Hidden parts and hidden groups (and all inside them) are
+// left out, and so is any part `include` turns down (a mesh not baked yet); a group with nothing left in it is left out.
+func csgProgram(_ parts: [Part], _ t: CSGTree, include: (Int) -> Bool = { _ in true }) -> [CSGStep] {
+    let G = t.groups.count
+    var hiddenG = [Bool](repeating: false, count: G)
+    for g in 0..<G { var j = g; while j >= 0 { if t.groups[j].hidden { hiddenG[g] = true; break }; j = t.parentOfGroup[j] } }
+    var first = [Int](repeating: Int.max, count: G)
+    var kids = [[(Int, CSGStep)]](repeating: [], count: G + 1)       // [0] = the top level, [g + 1] = group g
+    for (i, p) in parts.enumerated() where !p.hidden && include(i) {
+        let g = t.parentOfPart[i]
+        guard !hiddenG[g] else { continue }
+        kids[g + 1].append((i, .part(i)))
+        var j = g
+        while j >= 0 && first[j] > i { first[j] = i; j = t.parentOfGroup[j] }
+    }
+    for g in 0..<G where first[g] != Int.max { kids[t.parentOfGroup[g] + 1].append((first[g], .begin(g))) }
+    var out: [CSGStep] = []
+    func emit(_ list: Int) {
+        for (_, s) in kids[list].sorted(by: { $0.0 < $1.0 }) {
+            if case .begin(let g) = s { out.append(.begin(g)); emit(g + 1); out.append(.end(g)) } else { out.append(s) }
+        }
+    }
+    emit(0)
+    return out
+}
+
+// The part grid (the shader's mapD): a box of cells over the scene, each listing (in program order) the rows to run there:
+// the parts whose reach (bounding sphere + blend zone) comes within `margin` of the cell, the opening and closing rows of
+// every group they sit in, and, wherever a group is present, its intersecting children (an intersecting part or group cuts
+// away everything of its group there, even from far off; one whose shapes are all far simply comes out empty, which is
+// right). A part left out of a cell is therefore at least (the way out of the cell + margin) away from any point in it.
 // The box covers the ordinary parts; a few huge ones (a ground slab) don't stretch it, they are simply in every cell.
 // Off (dims 0) for small scenes, where it would cost more than it saves.
 struct PartGrid {
@@ -717,24 +868,34 @@ struct PartGrid {
     var cells: [SIMD2<UInt32>] = [], list: [UInt32] = []
     var on: Bool { dims.x > 0 }
 }
-func buildPartGrid(_ parts: [Part], rows: [Int], minParts: Int = 12, targetCells: Double = 32768) -> PartGrid {
+// What packing produced: per program row, the part it is (or -1 for a group's row), the steps, and the tree they came from.
+struct PackedProgram { var rows: [Int] = []; var steps: [CSGStep] = []; var tree = CSGTree() }
+func buildPartGrid(_ parts: [Part], program pp: PackedProgram, minParts: Int = 12, targetCells: Double = 32768) -> PartGrid {
     var g = PartGrid()
-    guard rows.count >= minParts, rows.count <= 1024 else { return g }
-    struct Reach { var c: [SIMD3<Double>]; var r: Double; var op: String; var obj: UInt32 }
-    var reach: [Reach] = []
-    var obj: UInt32 = 0
-    for (k, i) in rows.enumerated() {
-        let p = parts[i]
-        if k > 0 && parts[rows[k - 1]].group != p.group { obj += 1 }
-        let kk = max(p.blend, 0)
+    let partRows = pp.rows.indices.filter { pp.rows[$0] >= 0 }
+    guard partRows.count >= minParts, pp.rows.count <= 8192 else { return g }
+    let t = pp.tree
+    var beginRow: [Int: Int] = [:], endRow: [Int: Int] = [:]
+    for (k, s) in pp.steps.enumerated() {
+        if case .begin(let gi) = s { beginRow[gi] = k }
+        if case .end(let gi) = s { endRow[gi] = k }
+    }
+    // the intersecting children of each group ([0] = the top level): part rows, and groups
+    var interParts = [[Int]](repeating: [], count: t.groups.count + 1), interGroups = [[Int]](repeating: [], count: t.groups.count + 1)
+    for k in partRows where parts[pp.rows[k]].op == "intersect" { interParts[t.parentOfPart[pp.rows[k]] + 1].append(k) }
+    for gi in t.groups.indices where t.groups[gi].op == "intersect" && beginRow[gi] != nil { interGroups[t.parentOfGroup[gi] + 1].append(gi) }
+    struct Reach { var c: [SIMD3<Double>]; var r: Double }
+    var reach: [Int: Reach] = [:]
+    for k in partRows {
+        let p = parts[pp.rows[k]], kk = max(p.blend, 0)
         let zone = p.op == "paint" ? kk : kk * (styleZone[p.style] ?? 4)
-        reach.append(Reach(c: p.mirrorCentres.map { SIMD3($0[0], $0[1], $0[2]) }, r: p.boundRadius + zone, op: p.op, obj: obj))
+        reach[k] = Reach(c: p.mirrorCentres.map { SIMD3($0[0], $0[1], $0[2]) }, r: p.boundRadius + zone)
     }
     // the box: every reach except the huge ones (over 4x the median), which would stretch the cells
-    let radii = reach.map(\.r).sorted()
+    let radii = partRows.map { reach[$0]!.r }.sorted()
     let limit = max(radii[radii.count / 2] * 4, 1e-3)
     var lo = SIMD3<Double>(repeating: .infinity), hi = SIMD3<Double>(repeating: -.infinity)
-    for r in reach where r.r <= limit { for c in r.c { lo = simd_min(lo, c - r.r); hi = simd_max(hi, c + r.r) } }
+    for k in partRows { let r = reach[k]!; if r.r <= limit { for c in r.c { lo = simd_min(lo, c - r.r); hi = simd_max(hi, c + r.r) } } }
     guard lo.x.isFinite else { return g }
     let ext = simd_max(hi - lo, SIMD3(repeating: 1e-3))
     let cell = max(cbrt(ext.x * ext.y * ext.z / targetCells), 1e-3)
@@ -743,11 +904,10 @@ func buildPartGrid(_ parts: [Part], rows: [Int], minParts: Int = 12, targetCells
     // the margin keeps the cap well above what contact shading and soft shadows probe (0.15-0.25 out from a surface)
     let margin = max(cell, 0.3)
     let n = Int(dims.x) * Int(dims.y) * Int(dims.z)
-    var lists = [[UInt32]](repeating: [], count: n)
+    var listed = [[Int]](repeating: [], count: n)
     func idx(_ x: Int, _ y: Int, _ z: Int) -> Int { (z * Int(dims.y) + y) * Int(dims.x) + x }
-    var objCells = [[Int]](repeating: [], count: Int(obj) + 1)       // which cells each object appears in
-    for (row, r) in reach.enumerated() where r.op != "intersect" {
-        let rr = r.r + margin
+    for k in partRows where parts[pp.rows[k]].op != "intersect" {
+        let r = reach[k]!, rr = r.r + margin
         var seen = Set<Int>()
         for c in r.c {
             var a = SIMD3<Int>.zero, b = SIMD3<Int>.zero
@@ -758,20 +918,32 @@ func buildPartGrid(_ parts: [Part], rows: [Int], minParts: Int = 12, targetCells
             if a.x > b.x || a.y > b.y || a.z > b.z { continue }
             for z in a.z...b.z { for y in a.y...b.y { for x in a.x...b.x {
                 let cmin = lo + SIMD3(Double(x), Double(y), Double(z)) * cell, cmax = cmin + cell
-                let q = simd_clamp(c, cmin, cmax)
-                if simd_length(c - q) <= rr { seen.insert(idx(x, y, z)) }
+                if simd_length(c - simd_clamp(c, cmin, cmax)) <= rr { seen.insert(idx(x, y, z)) }
             } } }
         }
-        for ci in seen { lists[ci].append(UInt32(row) | (r.obj << 10)); objCells[Int(r.obj)].append(ci) }
-    }
-    for (row, r) in reach.enumerated() where r.op == "intersect" {
-        for ci in Set(objCells[Int(r.obj)]) { lists[ci].append(UInt32(row) | (r.obj << 10)) }
+        for ci in seen { listed[ci].append(k) }
     }
     g.cells.reserveCapacity(n)
-    for i in 0..<n {
-        lists[i].sort { ($0 & 1023) < ($1 & 1023) }
-        g.cells.append(SIMD2(UInt32(g.list.count), UInt32(lists[i].count)))
-        g.list += lists[i]
+    for ci in 0..<n {
+        var rows = Set(listed[ci])
+        if !rows.isEmpty {
+            var present = Set<Int>()
+            func mark(_ gi: Int) { var j = gi; while j >= 0 && !present.contains(j) { present.insert(j); j = t.parentOfGroup[j] } }
+            for k in listed[ci] { mark(t.parentOfPart[pp.rows[k]]) }
+            // intersecting children of every present group (and of the top level), until nothing new comes in
+            var queue = [-1] + Array(present)
+            var done = Set<Int>()
+            while let gi = queue.popLast() {
+                if done.contains(gi) { continue }
+                done.insert(gi)
+                for k in interParts[gi + 1] { rows.insert(k) }
+                for cg in interGroups[gi + 1] where !present.contains(cg) { present.insert(cg); queue.append(cg) }
+            }
+            for gi in present { if let b = beginRow[gi], let e = endRow[gi] { rows.insert(b); rows.insert(e) } }
+        }
+        let sorted = rows.sorted()
+        g.cells.append(SIMD2(UInt32(g.list.count), UInt32(sorted.count)))
+        g.list += sorted.map { UInt32($0) }
     }
     g.origin = SIMD3<Float>(lo); g.cell = Float(cell); g.margin = Float(margin); g.dims = dims
     return g
@@ -809,62 +981,116 @@ func buildMaterialTable(_ library: [MaterialDef]) -> MaterialTable {
     }
     return t
 }
-func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], into out: inout [SIMD4<Float>]) -> [Int] {
-    packScene(parts, library: [], meshSlots: meshSlots, into: &out)
+func packParts(_ parts: [Part], groups: [CSGGroup] = [], meshSlots: [String: Int] = [:], into out: inout [SIMD4<Float>]) -> [Int] {
+    packScene(parts, groups: groups, library: [], meshSlots: meshSlots, into: &out).rows
 }
-// Everything the GPU reads from the parts buffer: the part rows, then the material table, then the layers, then the fabric
-// blocks, with every reference turned into an absolute row (Shaders.metal matAt / surfaceDetail / fabricDist).
-func packScene(_ parts: [Part], library: [MaterialDef], meshSlots: [String: Int] = [:], into out: inout [SIMD4<Float>]) -> [Int] {
+// Everything the GPU reads from the parts buffer: the program's rows (8 float4 each: a part, or a group opening or closing),
+// then the material table, then the layers, then the fabric blocks, with every reference turned into an absolute row
+// (Shaders.metal matAt / surfaceDetail / fabricDist).
+@discardableResult
+func packScene(_ parts: [Part], groups: [CSGGroup] = [], library: [MaterialDef], meshSlots: [String: Int] = [:], into out: inout [SIMD4<Float>]) -> PackedProgram {
     var t = buildMaterialTable(library)
-    let rows = packParts(parts, meshSlots: meshSlots, table: &t, into: &out)
+    let pp = packParts(parts, groups: groups, meshSlots: meshSlots, table: &t, into: &out)
+    let rows = pp.rows
     let base = out.count, layerBase = base + t.mats.count, fabricBase = layerBase + t.layers.count
-    for k in 0..<rows.count { out[k * 8 + 6].x = Float(base) + out[k * 8 + 6].x * 6 }
-    for k in 0..<rows.count where parts[rows[k]].type == "fabric" { out[k * 8 + 7].x = Float(fabricBase) + out[k * 8 + 7].x }
+    for k in rows.indices where rows[k] >= 0 { out[k * 8 + 6].x = Float(base) + out[k * 8 + 6].x * 6 }
+    for k in rows.indices where rows[k] >= 0 && parts[rows[k]].type == "fabric" { out[k * 8 + 7].x = Float(fabricBase) + out[k * 8 + 7].x }
     for j in stride(from: 5, to: t.mats.count, by: 6) { t.mats[j].x = Float(layerBase) + t.mats[j].x * 2 }
     for j in stride(from: 0, to: t.layers.count, by: 2) { t.layers[j].x = Float(base) + t.layers[j].x * 6 }
     out += t.mats
     out += t.layers
     out += t.fabric
-    return rows
+    return pp
+}
+// A group's rows. Opening (type 15): its bounding sphere (centre; radius in row 1 .z) around everything inside it, grown
+// by every inside blend, so a ray far from it can skip it whole; row 2 .x = the row that closes it. Closing (type 14): how
+// the group joins its parent (op, style, blend k and its zone), as a part would.
+private func groupRows(_ g: CSGGroup, sphere: SIMD4<Double>, closeRow: Int) -> [SIMD4<Float>] {
+    let op = groupOps.firstIndex(of: g.op) ?? 0, st = blendStyles.firstIndex(of: g.style) ?? 0, k = max(g.blend, 0)
+    let zone = k * (styleZone[g.style] ?? 4)
+    var r = [SIMD4<Float>](repeating: .zero, count: 8)
+    r[0] = SIMD4(Float(sphere.x), Float(sphere.y), Float(sphere.z), 0)
+    r[1] = SIMD4(Float(15 | (op << 4) | (st << 7)), Float(zone), Float(sphere.w), Float(k))
+    r[2] = SIMD4(Float(closeRow), 0, 0, 0)
+    return r
+}
+private func closeRows(_ g: CSGGroup) -> [SIMD4<Float>] {
+    let op = groupOps.firstIndex(of: g.op) ?? 0, st = blendStyles.firstIndex(of: g.style) ?? 0, k = max(g.blend, 0)
+    var r = [SIMD4<Float>](repeating: .zero, count: 8)
+    r[1] = SIMD4(Float(14 | (op << 4) | (st << 7)), Float(k * (styleZone[g.style] ?? 4)), 0, Float(k))
+    return r
+}
+// a sphere around several (centre, radius): the box's middle, then the farthest reach from it
+private func sphereAround(_ s: [(SIMD3<Double>, Double)]) -> SIMD4<Double> {
+    guard !s.isEmpty else { return .zero }
+    var lo = SIMD3<Double>(repeating: .infinity), hi = SIMD3<Double>(repeating: -.infinity)
+    for (c, r) in s { lo = simd_min(lo, c - r); hi = simd_max(hi, c + r) }
+    let ctr = (lo + hi) / 2
+    return SIMD4(ctr, s.reduce(0) { max($0, simd_length($1.0 - ctr) + $1.1) })
 }
 // table: the scene's library materials (built with buildMaterialTable); a part with its own material gets an entry appended
-func packParts(_ parts: [Part], meshSlots: [String: Int] = [:], table: inout MaterialTable, into out: inout [SIMD4<Float>]) -> [Int] {
-    var rows: [Int] = []
+func packParts(_ parts: [Part], groups: [CSGGroup] = [], meshSlots: [String: Int] = [:], table: inout MaterialTable, into out: inout [SIMD4<Float>]) -> PackedProgram {
+    var pp = PackedProgram()
     out.removeAll(keepingCapacity: true)
-    for i in objectOrder(parts) where rows.count < 1024 {
-        let p = parts[i]
-        var slot = 0
-        if p.type == "mesh" { guard let m = meshSlots[p.mesh] else { continue }; slot = m }
-        let startsObject = !rows.isEmpty && parts[rows.last!].group != p.group
-        let type = partTypes.firstIndex(of: p.type) ?? 0, op = partOps.firstIndex(of: p.op) ?? 0, st = blendStyles.firstIndex(of: p.style) ?? 0
-        let k = max(p.blend, 0)
-        let zone = p.op == "paint" ? k : k * (styleZone[p.style] ?? 4)
-        let mirror = (p.mirror[0] ? 1 : 0) | (p.mirror[1] ? 2 : 0) | (p.mirror[2] ? 4 : 0)
-        let R = rotationXYZ(p.rot)
-        // the shader needs world -> local, q = R^T (p - pos): its rows are the columns of R
-        let col = { (j: Int) -> SIMD3<Float> in SIMD3(Float(R[0][j]), Float(R[1][j]), Float(R[2][j])) }
-        let c = hexToLinear(p.color)
-        let f = { (v: Double) -> Float in Float(v) }
-        out.append(SIMD4(f(p.pos[0]), f(p.pos[1]), f(p.pos[2]), Float(mirror | (p.hardEdge ? 8 : 0))))
-        // the code: type (4 bits) | op << 4 | style << 7 | 1024 when this part starts a new object | mesh slot << 11
-        out.append(SIMD4(Float(type | (op << 4) | (st << 7) | (startsObject ? 1024 : 0) | (slot << 11)), f(zone), f(p.boundRadius), f(k)))
-        out.append(SIMD4(col(0), f(p.round)))
-        out.append(SIMD4(col(1), f(p.mat.waves)))
-        out.append(SIMD4(col(2), f(p.mat.waveSize)))
-        out.append(SIMD4(f(p.size[0]), f(p.size[1]), f(p.size[2]), f(p.mat.coat)))
-        var mi = table.index[p.material] ?? -1
-        if p.material.isEmpty || mi < 0 { mi = table.mats.count / 6; table.mats += gpuMaterial(p.color, p.mat) }
-        out.append(SIMD4(Float(mi), c.x, c.y, c.z))         // the material's number in the table (packScene makes it a row)
-        if p.type == "fabric" {                              // a fabric: row 7 .x is its block (packScene makes it a row)
-            out.append(SIMD4(Float(table.fabric.count), 0, 0, 0))   // its first row, counted from the start of the blocks
-            table.fabric += fabricGPU(p.fabric ?? FabricSpec(), halfThick: p.size[1])
-        } else {
-            out.append(SIMD4(f(p.mat.metal), f(p.mat.glass), f(p.mat.ior), f(p.mat.glow)))
+    pp.tree = csgTree(parts, groups)
+    pp.steps = Array(csgProgram(parts, pp.tree) { i in parts[i].type != "mesh" || meshSlots[parts[i].mesh] != nil }.prefix(8192))
+    // each group's sphere, from its parts and inner groups (a grow of 1.5 blends, 3 for goop, as sceneBound)
+    var spheres: [Int: [(SIMD3<Double>, Double)]] = [:]
+    var stack: [Int] = []
+    for s in pp.steps {
+        switch s {
+        case .begin(let gi): stack.append(gi)
+        case .part(let i):
+            let p = parts[i], grow = (p.style == "goop" ? 3 : 1.5) * max(p.blend, 0)
+            if let gi = stack.last { spheres[gi, default: []] += p.mirrorCentres.map { (SIMD3($0[0], $0[1], $0[2]), p.boundRadius + grow) } }
+        case .end(let gi):
+            stack.removeLast()
+            let g = pp.tree.groups[gi], sp = sphereAround(spheres[gi] ?? [])
+            if let up = stack.last { spheres[up, default: []].append((SIMD3(sp.x, sp.y, sp.z), sp.w + (g.style == "goop" ? 3 : 1.5) * max(g.blend, 0))) }
         }
-        rows.append(i)
+    }
+    var closeAt: [Int: Int] = [:]
+    for (k, s) in pp.steps.enumerated() { if case .end(let gi) = s { closeAt[gi] = k } }
+    for (k, s) in pp.steps.enumerated() {
+        switch s {
+        case .begin(let gi):
+            out += groupRows(pp.tree.groups[gi], sphere: sphereAround(spheres[gi] ?? []) + SIMD4(0, 0, 0, 0.01), closeRow: closeAt[gi] ?? k)
+            pp.rows.append(-1)
+        case .end(let gi):
+            out += closeRows(pp.tree.groups[gi]); pp.rows.append(-1)
+        case .part(let i):
+            let p = parts[i]
+            let slot = p.type == "mesh" ? (meshSlots[p.mesh] ?? 0) : 0
+            let type = partTypes.firstIndex(of: p.type) ?? 0, op = partOps.firstIndex(of: p.op) ?? 0, st = blendStyles.firstIndex(of: p.style) ?? 0
+            let kk = max(p.blend, 0)
+            let zone = p.op == "paint" ? kk : kk * (styleZone[p.style] ?? 4)
+            let mirror = (p.mirror[0] ? 1 : 0) | (p.mirror[1] ? 2 : 0) | (p.mirror[2] ? 4 : 0)
+            let R = rotationXYZ(p.rot)
+            // the shader needs world -> local, q = R^T (p - pos): its rows are the columns of R
+            let col = { (j: Int) -> SIMD3<Float> in SIMD3(Float(R[0][j]), Float(R[1][j]), Float(R[2][j])) }
+            let c = hexToLinear(p.color)
+            let f = { (v: Double) -> Float in Float(v) }
+            out.append(SIMD4(f(p.pos[0]), f(p.pos[1]), f(p.pos[2]), Float(mirror | (p.hardEdge ? 8 : 0))))
+            // the code: type (4 bits; 14 and 15 are a group's closing and opening rows) | op << 4 | style << 7 | mesh slot << 11
+            out.append(SIMD4(Float(type | (op << 4) | (st << 7) | (slot << 11)), f(zone), f(p.boundRadius), f(kk)))
+            out.append(SIMD4(col(0), f(p.round)))
+            out.append(SIMD4(col(1), f(p.mat.waves)))
+            out.append(SIMD4(col(2), f(p.mat.waveSize)))
+            out.append(SIMD4(f(p.size[0]), f(p.size[1]), f(p.size[2]), f(p.mat.coat)))
+            var mi = table.index[p.material] ?? -1
+            if p.material.isEmpty || mi < 0 { mi = table.mats.count / 6; table.mats += gpuMaterial(p.color, p.mat) }
+            out.append(SIMD4(Float(mi), c.x, c.y, c.z))         // the material's number in the table (packScene makes it a row)
+            if p.type == "fabric" {                              // a fabric: row 7 .x is its block (packScene makes it a row)
+                out.append(SIMD4(Float(table.fabric.count), 0, 0, 0))   // its first row, counted from the start of the blocks
+                table.fabric += fabricGPU(p.fabric ?? FabricSpec(), halfThick: p.size[1])
+            } else {
+                out.append(SIMD4(f(p.mat.metal), f(p.mat.glass), f(p.mat.ior), f(p.mat.glow)))
+            }
+            pp.rows.append(i)
+        }
     }
     if out.isEmpty { out.append(.zero) }   // Metal wants a non-empty buffer
     if table.mats.isEmpty { table.mats = gpuMaterial("#808080", Mat()) }
     if table.layers.isEmpty { table.layers = [.zero, .zero] }
-    return rows
+    return pp
 }

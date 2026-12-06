@@ -71,6 +71,32 @@ struct ContentView: View {
             if CommandLine.arguments.contains("--show-spacemouse") { state.showSpaceMouse = true }
             let args = CommandLine.arguments            // the UI monkey (UIMonkey.swift): works N real controls at random
             if let i = args.firstIndex(of: "--ui-monkey") { UIMonkey.start(state: state, actions: i + 1 < args.count ? Int(args[i + 1]) ?? 300 : 300) }
+            // --open scene.json (autosave off: the user's own scene is never touched), --select NAME (a group, or a part, by
+            // name), --window-snapshot out.png (after 4 s the app draws its own window into a picture and quits): for checking
+            // the panels by eye without touching anything else on screen
+            if let i = args.firstIndex(of: "--open"), i + 1 < args.count, let d = try? Data(contentsOf: URL(fileURLWithPath: args[i + 1])),
+               let doc = try? JSONDecoder().decode(SceneDoc.self, from: d) {
+                state.autosaveOff = true
+                state.load(doc, url: nil)
+                if let j = args.firstIndex(of: "--select"), j + 1 < args.count {
+                    let n = args[j + 1]
+                    if let g = state.doc.groups.first(where: { $0.name == n }) { state.selectGroup(g.id, extend: false) }
+                    else if let p = state.doc.parts.first(where: { $0.name == n }) { state.clickPartItself(p.id, extend: false) }
+                }
+            }
+            if let i = args.firstIndex(of: "--window-snapshot"), i + 1 < args.count {
+                let out = args[i + 1]
+                NSApp.appearance = NSAppearance(named: .aqua)   // drawn light: a picture of the views has a white ground
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                    // the window's views drawn into a picture by the app itself: nothing else on screen is captured
+                    if let w = NSApp.windows.first(where: { $0.isVisible && !($0 is NSPanel) }), let v = w.contentView,
+                       let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                        v.cacheDisplay(in: v.bounds, to: rep)
+                        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+                    }
+                    NSApp.terminate(nil)
+                }
+            }
         }
         .navigationTitle((state.fileURL?.deletingPathExtension().lastPathComponent ?? (state.doc.name.isEmpty ? "untitled" : state.doc.name)) + (state.dirty ? " •" : ""))
     }
@@ -172,6 +198,7 @@ struct Inspector: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     if let lid = state.selLight, state.doc.lights.contains(where: { $0.id == lid }) { LightInspector(state: state, id: lid) }
+                    else if state.selGroups.count == 1, let g = state.selGroups.first { GroupInspector(state: state, id: g) }
                     else if state.selection.count > 1 { SelectionInspector(state: state) }
                     else if let p = state.selectedPart { PartInspector(state: state, id: p.id) } else { SceneInspector(state: state) }
                 }.padding(10)
@@ -227,12 +254,12 @@ struct PartInspector: View {
                 }
             }
             HStack {
-                Picker("Object", selection: Binding(get: { p.group }, set: { state.setGroup($0) })) {
-                    ForEach(state.objectNames, id: \.self) { Text($0.isEmpty ? "(shared)" : $0).tag($0) }
+                Picker("In group", selection: Binding(get: { p.parent }, set: { state.setParent($0) })) {
+                    ForEach(state.groupChoices, id: \.id) { Text($0.path).tag($0.id) }
                 }
                 Button("Separate") { state.separateSelected() }
                     .help("make this its own object: it can touch others but never blends or melts into them")
-            }.help("parts blend only with parts of the same object; different objects meet with a clean edge")
+            }.help("a part blends and cuts only within its group; groups join their parents as one (see the tree below)")
             NumberRow(label: p.op == "paint" ? "Softness" : "Blend", value: pb(\.blend, 0), range: 0...0.5, hard: 0...100,
                       tip: "how far the surface flows into what is above it", commit: state.commit)
             if p.op != "paint" {
@@ -337,12 +364,13 @@ struct SelectionInspector: View {
     var body: some View {
         let ps = state.selectedParts
         Text("\(ps.count) parts selected").font(.headline)
-        Text(state.selectionIsGroup ? "A group: a click on any of them selects them all." : "Shift-click a part (here or in the view) to add it or take it out.")
+        Text(state.selectionIsGroup ? "Groups selected: shift-click to add or take out." : "Shift-click a part (here or in the view) to add it or take it out.")
             .font(.caption).foregroundStyle(.secondary)
         Text("The handles move, turn and size them together, about their middle.").font(.caption).foregroundStyle(.secondary)
         HStack {
-            Button("Group") { state.groupSelected() }.disabled(state.selectionIsGroup).help("⌘G: from now on they are selected and moved together")
-            Button("Ungroup") { state.ungroupSelected() }.disabled(!ps.contains { $0.link != nil }).help("⌥⌘G")
+            Button("Group") { state.groupSelected() }.help("⌘G: into a new one-piece group, where the first of them was; it then joins as one")
+            Button("Ungroup") { state.ungroupSelected() }.disabled(state.selGroups.isEmpty).help("⌥⌘G")
+            Button("Out a level") { state.outOneLevel() }
         }.padding(.top, 6)
         HStack {
             Button("Duplicate") { state.duplicate() }.help("⌘D")
@@ -456,45 +484,152 @@ struct SceneInspector: View {
     }
 }
 
+// The parts list as the CSG tree: groups (with their op, a lock when they are one piece) and the parts inside them,
+// indented by depth, in the order the CSG works (a cut works on what comes before it in its group). Click a group's row to
+// select it whole; click a part's row to select that part even inside a one-piece group; shift or command adds. Drag a row
+// onto a group to put it inside; onto a part to put it just before that part.
 struct Outliner: View {
     @ObservedObject var state: AppState
+    @State private var toggled: Set<String> = []          // groups opened or closed against their default (one piece = closed)
+    private struct Row: Identifiable { let id: String; let group: Bool; let depth: Int }
+    private func rows() -> [Row] {
+        let d = state.doc
+        var firstOf: [String: Int] = [:]
+        for (i, p) in d.parts.enumerated() {
+            var g = p.parent, n = 0
+            while !g.isEmpty, n <= maxTreeDepth + 1 { if (firstOf[g] ?? Int.max) > i { firstOf[g] = i }; g = d.groups.first { $0.id == g }?.parent ?? ""; n += 1 }
+        }
+        var out: [Row] = []
+        func walk(_ parent: String, _ depth: Int) {
+            var kids: [(Int, Row)] = d.groups.filter { $0.parent == parent }.map { ((firstOf[$0.id] ?? Int.max), Row(id: $0.id, group: true, depth: depth)) }
+            if !parent.isEmpty { kids += d.parts.enumerated().filter { $0.element.parent == parent }.map { ($0.offset, Row(id: $0.element.id, group: false, depth: depth)) } }
+            for (_, r) in kids.sorted(by: { $0.0 < $1.0 }) {
+                out.append(r)
+                if r.group, open(r.id) { walk(r.id, depth + 1) }
+            }
+        }
+        walk("", 0)
+        return out
+    }
+    private func open(_ gid: String) -> Bool {
+        let closed = state.doc.groups.first { $0.id == gid }?.closed ?? false
+        return closed ? toggled.contains(gid) : !toggled.contains(gid)
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("PARTS \(state.doc.parts.count)").font(.caption2).foregroundStyle(.secondary)
+                Text("PARTS \(state.doc.parts.count) · GROUPS \(state.doc.groups.count)").font(.caption2).foregroundStyle(.secondary)
                 Spacer()
-                Text("each works on everything above it").font(.caption2).foregroundStyle(.tertiary)
+                Text("in a group, each works on what comes before it").font(.caption2).foregroundStyle(.tertiary)
             }.padding(.horizontal, 10).padding(.vertical, 6)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 1) {
-                        ForEach(state.doc.parts) { p in
-                            HStack(spacing: 6) {
-                                RoundedRectangle(cornerRadius: 3).fill(Color(hex: p.color)).frame(width: 12, height: 12)
-                                Text(opInfo[p.op]!.sym).font(.callout.bold()).frame(width: 14)
-                                Text(p.name).lineLimit(1).opacity(p.hidden ? 0.4 : 1)
-                                Spacer()
-                                if !p.group.isEmpty {
-                                    Text(p.group).font(.caption2).lineLimit(1).padding(.horizontal, 5).padding(.vertical, 1)
-                                        .background(Capsule().fill(Color.secondary.opacity(0.18)))
+                        ForEach(rows()) { r in
+                            Group {
+                                if r.group, let g = state.doc.groups.first(where: { $0.id == r.id }) { groupRow(g, r.depth) }
+                                else if let p = state.doc.parts.first(where: { $0.id == r.id }) { partRow(p, r.depth) }
+                            }
+                            .onDrag { NSItemProvider(object: r.id as NSString) }
+                            .onDrop(of: [.text], isTargeted: nil) { providers in
+                                guard let pr = providers.first else { return false }
+                                _ = pr.loadObject(ofClass: NSString.self) { obj, _ in
+                                    if let s = obj as? String { DispatchQueue.main.async { state.dropNode(s, onto: r.id) } }
                                 }
-                                if p.link != nil { Image(systemName: "link").font(.caption2).foregroundStyle(.secondary).help("in a group: moves with the others") }
-                                Text(typeInfo[p.type]!.label.lowercased()).font(.caption).foregroundStyle(.secondary)
-                                Button { state.toggleHidden(p.id) } label: { Image(systemName: p.hidden ? "eye.slash" : "eye") }.buttonStyle(.plain)
+                                return true
                             }
-                            .padding(.horizontal, 8).padding(.vertical, 4)
-                            .background(p.id == state.selId ? Color.accentColor.opacity(0.25) : (state.isSelected(p.id) ? Color.accentColor.opacity(0.14) : Color.clear))
-                            .contentShape(Rectangle())
-                            .onTapGesture {                     // shift or command: add to the selection (or take out)
-                                let m = NSEvent.modifierFlags
-                                state.click(p.id, extend: m.contains(.shift) || m.contains(.command))
-                            }
-                            .id(p.id)
+                            .id(r.id)
                         }
                     }
                 }
                 .onChange(of: state.selId) { _, id in if let id { withAnimation { proxy.scrollTo(id) } } }
             }
+        }
+    }
+    private func groupRow(_ g: CSGGroup, _ depth: Int) -> some View {
+        let selected = state.selGroups.contains(g.id)
+        return HStack(spacing: 5) {
+            Button { if toggled.contains(g.id) { toggled.remove(g.id) } else { toggled.insert(g.id) } } label: {
+                Image(systemName: open(g.id) ? "chevron.down" : "chevron.right").font(.caption2).frame(width: 12)
+            }.buttonStyle(.plain)
+            Image(systemName: depth == 0 ? "cube" : "folder").font(.caption).foregroundStyle(.secondary)
+            Text(opInfo[g.op]?.sym ?? "+").font(.callout.bold()).frame(width: 14)
+            Text(g.name.isEmpty ? "(shared)" : g.name).lineLimit(1).fontWeight(.medium).opacity(g.hidden ? 0.4 : 1)
+            if g.closed { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary).help("one piece: a click on any part selects the whole group") }
+            if g.blend > 0 { Text(String(format: "~%.2f", g.blend)).font(.caption2).foregroundStyle(.secondary).help("blends into what comes before it") }
+            Spacer()
+            Button { if let i = state.doc.groupIndex(g.id) { state.doc.groups[i].hidden.toggle(); state.commit() } } label: {
+                Image(systemName: g.hidden ? "eye.slash" : "eye")
+            }.buttonStyle(.plain)
+        }
+        .padding(.leading, 6 + CGFloat(depth) * 14).padding(.trailing, 8).padding(.vertical, 4)
+        .background(selected ? Color.accentColor.opacity(0.25) : Color.secondary.opacity(0.06))
+        .contentShape(Rectangle())
+        .onTapGesture { let m = NSEvent.modifierFlags; state.selectGroup(g.id, extend: m.contains(.shift) || m.contains(.command)) }
+    }
+    private func partRow(_ p: Part, _ depth: Int) -> some View {
+        HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 3).fill(Color(hex: p.color)).frame(width: 12, height: 12)
+            Text(opInfo[p.op]!.sym).font(.callout.bold()).frame(width: 14)
+            Text(p.name).lineLimit(1).opacity(p.hidden ? 0.4 : 1)
+            Spacer()
+            Text(typeInfo[p.type]!.label.lowercased()).font(.caption).foregroundStyle(.secondary)
+            Button { state.toggleHidden(p.id) } label: { Image(systemName: p.hidden ? "eye.slash" : "eye") }.buttonStyle(.plain)
+        }
+        .padding(.leading, 8 + CGFloat(depth) * 14).padding(.trailing, 8).padding(.vertical, 4)
+        .background(p.id == state.selId && state.selGroups.isEmpty ? Color.accentColor.opacity(0.25) : (state.isSelected(p.id) ? Color.accentColor.opacity(0.14) : Color.clear))
+        .contentShape(Rectangle())
+        .onTapGesture {                                   // the list reaches inside one-piece groups: this part itself
+            let m = NSEvent.modifierFlags
+            state.clickPartItself(p.id, extend: m.contains(.shift) || m.contains(.command))
+        }
+    }
+}
+
+// a group selected as a group: how it joins its parent, whether it is one piece, and the tree's moves
+struct GroupInspector: View {
+    @ObservedObject var state: AppState
+    let id: String
+    private var index: Int? { state.doc.groupIndex(id) }
+    private func gb<T>(_ kp: WritableKeyPath<CSGGroup, T>, _ fallback: T, commit: Bool = false) -> Binding<T> {
+        Binding(get: { index.map { state.doc.groups[$0][keyPath: kp] } ?? fallback },
+                set: { v in if let i = index { state.doc.groups[i][keyPath: kp] = v; if commit { state.commit() } } })
+    }
+    var body: some View {
+        if let i = index {
+            let g = state.doc.groups[i], depth = state.doc.depth(ofGroup: id)
+            HStack {
+                Image(systemName: g.parent.isEmpty ? "cube" : "folder").foregroundStyle(.secondary)
+                TextField("name", text: gb(\.name, "")).font(.headline).onSubmit { state.commit() }
+            }
+            Text(state.doc.groupPath(id)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Picker("", selection: gb(\.op, "add", commit: true)) {
+                Text("+ Add").tag("add"); Text("− Subtract").tag("subtract"); Text("∩ Intersect").tag("intersect")
+            }.pickerStyle(.segmented).labelsHidden()
+            .help("how this whole group joins what comes before it in its parent")
+            NumberRow(label: "Blend", value: gb(\.blend, 0), range: 0...0.5, hard: 0...100, tip: "how far the group flows into what comes before it (0 = a clean edge)", commit: state.commit)
+            Picker("Blend style", selection: gb(\.style, "smooth", commit: true)) { ForEach(blendStyles, id: \.self) { Text(styleLabel[$0]!).tag($0) } }
+            Toggle("One piece (a click on any part selects the group)", isOn: gb(\.closed, false, commit: true))
+            Toggle("Hidden", isOn: gb(\.hidden, false, commit: true))
+            Text("\(state.doc.partsInside(id).count) parts, \(state.doc.groupsInside(id).count) groups inside · level \(depth) of \(maxTreeDepth)")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("TREE").font(.caption2).foregroundStyle(.secondary).padding(.top, 8)
+            HStack {
+                Button("Ungroup") { state.ungroupSelected() }.help("⌥⌘G: what is inside moves up into its parent")
+                Button("Out a level") { state.outOneLevel() }.disabled(g.parent.isEmpty)
+                Button("Into the one above") { state.intoGroupAbove() }.help("into the group just above it in the list, as its last part")
+            }
+            HStack {
+                Button("Earlier") { state.moveNode(-1) }.help("[  (in a group a cut works on what comes before it)")
+                Button("Later") { state.moveNode(1) }.help("]")
+                Button("Group it (⌘G)") { state.groupSelected() }
+            }
+            HStack {
+                Button("Duplicate") { state.duplicate() }.help("⌘D")
+                Button("Focus") { state.focusSelected() }
+                Button("Delete", role: .destructive) { state.deleteSelected() }
+            }
+            RepeatControls(state: state)
         }
     }
 }

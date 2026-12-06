@@ -127,23 +127,24 @@ extension AppState {
     func addFixture(_ s: FixtureSpec, mountY: Double, rows: Int = 1, cols: Int = 1, spacing: Double = 0.9144) {
         let t = camera.target
         let label = fixtureLabel[s.kind].map { String($0.split(separator: " ").first ?? "Light") } ?? "Light"
-        var firstIds: [String] = []
-        let obj = newObjectName()
+        var firstIds: [String] = [], firstGroup = ""
         for r in 0..<max(1, rows) { for c in 0..<max(1, cols) {
             let off = SIMD3((Double(c) - Double(cols - 1) / 2) * spacing, 0, (Double(r) - Double(rows - 1) / 2) * spacing)
             let base = SIMD3(t.x, s.kind == "sconce" ? max(t.y, 1.7) : mountY, t.z) + off
             let name = uniqueName(rows * cols > 1 ? "\(label) \(r + 1)-\(c + 1)" : label)
             var (ps, ls) = FixtureBuilder.build(s, name: name)
-            let link = "g" + newId().dropFirst(), group = rows * cols > 1 ? "\(obj) \(r + 1)-\(c + 1)" : obj
+            let g = CSGGroup(name: name, closed: true)        // each fixture: an object of its own, one piece
+            doc.groups.append(g)
+            if firstGroup.isEmpty { firstGroup = g.id }
             for k in ps.indices {
                 ps[k].pos = [r4(ps[k].pos[0] + base.x), r4(ps[k].pos[1] + base.y), r4(ps[k].pos[2] + base.z)]
-                ps[k].group = group; ps[k].link = link
+                ps[k].parent = g.id; ps[k].group = name
             }
             doc.parts += ps
             doc.lights += ls
             if firstIds.isEmpty { firstIds = ps.map(\.id) }
         } }
-        selLight = nil; selId = firstIds.first; extraSel = Array(firstIds.dropFirst())
         commit()
+        selectGroup(firstGroup, extend: false)
     }
 }

@@ -61,7 +61,7 @@ struct OrbitCamera: Equatable {
 }
 
 // the material library is part of every undo step (it was left out until 2026-12-05: material edits could not be undone)
-private struct Snap: Codable { var parts: [Part]; var settings: Settings; var meshes: [MeshRef]?; var materials: [MaterialDef]?; var lights: [Light]? }
+private struct Snap: Codable { var parts: [Part]; var settings: Settings; var meshes: [MeshRef]?; var materials: [MaterialDef]?; var lights: [Light]?; var groups: [CSGGroup]? }
 
 final class AppState: ObservableObject {
     // Not @Published on purpose: during a drag the scene changes on every mouse event, and redrawing the whole panel each
@@ -99,6 +99,9 @@ final class AppState: ObservableObject {
     @Published var guides = Guides() { didSet { touch() } }
     // more parts selected besides selId (shift-click, the list, a group): moved, turned and sized together (Grouping.swift)
     @Published var extraSel: [String] = [] { didSet { touch() } }
+    // groups selected as groups (a click on a one-piece group, or its row in the list): the inspector shows the first; their
+    // parts are in the selection above too, so the handles move them
+    @Published var selGroups: [String] = [] { didSet { touch() } }
     @Published var showFixtures = false                 // the light fixture designer (FixtureView.swift)
     @Published var status = ""
     @Published var canUndo = false
@@ -149,8 +152,10 @@ final class AppState: ObservableObject {
     // different orders (2026-12-05), so undo saw phantom edits and now and then seemed to do nothing
     private static let snapEncoder: JSONEncoder = { let e = JSONEncoder(); e.outputFormatting = [.sortedKeys]; return e }()
     func snapshotIsStable() -> Bool { let a = snapshot(); return (0..<20).allSatisfy { _ in snapshot() == a } }
-    private func snapshot() -> Data { (try? Self.snapEncoder.encode(Snap(parts: doc.parts, settings: doc.settings, meshes: doc.meshes, materials: doc.materials, lights: doc.lights))) ?? Data() }
+    private func snapshot() -> Data { (try? Self.snapEncoder.encode(Snap(parts: doc.parts, settings: doc.settings, meshes: doc.meshes, materials: doc.materials, lights: doc.lights, groups: doc.groups))) ?? Data() }
     func commit() {
+        doc.normalizeTree()                              // the tree kept tidy after every edit (Model.swift)
+        selGroups = selGroups.filter { id in doc.groups.contains { $0.id == id } }
         let s = snapshot()
         guard s != committed else { return }
         undoStack.append(committed)
@@ -170,6 +175,8 @@ final class AppState: ObservableObject {
         if let m = s.meshes { doc.meshes = m }
         if let m = s.materials { doc.materials = m }
         if let l = s.lights { doc.lights = l }
+        doc.groups = s.groups ?? []
+        selGroups = selGroups.filter { id in doc.groups.contains { $0.id == id } }
         committed = snapshot()               // the scene as it really is now, so only a real edit differs from it
         if let id = selId, !doc.parts.contains(where: { $0.id == id }) { selId = nil }
         extraSel = extraSel.filter { id in doc.parts.contains { $0.id == id } }
@@ -202,6 +209,8 @@ final class AppState: ObservableObject {
     // ------------------------------------------------------------ the document
     func load(_ s: SceneDoc, url: URL?, dirtyAfter: Bool = false) {
         doc = s
+        doc.normalizeTree()
+        selGroups = []
         fileURL = url
         selId = nil; extraSel = []
         undoStack.removeAll(); redoStack.removeAll()
@@ -214,7 +223,7 @@ final class AppState: ObservableObject {
     var selectedIndex: Int? { selId.flatMap { id in doc.parts.firstIndex { $0.id == id } } }
     var selectedPart: Part? { selectedIndex.map { doc.parts[$0] } }
 
-    func select(_ id: String?) { selLight = nil; extraSel = []; selId = id.flatMap { i in doc.parts.contains { $0.id == i } ? i : nil } }
+    func select(_ id: String?) { selLight = nil; extraSel = []; selGroups = []; selId = id.flatMap { i in doc.parts.contains { $0.id == i } ? i : nil } }
 
     func uniqueName(_ base: String) -> String {
         let names = Set(doc.parts.map(\.name))
@@ -230,20 +239,24 @@ final class AppState: ObservableObject {
         for p in doc.parts where !seen.contains(p.group) { seen.append(p.group) }
         return seen
     }
+    // every group, by its path from the top, for the inspector's Group picker
+    var groupChoices: [(id: String, path: String)] { doc.groups.map { ($0.id, doc.groupPath($0.id)) }.sorted { $0.path < $1.path } }
     func newObjectName() -> String {
         let names = Set(doc.parts.map(\.group))
         var i = 1
         while names.contains("Object \(i)") { i += 1 }
         return "Object \(i)"
     }
-    func setGroup(_ g: String) { guard let i = selectedIndex else { return }; doc.parts[i].group = g; commit() }
-    func separateSelected() { guard let i = selectedIndex else { return }; doc.parts[i].group = newObjectName(); commit() }
+    // the old object picker's verbs, on the tree: into the top-level group of that name / into a new one of its own
+    func setGroup(_ g: String) { guard let i = selectedIndex else { return }; doc.parts[i].group = g; doc.parts[i].parent = ""; commit() }
+    func separateSelected() { guard let i = selectedIndex else { return }; doc.parts[i].group = newObjectName(); doc.parts[i].parent = ""; commit() }
+    func setParent(_ gid: String) { guard let i = selectedIndex, doc.groups.contains(where: { $0.id == gid }) else { return }; doc.parts[i].parent = gid; commit() }
 
     func addPart(_ type: String) {
         var p = Part(type: type)
         p.op = newOp
         // build onto the selected part's object, or start a new one (a fabric is always its own: nothing should melt into it)
-        p.group = type == "fabric" ? newObjectName() : (selectedPart?.group ?? newObjectName())
+        if type != "fabric", let sp = selectedPart { p.parent = sp.parent; p.group = sp.group } else { p.group = newObjectName() }
         let t = camera.target
         p.pos = [r4(t.x), r4(max(t.y, restHeight(type, p.size) + doc.settings.floorY)), r4(t.z)]
         p.name = uniqueName(typeInfo[type]!.label)
@@ -275,11 +288,7 @@ final class AppState: ObservableObject {
         selId = doc.parts.isEmpty ? nil : doc.parts[min(i, doc.parts.count - 1)].id
         commit()
     }
-    func moveSelected(_ dir: Int) {
-        guard let i = selectedIndex, i + dir >= 0, i + dir < doc.parts.count else { return }
-        doc.parts.swapAt(i, i + dir)
-        commit()
-    }
+    func moveSelected(_ dir: Int) { moveNode(dir) }      // earlier / later among its siblings in the tree (Grouping.swift)
     func toggleHidden(_ id: String? = nil) {
         guard let i = (id.flatMap { x in doc.parts.firstIndex { $0.id == x } }) ?? selectedIndex else { return }
         doc.parts[i].hidden.toggle()

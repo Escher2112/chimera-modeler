@@ -68,6 +68,8 @@ struct ChimeraModelerApp: App {
                 Button("Select All Parts") { state.selectAllParts() }
                 Button("Group") { state.groupSelected() }.keyboardShortcut("g")
                 Button("Ungroup") { state.ungroupSelected() }.keyboardShortcut("g", modifiers: [.command, .option])
+                Button("Out a Level") { state.outOneLevel() }
+                Button("Into the Group Above") { state.intoGroupAbove() }
             }
         }
     }

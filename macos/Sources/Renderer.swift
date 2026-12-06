@@ -194,9 +194,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func repackIfNeeded() {
         refreshMeshes()
         guard packedVersion != state.version else { return }
-        rows = packScene(state.doc.parts, library: state.doc.materials, meshSlots: meshSlots, into: &packed)
+        let pp = packScene(state.doc.parts, groups: state.doc.groups, library: state.doc.materials, meshSlots: meshSlots, into: &packed)
+        rows = pp.rows                                    // per program row: the part it is, or -1 for a group's row
         lightInfo = appendLights(state.doc.lights, parts: state.doc.parts, to: &packed)
-        grid = partGridEnabled ? buildPartGrid(state.doc.parts, rows: rows) : PartGrid()
+        grid = partGridEnabled ? buildPartGrid(state.doc.parts, program: pp) : PartGrid()
         if grid.on {
             if let b = device.makeBuffer(bytes: grid.cells, length: grid.cells.count * 8, options: .storageModeShared) { gridCells = b }
             if !grid.list.isEmpty, let b = device.makeBuffer(bytes: grid.list, length: grid.list.count * 4, options: .storageModeShared) { gridList = b }
@@ -537,7 +538,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let v = out.contents().load(as: SIMD4<Float>.self)
         let code = Int(v.x.rounded())
         let pt = SIMD3<Double>(Double(v.y), Double(v.z), Double(v.w))
-        if code >= 0, code < rows.count { return PickResult(kind: .part, index: rows[code], point: pt) }
+        if code >= 0, code < rows.count, rows[code] >= 0 { return PickResult(kind: .part, index: rows[code], point: pt) }
         if code == -2 { return PickResult(kind: .floor, index: nil, point: pt) }
         return PickResult(kind: .none, index: nil, point: nil)
     }
