@@ -23,6 +23,7 @@
 // 5. Anatomy: each blob named by where its centre sits in the statue's frame (height bands, sides).
 // 6. The error, both ways: the model's distance at the scan's surface points, and the scan's at the model's.
 import Foundation
+import Metal
 import simd
 
 struct Blob { var c: SIMD3<Double>; var r: SIMD3<Double>; var rot: SIMD3<Double> }
@@ -54,12 +55,30 @@ enum BlobFit {
             let c = simd_clamp(SIMD3<Int>(Int((p.x - lo.x) / cell), Int((p.y - lo.y) / cell), Int((p.z - lo.z) / cell)), .zero, n &- 1)
             return (c.z * n.y + c.y) * n.x + c.x
         }
-        func near(_ c: SIMD3<Double>, _ rad: Double) -> [Int32] {
+        // the cells near() reads: the box of cells round c, rad out each way (clamped to the grid)
+        func range(_ c: SIMD3<Double>, _ rad: Double) -> (SIMD3<Int>, SIMD3<Int>) {
             let a = simd_clamp(SIMD3<Int>(Int((c.x - rad - lo.x) / cell), Int((c.y - rad - lo.y) / cell), Int((c.z - rad - lo.z) / cell)), .zero, n &- 1)
             let b = simd_clamp(SIMD3<Int>(Int((c.x + rad - lo.x) / cell), Int((c.y + rad - lo.y) / cell), Int((c.z + rad - lo.z) / cell)), .zero, n &- 1)
+            return (a, b)
+        }
+        func near(_ c: SIMD3<Double>, _ rad: Double) -> [Int32] {
+            let (a, b) = range(c, rad)
             var out: [Int32] = []
             for z in a.z...b.z { for y in a.y...b.y { for x in a.x...b.x { out += cells[(z * n.y + y) * n.x + x] } } }
             return out
+        }
+        // the points in either of two boxes of cells, each once (the CPU's Set(old reach) union (new reach))
+        func points(_ p: (SIMD3<Int>, SIMD3<Int>), _ q: (SIMD3<Int>, SIMD3<Int>)) -> [Int32] {
+            func inside(_ x: Int, _ y: Int, _ z: Int, _ r: (SIMD3<Int>, SIMD3<Int>)) -> Bool {
+                x >= r.0.x && x <= r.1.x && y >= r.0.y && y <= r.1.y && z >= r.0.z && z <= r.1.z
+            }
+            var out: [Int32] = []
+            for z in p.0.z...p.1.z { for y in p.0.y...p.1.y { for x in p.0.x...p.1.x { out += cells[(z * n.y + y) * n.x + x] } } }
+            for z in q.0.z...q.1.z { for y in q.0.y...q.1.y { for x in q.0.x...q.1.x where !inside(x, y, z, p) { out += cells[(z * n.y + y) * n.x + x] } } }
+            return out
+        }
+        static func overlap(_ p: (SIMD3<Int>, SIMD3<Int>), _ q: (SIMD3<Int>, SIMD3<Int>)) -> Bool {
+            p.0.x <= q.1.x && q.0.x <= p.1.x && p.0.y <= q.1.y && q.0.y <= p.1.y && p.0.z <= q.1.z && q.0.z <= p.1.z
         }
     }
 
@@ -67,7 +86,14 @@ enum BlobFit {
         var blobs: [Blob]; var labels: [String]; var meanIn: Double; var p95In: Double; var meanOut: Double; var p95Out: Double; var maxIn: Double; var log: [String]
         var minR = 0.002                                      // the smallest radius the fit allowed: the scene must keep it
         var check: [(SIMD3<Double>, Double)] = []             // scan surface points and the fit's own model distance there
+        var engine = "CPU"                                    // what refined it: "GPU", or "CPU" (asked for, no GPU, or the check failed)
     }
+
+    // Where the refinement runs (12-07). gpu: batches of blobs that reach no common point, refined together on the GPU
+    // (BlobFitGPU.swift); gpuOneByOne: the GPU, one blob a batch in the CPU's own order (the self-test's like-for-like);
+    // cpu: the reference.
+    enum Engine { case cpu, gpu, gpuOneByOne }
+    static var engine: Engine = .gpu
 
     // ---------------------------------------------------------------- the fit
     // scan: a renderer whose scene holds only the scan. box: the region to sample (min, max). k: the blend.
@@ -75,8 +101,12 @@ enum BlobFit {
     // him a little bit tighter"): a thin shell of extra samples at the surface (twice as thick where the eye goes: the head,
     // the hands and the base), twice the surface points, blobs down to half the size (1 mm), and none pruned for being small
     // above that.
-    static func fit(probe: ([SIMD3<Float>]) -> [Float], box: (SIMD3<Double>, SIMD3<Double>), count: Int, k: Double, detail: Int = 1, log say: (String) -> Void) -> Report {
+    // samples: the uniform samples to start from (300,000 for a statue; the self-test's small fits use fewer: the surface
+    // helpings scale with it)
+    static func fit(probe: ([SIMD3<Float>]) -> [Float], box: (SIMD3<Double>, SIMD3<Double>), count: Int, k: Double, detail: Int = 1,
+                    samples: Int = 300_000, engine: Engine? = nil, device: MTLDevice? = nil, log say: (String) -> Void) -> Report {
         var log: [String] = []
+        let share = Double(samples) / 300_000
         func note(_ s: String) { log.append(s); say(s) }
         let T = 0.03                                          // the band round the surface where distances are matched (m)
         let dl = Double(max(detail, 1))
@@ -89,11 +119,12 @@ enum BlobFit {
         note(String(format: "blob fit: k %.4f m, band %.3f m, detail %d (smallest blob %.2f mm, strays under %.2f mm), box %.3f x %.3f x %.3f m, target %d blobs",
                     k, T, Int(dl), minR * 1000, pruneR * 1000, span.x, span.y, span.z, count))
         // 1. samples: uniform, then a second helping near the surface
-        var P: [SIMD3<Double>] = (0..<300_000).map { _ in lo + span * SIMD3(rng.uniform(), rng.uniform(), rng.uniform()) }
+        var P: [SIMD3<Double>] = (0..<samples).map { _ in lo + span * SIMD3(rng.uniform(), rng.uniform(), rng.uniform()) }
         var D = probe(P.map { SIMD3<Float>($0) }).map(Double.init)
         var extra: [SIMD3<Double>] = []
         for (p, d) in zip(P, D) where abs(d) < 0.05 { for _ in 0..<2 { extra.append(p + SIMD3(rng.uniform() - 0.5, rng.uniform() - 0.5, rng.uniform() - 0.5) * 0.02) } }
-        if extra.count > 250_000 { extra = Array(extra.prefix(250_000)) }
+        let extraCap = Int(250_000 * share)
+        if extra.count > extraCap { extra = Array(extra.prefix(extraCap)) }
         P += extra; D += probe(extra.map { SIMD3<Float>($0) }).map(Double.init)
         if detail >= 2 {                                      // a thin shell right at the surface, doubled where the eye goes
             var shell: [SIMD3<Double>] = []
@@ -101,13 +132,14 @@ enum BlobFit {
                 let n = focus(p) ? 4 * (detail - 1) : 2 * (detail - 1)
                 for _ in 0..<n { shell.append(p + SIMD3(rng.uniform() - 0.5, rng.uniform() - 0.5, rng.uniform() - 0.5) * 0.008) }
             }
-            if shell.count > 450_000 * (detail - 1) { shell = (0..<(450_000 * (detail - 1))).map { _ in shell[Int(rng.uniform() * Double(shell.count)) % shell.count] } }
+            let shellCap = Int(450_000 * share) * (detail - 1)
+            if shell.count > shellCap { shell = (0..<shellCap).map { _ in shell[Int(rng.uniform() * Double(shell.count)) % shell.count] } }
             P += shell; D += probe(shell.map { SIMD3<Float>($0) }).map(Double.init)
             note("thin shell: \(shell.count) more samples within about 1 cm of the surface (\(shell.filter(focus).count) of them at the head, hands and base)")
         }
         // surface points: near ones stepped onto the surface along the scan's gradient (twice)
         var S = P.enumerated().filter { abs(D[$0.offset]) < 0.02 }.map(\.element)
-        let sCap = 60_000 * Int(dl)
+        let sCap = Int(60_000 * share) * Int(dl)
         if S.count > sCap {
             // detail 2: the head, hands and base keep twice their share of the surface points
             let f = detail >= 2 ? S.filter(focus) : [], rest = detail >= 2 ? S.filter { !focus($0) } : S
@@ -170,11 +202,49 @@ enum BlobFit {
         var sum = [Double](repeating: 0, count: P.count)
         func term(_ e: Double) -> Double { exp2(max(min(-e / k, 60), -60)) }
         func reach(_ b: Blob) -> Double { b.r.max() + 8 * k + T }
+        func cpuSums() -> [Double] {
+            var s = [Double](repeating: 0, count: P.count)
+            for b in blobs { let R = rows(b.rot); for i in grid.near(b.c, reach(b)) { s[Int(i)] += term(dist(b, R, P[Int(i)])) } }
+            return s
+        }
+        // the GPU (BlobFitGPU.swift), unless the CPU was asked for or there's none; it holds the sums while it refines
+        let want = engine ?? BlobFit.engine
+        var gpu: BlobFitGPU? = nil
+        if want != .cpu {
+            var cellOf = [Int](repeating: 0, count: P.count)
+            for (ci, c) in grid.cells.enumerated() { for i in c { cellOf[Int(i)] = ci } }
+            gpu = BlobFitGPU(device: device ?? MTLCreateSystemDefaultDevice(), P: P, D: D, cellOf: cellOf, origin: (lo + hi) / 2, k: k, T: T, minR: minR)
+            if gpu == nil { note("the GPU fit couldn't start: the CPU refines") }
+        }
+        func gpuSums() -> Bool {
+            guard let g = gpu else { return false }
+            var cb = [[Int32]](repeating: [], count: grid.cells.count)
+            for (j, b) in blobs.enumerated() {
+                let (a, c) = grid.range(b.c, reach(b))
+                for z in a.z...c.z { for y in a.y...c.y { for x in a.x...c.x { cb[(z * grid.n.y + y) * grid.n.x + x].append(Int32(j)) } } }
+            }
+            guard g.rebuild(blobs: blobs, cellBlobs: cb) else { return false }
+            sum = g.sums()
+            return true
+        }
         func rebuildSums() {
-            sum = [Double](repeating: 0, count: P.count)
-            for b in blobs { let R = rows(b.rot); for i in grid.near(b.c, reach(b)) { sum[Int(i)] += term(dist(b, R, P[Int(i)])) } }
+            if gpu != nil, gpuSums() { return }
+            if gpu != nil { note("the GPU stopped answering: the CPU refines from here"); gpu = nil }
+            sum = cpuSums()
         }
         rebuildSums()
+        // the check at the boundary (DEPTH MODE): the GPU's sums against the CPU's, in double. A wrong sum would quietly
+        // misdirect every step after it. A sum off by a share e moves the model's distance by k log2(1 + e) ~ k e / ln 2:
+        // allowed up to 0.001 mm (float's exp2 of a deep point's -e/k ~ 50 is good to about 5e-5, i.e. 0.0002 mm at k 3 mm);
+        // past it the CPU takes over
+        let sumTol = 1e-6 * M_LN2 / k
+        if gpu != nil {
+            let c = cpuSums()
+            var worst = 0.0
+            for i in c.indices where c[i] > 1e-30 { worst = max(worst, abs(sum[i] - c[i]) / c[i]) }
+            note(String(format: "GPU check: the blend's sums at %d points against the CPU's: worst %.2e (relative; %.5f mm in the model's distance, allowed 0.001)", c.count, worst, k * log2(1 + worst) * 1000))
+            if !(worst < sumTol) { note("GPU check FAILED: the CPU refines"); gpu = nil; sum = c }
+        }
         func model(_ i: Int) -> Double { -k * log2(max(sum[i], 1e-300)) }
         // the residual a point gives, the model at f
         @inline(__always) func res(_ f: Double, _ t: Double) -> Double {
@@ -243,6 +313,160 @@ enum BlobFit {
             for i in all { sum[i] = max(sum[i] - term(dist(blobs[m], R0, P[i])), 0) + term(dist(b, R1, P[i])) }
             blobs[m] = b
         }
+        // ---- the same refinement on the GPU, many blobs at once
+        // A batch: blobs whose reach (one cell wider all round) shares no cell of the sample grid, so none reads a point
+        // another changes: refining them together is refining them one after another. Within it every blob takes the CPU's
+        // steps: rest of the blend, then up to 4 rounds of (J^T J, J^T r at x; up to 6 trials, lambda as the CPU's).
+        // the CPU's normal equations for one blob, in double: the GPU's are checked against these
+        func normalEquations(ids: [Int], rest: [Double], x: [Double]) -> ([[Double]], [Double], Double) {
+            func residuals(_ x: [Double]) -> [Double] {
+                let bb = Blob(c: SIMD3(x[0], x[1], x[2]), r: simd_max(SIMD3(x[3], x[4], x[5]), SIMD3(repeating: minR)), rot: SIMD3(x[6], x[7], x[8]))
+                let R = rows(bb.rot)
+                return ids.indices.map { j in res(-k * log2(max(rest[j] + term(dist(bb, R, P[ids[j]])), 1e-300)), D[ids[j]]) }
+            }
+            let steps = [1e-5, 1e-5, 1e-5, 1e-5, 1e-5, 1e-5, 0.02, 0.02, 0.02]
+            let r0 = residuals(x)
+            var J = [[Double]](repeating: [Double](repeating: 0, count: 9), count: r0.count)
+            for a in 0..<9 { var xa = x; xa[a] += steps[a]; let ra = residuals(xa); for j in r0.indices { J[j][a] = (ra[j] - r0[j]) / steps[a] } }
+            var A = [[Double]](repeating: [Double](repeating: 0, count: 9), count: 9), g = [Double](repeating: 0, count: 9)
+            for j in r0.indices { for a in 0..<9 { g[a] += J[j][a] * r0[j]; for c in 0..<9 { A[a][c] += J[j][a] * J[j][c] } } }
+            return (A, g, r0.reduce(0) { $0 + $1 * $1 })
+        }
+        var gpuChecked = false
+        func refineBatch(_ batch: [Int]) -> Bool {
+            guard let g = gpu else { return false }
+            var slots: [(m: Int, old: Blob, x: [Double], start: Int, end: Int)] = []
+            var pairs: [UInt32] = []
+            for m in batch {
+                let b = blobs[m]
+                let ids = grid.near(b.c, reach(b))
+                guard ids.count >= 12 else { continue }
+                var x = BlobFitGPU.numbers(b)
+                bound(&x)
+                let s = pairs.count
+                pairs += ids.map { UInt32($0) }
+                slots.append((m, b, x, s, pairs.count))
+            }
+            guard !slots.isEmpty else { return true }
+            guard g.setPairs(pairs) else { return false }
+            func chunks(_ which: [Int]) -> [SIMD4<UInt32>] { BlobFitGPU.chunks(which.map { (slot: $0, start: slots[$0].start, end: slots[$0].end) }) }
+            var packed: [SIMD4<Float>] = []
+            for s in slots { packed += g.pack(x: s.x, old: s.old) }
+            func repack(_ s: Int, _ x: [Double]) {
+                let p = g.pack(x: x, old: slots[s].old)
+                for j in 0..<BlobFitGPU.perBlob { packed[s * BlobFitGPU.perBlob + j] = p[j] }
+            }
+            let all = Array(slots.indices)
+            guard g.run(mode: 2, blobs: packed, chunks: chunks(all)) != nil else { return false }
+            var lambda = [Double](repeating: 1e-3, count: slots.count), active = [Bool](repeating: true, count: slots.count)
+            var x = slots.map(\.x)
+            for _ in 0..<4 {
+                let act = all.filter { active[$0] }
+                if act.isEmpty { break }
+                let ch = chunks(act)
+                guard let part = g.run(mode: 0, blobs: packed, chunks: ch) else { return false }
+                var A = [[[Double]]](repeating: [[Double]](repeating: [Double](repeating: 0, count: 9), count: 9), count: slots.count)
+                var gv = [[Double]](repeating: [Double](repeating: 0, count: 9), count: slots.count)
+                var c0 = [Double](repeating: 0, count: slots.count)
+                for (ci, c) in ch.enumerated() {
+                    let s = Int(c.x), o = ci * 55
+                    var t = 0
+                    for a in 0..<9 { gv[s][a] += Double(part[o + 45 + a]); for cc in a..<9 { A[s][a][cc] += Double(part[o + t]); t += 1 } }
+                    c0[s] += Double(part[o + 54])
+                }
+                for s in act { for a in 0..<9 { for cc in 0..<a { A[s][a][cc] = A[s][cc][a] } } }
+                // the stage check, once a fit: the first blob's normal equations against the CPU's own, in double
+                if !gpuChecked, let s = act.first {
+                    gpuChecked = true
+                    let ids = (slots[s].start..<slots[s].end).map { Int(pairs[$0]) }
+                    let restG = g.rest(count: pairs.count)
+                    let R0 = rows(slots[s].old.rot)
+                    let rest = ids.map { i in max(sum[i] - term(dist(slots[s].old, R0, P[i])), 0) }
+                    // the rest's error against the point's whole sum: what moves the model's distance (by k log2(1 + it)).
+                    // Not against the rest alone: deep inside a blob its own term is up to 2^60 and the rest a sliver of
+                    // the sum, so float's rounding of that term (a few parts in a million) dwarfs the sliver, and moves the
+                    // distance by about 0.00002 mm (12-07: the first check measured it that way and failed a good fit)
+                    var restWorst = 0.0
+                    for (j, i) in ids.enumerated() where sum[i] > 1e-30 { restWorst = max(restWorst, abs(Double(restG[slots[s].start + j]) - rest[j]) / sum[i]) }
+                    let (Ac, gc, cc) = normalEquations(ids: ids, rest: rest, x: x[s])
+                    var aw = 0.0, gw = 0.0
+                    let aScale = (0..<9).map { A[s][$0][$0] }.max() ?? 1, gScale = gc.map { abs($0) }.max() ?? 1
+                    for a in 0..<9 { gw = max(gw, abs(gv[s][a] - gc[a]) / max(gScale, 1e-30)); for b in 0..<9 { aw = max(aw, abs(A[s][a][b] - Ac[a][b]) / max(aScale, 1e-30)) } }
+                    let cw = abs(c0[s] - cc) / max(cc, 1e-30)
+                    note(String(format: "GPU check: one blob's step (%d points) against the CPU's: the rest of the blend %.1e (of the whole sum), J^T J %.1e, J^T r %.1e, the cost %.1e (relative)", ids.count, restWorst, aw, gw, cw))
+                    if !(restWorst < sumTol && aw < 2e-2 && gw < 2e-2 && cw < 1e-3) { note("GPU check FAILED: the CPU refines"); return false }
+                }
+                var improved = [Bool](repeating: false, count: slots.count)
+                var trialing = act
+                var xn = x
+                for _ in 0..<6 {
+                    var cand: [Int] = []
+                    for s in trialing {
+                        var M = A[s]
+                        for a in 0..<9 { M[a][a] += lambda[s] * (A[s][a][a] + 1e-12) + 1e-12 }
+                        guard let d = solve9(M, gv[s].map { -$0 }) else { lambda[s] *= 10; continue }
+                        var t = zip(x[s], d).map { $0 + $1 }
+                        bound(&t)
+                        xn[s] = t
+                        repack(s, t)
+                        cand.append(s)
+                    }
+                    if !cand.isEmpty {
+                        let cc = chunks(cand)
+                        guard let part = g.run(mode: 1, blobs: packed, chunks: cc) else { return false }
+                        var cn = [Double](repeating: 0, count: slots.count)
+                        for (ci, c) in cc.enumerated() { cn[Int(c.x)] += Double(part[ci]) }
+                        for s in cand {
+                            if cn[s] < c0[s] { x[s] = xn[s]; c0[s] = cn[s]; lambda[s] = max(lambda[s] / 3, 1e-9); improved[s] = true }
+                            else { lambda[s] *= 8 }
+                        }
+                    }
+                    trialing = trialing.filter { !improved[$0] }
+                    if trialing.isEmpty { break }
+                }
+                for s in act { repack(s, x[s]); if !improved[s] { active[s] = false } }
+            }
+            // the sums: each blob's old self out and new self in over both its reaches, in rounds whose reaches share no cell
+            let news: [Blob] = x.map { Blob(c: SIMD3($0[0], $0[1], $0[2]), r: SIMD3($0[3], $0[4], $0[5]), rot: SIMD3($0[6], $0[7], $0[8])) }
+            let boxes = slots.indices.map { s in (grid.range(slots[s].old.c, reach(slots[s].old)), grid.range(news[s].c, reach(news[s]))) }
+            var left = Array(slots.indices)
+            while !left.isEmpty {
+                var round: [Int] = [], later: [Int] = []
+                for s in left {
+                    let clash = round.contains { t in BlobFit.Grid.overlap(boxes[s].0, boxes[t].0) || BlobFit.Grid.overlap(boxes[s].0, boxes[t].1) ||
+                                                      BlobFit.Grid.overlap(boxes[s].1, boxes[t].0) || BlobFit.Grid.overlap(boxes[s].1, boxes[t].1) }
+                    if clash { later.append(s) } else { round.append(s) }
+                }
+                var up: [UInt32] = [], ranges: [(slot: Int, start: Int, end: Int)] = []
+                for s in round { let st = up.count; up += grid.points(boxes[s].0, boxes[s].1).map { UInt32($0) }; ranges.append((s, st, up.count)) }
+                guard g.setPairs(up), g.run(mode: 3, blobs: packed, chunks: BlobFitGPU.chunks(ranges)) != nil else { return false }
+                left = later
+            }
+            for s in slots.indices { blobs[slots[s].m] = news[s] }
+            return true
+        }
+        func gpuPass(_ order: [Int]) -> Bool {
+            var batches: [[Int]] = []
+            if want == .gpuOneByOne { batches = order.map { [$0] } } else {
+                var occ: [[Bool]] = []
+                let nc = grid.cells.count
+                for m in order {
+                    let (a0, b0) = grid.range(blobs[m].c, reach(blobs[m]))
+                    let a = simd_max(a0 &- 1, .zero), b = simd_min(b0 &+ 1, grid.n &- 1)
+                    func free(_ o: [Bool]) -> Bool {
+                        for z in a.z...b.z { for y in a.y...b.y { for x in a.x...b.x where o[(z * grid.n.y + y) * grid.n.x + x] { return false } } }
+                        return true
+                    }
+                    var at = occ.firstIndex(where: free)
+                    if at == nil { occ.append([Bool](repeating: false, count: nc)); batches.append([]); at = occ.count - 1 }
+                    for z in a.z...b.z { for y in a.y...b.y { for x in a.x...b.x { occ[at!][(z * grid.n.y + y) * grid.n.x + x] = true } } }
+                    batches[at!].append(m)
+                }
+            }
+            for bt in batches { guard refineBatch(bt) else { return false } }
+            return true
+        }
+
         func error() -> (Double, Double, Double) {
             // the model's distance at the scan's surface points (0 would be perfect)
             var e: [Double] = []
@@ -254,7 +478,20 @@ enum BlobFit {
             e.sort()
             return (e.reduce(0, +) / Double(max(e.count, 1)), e[min(Int(Double(e.count) * 0.95), e.count - 1)], e.last ?? 0)
         }
-        func pass(_ n: Int) { for _ in 0..<n { for m in blobs.indices.shuffled(using: &rng) { refine(m) }; rebuildSums() } }
+        func pass(_ n: Int) {
+            for _ in 0..<n {
+                let order = blobs.indices.shuffled(using: &rng)            // the same random draws either way
+                if gpu != nil {
+                    let before = blobs
+                    if !gpuPass(order) {                                  // a failed check or a GPU error: this pass again, on the CPU
+                        note("the GPU refinement stopped: the CPU refines from here"); gpu = nil
+                        blobs = before; sum = cpuSums()
+                        for m in order { refine(m) }
+                    }
+                } else { for m in order { refine(m) } }
+                rebuildSums()
+            }
+        }
         pass(4)
         var (mean, p95, mx) = error()
         note(String(format: "refined: %d blobs, surface error mean %.2f mm, 95%% under %.2f mm, worst %.1f mm", blobs.count, mean * 1000, p95 * 1000, mx * 1000))
@@ -316,6 +553,8 @@ enum BlobFit {
             check = pick.indices.map { (pick[$0], -k * log2(max(s2[$0], 1e-300))) }
         }
         var rep = Report(blobs: blobs, labels: anatomy(blobs, box: box), meanIn: mean, p95In: p95, meanOut: meanOut, p95Out: p95Out, maxIn: mx, log: log)
+        rep.engine = gpu != nil ? "GPU" : "CPU"
+        if let g = gpu { rep.log.append("GPU: \(g.dispatches) jobs"); say("GPU: \(g.dispatches) jobs") }
         rep.minR = minR
         rep.check = check
         return rep

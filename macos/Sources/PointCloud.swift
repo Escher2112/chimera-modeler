@@ -179,19 +179,30 @@ final class KDTree {
             if k <= j { hi = j } else if k >= i { lo = i } else { return }
         }
     }
-    // the nearest point: (index, squared distance)
-    func nearest(_ q: SIMD3<Float>) -> (Int, Float) {
+    // the nearest point: (index, squared distance). Each range on the stack carries how far q is from its region (rd, the
+    // squared distance, and the offset along each axis), so a range wholly farther than the best so far is skipped when it
+    // comes off the stack (Arya & Mount's incremental distance; 12-07). Before, only the one splitting plane was tested,
+    // and a query far from the cloud (most of a coarse grid) walked nearly the whole tree: the bunny's coarse grid took 12 s.
+    // Same answer as before, ties included: a range is skipped only when nothing in it can be strictly nearer.
+    // hint: a point likely near q (the previous query's answer, walking a row of a grid): its distance bounds the search
+    // from the start. The answer is the same with or without it, bar which of two equally near points is named.
+    func nearest(_ q: SIMD3<Float>, hint: Int = -1) -> (Int, Float) {
         var best = -1, bd = Float.infinity
-        var stack: [(Int, Int)] = [(0, p.count)]
+        if hint >= 0 && hint < p.count { best = hint; bd = simd_distance_squared(q, p[hint]) * (1 + 1e-6) + 1e-30 }
+        var stack: [(Int, Int, Float, SIMD3<Float>)] = [(0, p.count, 0, .zero)]
         stack.reserveCapacity(64)
-        while let (lo, hi) = stack.popLast() {
-            guard hi > lo else { continue }
+        while let (lo, hi, rd, off) = stack.popLast() {
+            guard hi > lo, rd < bd else { continue }
             let mid = (lo + hi) / 2, i = Int(idx[mid]), d2 = simd_distance_squared(q, p[i])
             if d2 < bd { bd = d2; best = i }
             let ax = Int(axis[mid]), diff = q[ax] - p[i][ax]
             let (near, far) = diff < 0 ? ((lo, mid), (mid + 1, hi)) : ((mid + 1, hi), (lo, mid))
-            if diff * diff < bd { stack.append(far) }
-            stack.append(near)
+            // the far side's region begins at the splitting plane: along this axis q is |diff| from it (never less than
+            // from the whole range, whose edge on that side is farther still)
+            var o2 = off; o2[ax] = diff
+            let rd2 = rd - off[ax] * off[ax] + diff * diff
+            if rd2 < bd { stack.append((far.0, far.1, rd2, o2)) }
+            stack.append((near.0, near.1, rd, off))
         }
         return (best, bd)
     }
@@ -388,12 +399,19 @@ enum CloudClean {
 enum CloudBaker {
     static var smoothing: Float = 1.5            // h = this x the point spacing
     static let version = 2                       // bump when the field's maths changes (2: the curvature bias averaged out)
+    static var useGPU = true                     // the bricks on the GPU (cloudBakeKernel); false = the CPU path, the reference
 
+    // gpu: nil = useGPU. compact: false hands back the bake as made (every kept brick full), for the self-test's comparison.
     static func bake(_ cloud0: PointCloud.Cloud, resolution: Int, key: String, device: MTLDevice, log: ((String) -> Void)? = nil,
+                     gpu: Bool? = nil, compact: Bool = true,
                      progress: (Double, String) -> Void = { _, _ in }) throws -> MeshVolume {
+        let t0 = Date()
+        var times: [String] = []
+        func lap(_ what: String) { times.append(String(format: "%@ %.1f s", what, Date().timeIntervalSince(t0))) }
         progress(0.01, "cleaning the points")
         let (c, rep) = CloudClean.clean(cloud0, normalK: min(64, max(12, Int(12 * (smoothing / 1.5) * (smoothing / 1.5)))), log: log)
         guard let nrm = c.normals, c.points.count >= 50 else { throw MeshError.empty }
+        lap("cleaned")
         let pts = c.points, t = KDTree(pts)
         var lo = SIMD3<Float>(repeating: .infinity), hi = -lo
         for q in pts { lo = simd_min(lo, q); hi = simd_max(hi, q) }
@@ -401,10 +419,11 @@ enum CloudBaker {
         let B = grid.bricks, cell = grid.cell
         let h = max(smoothing * rep.spacing, 0.5 * cell), r = 3 * h
         // the field at a point, in cells: IMLS within 3h, else the nearest point's distance signed by its normal
-        func far(_ q: SIMD3<Float>) -> Float {
-            let (i, d2) = t.nearest(q)
+        func far(_ q: SIMD3<Float>) -> Float { far(q, hint: -1).0 }
+        func far(_ q: SIMD3<Float>, hint: Int) -> (Float, Int) {
+            let (i, d2) = t.nearest(q, hint: hint)
             let d = d2.squareRoot()
-            return (simd_dot(q - pts[i], nrm[i]) < 0 ? -d : d) / cell
+            return ((simd_dot(q - pts[i], nrm[i]) < 0 ? -d : d) / cell, i)
         }
         // Two estimates with opposite curvature bias, averaged (12-07): f1 = the weighted distances to each point's own plane,
         // which on a surface curving away by kappa reads -kappa <rho^2> / 2 at the true surface (the surface lands outside on
@@ -436,7 +455,11 @@ enum CloudBaker {
         var coarse = [Float](repeating: 0, count: nCo)
         coarse.withUnsafeMutableBufferPointer { cb in
             DispatchQueue.concurrentPerform(iterations: nz) { z in
-                for y in 0..<ny { for x in 0..<nx { cb[(z * ny + y) * nx + x] = far(grid.gridMin + SIMD3(Float(x), Float(y), Float(z)) * 8 * cell) } }
+                var hint = -1
+                for y in 0..<ny { for x in 0..<nx {
+                    let (v, i) = far(grid.gridMin + SIMD3(Float(x), Float(y), Float(z)) * 8 * cell, hint: hint)
+                    cb[(z * ny + y) * nx + x] = v; hint = i
+                } }
             }
         }
         progress(0.3, "finding the surface")
@@ -444,9 +467,11 @@ enum CloudBaker {
         var nearFlag = [Bool](repeating: false, count: nB)
         nearFlag.withUnsafeMutableBufferPointer { nf in
             DispatchQueue.concurrentPerform(iterations: bz) { z in
+                var hint = -1
                 for y in 0..<by { for x in 0..<bx {
                     let b = (z * by + y) * bx + x
-                    let cd = far(grid.gridMin + (SIMD3(Float(x), Float(y), Float(z)) + 0.5) * 8 * cell)
+                    let (cd, hi) = far(grid.gridMin + (SIMD3(Float(x), Float(y), Float(z)) + 0.5) * 8 * cell, hint: hint)
+                    hint = hi
                     var isNear = abs(cd) <= reach
                     if !isNear {
                         var pos = false, neg = false
@@ -458,7 +483,11 @@ enum CloudBaker {
             }
         }
         let list = (0..<nB).filter { nearFlag[$0] }
-        let need = Int64(list.count) * 1458 * 2 + Int64(nB) * 8 + Int64(nCo) * 2
+        lap("coarse grid")
+        let onGPU = gpu ?? useGPU
+        // the GPU's own copies: the points and normals (32 bytes each), the hash table (8 per bucket, 2+ buckets a point), the list
+        let gpuBytes = onGPU ? Int64(pts.count) * 32 + Int64(hashSize(pts.count)) * 8 + Int64(list.count) * 4 : 0
+        let need = Int64(list.count) * 1458 * 2 + Int64(nB) * 8 + Int64(nCo) * 2 + gpuBytes
         if need > MemoryGovernor.jobBudget() {
             throw MeshError.format("Too fine for the memory free now: \(list.count) bricks need \(MemoryGovernor.gb(need)), the budget is \(MemoryGovernor.gb(MemoryGovernor.jobBudget())). Pick a lower resolution.")
         }
@@ -470,12 +499,37 @@ enum CloudBaker {
         for (k, b) in list.enumerated() { ix[b] = BrickCode.entry(level: 0, unit: k * 27) }
         let ch = coarseH.contents().bindMemory(to: Float16.self, capacity: nCo)
         for i in 0..<nCo { ch[i] = Float16(max(-60000, min(60000, coarse[i]))) }
-        // every point of every kept brick: the points within reach of the brick gathered once, then 729 sums over them
         let bh = brickBuf.contents().bindMemory(to: Float16.self, capacity: max(list.count, 1) * 729)
+        var gpuDone = false, filled = 0
+        if onGPU {
+            // the GPU's pass; the few points whose nearest lies past the rings it searched come back NaN and are done here
+            let reachWorld = (reach + 4 * Float(3).squareRoot()) * cell
+            gpuDone = try gpuBricks(pts: pts, nrm: nrm, grid: grid, h: h, r: r, reachWorld: reachWorld, list: list, out: brickBuf,
+                                    device: device, progress: progress)
+            if gpuDone {
+                let fills = ManagedAtomicCounter()
+                DispatchQueue.concurrentPerform(iterations: (list.count + 255) / 256) { c in
+                    var n = 0
+                    for k in (c * 256)..<min(list.count, (c + 1) * 256) {
+                        let b = list[k]
+                        let corner = SIMD3<Float>(Float(b % bx), Float((b / bx) % by), Float(b / (bx * by))) * 8
+                        for l in 0..<729 where bh[k * 729 + l].isNaN {
+                            let q = grid.gridMin + (corner + SIMD3(Float(l % 9), Float((l / 9) % 9), Float(l / 81))) * cell
+                            bh[k * 729 + l] = Float16(max(-60000, min(60000, far(q))))
+                            n += 1
+                        }
+                    }
+                    if n > 0 { _ = fills.add(n) }
+                }
+                filled = fills.add(0)
+            }
+        }
+        lap(gpuDone ? "bricks (GPU)" : "bricks (CPU)")
+        // the CPU path: every point of every kept brick, the points within reach of the brick gathered once, then 729 sums
         let chunk = 256
         let nChunks = (list.count + chunk - 1) / chunk
         let doneCount = ManagedAtomicCounter()
-        DispatchQueue.concurrentPerform(iterations: nChunks) { c in
+        if !gpuDone { DispatchQueue.concurrentPerform(iterations: nChunks) { c in
             if MemoryGovernor.low { return }
             for k in (c * chunk)..<min(list.count, (c + 1) * chunk) {
                 let b = list[k]
@@ -490,16 +544,94 @@ enum CloudBaker {
             }
             let d = doneCount.add(1)
             if d % 64 == 0 { progress(0.35 + 0.6 * Double(d) / Double(max(nChunks, 1)), "\(list.count) surface bricks") }
-        }
+        } }
         if MemoryGovernor.low { throw MeshError.format("Stopped: the Mac is low on memory") }
         let full = MeshVolume(key: key, resolution: resolution, grid: grid, triangles: pts.count, brickCount: list.count,
                               index: indexBuf, coarse: coarseH, bricks: brickBuf)
         progress(0.97, "storing it adaptively")
-        let v = full.compacted(device: device)?.volume ?? full
-        log?(String(format: "cloud baked at %d: %d points (%d strays out%@), spacing %.4f, h %.4f, %d of %d bricks kept, %@",
+        let v = compact ? (full.compacted(device: device)?.volume ?? full) : full
+        lap("stored")
+        log?(String(format: "cloud baked at %d: %d points (%d strays out%@), spacing %.4f, h %.4f, %d of %d bricks kept, %@; %@%@",
                     resolution, pts.count, rep.dropped, rep.normalsMade ? ", normals made" : ", normals from the file", rep.spacing, h,
-                    list.count, nB, MemoryGovernor.gb(Int64(v.bytes))))
+                    list.count, nB, MemoryGovernor.gb(Int64(v.bytes)), times.joined(separator: ", "),
+                    gpuDone ? ", \(filled) far points finished on the CPU" : ""))
         return v
+    }
+
+    // ------------------------------------------------------------------------------------------ the GPU's pass
+    // Must match `struct CloudParams` in Shaders.metal.
+    struct CloudParams { var g = SIMD4<Float>.zero; var h = SIMD4<Float>.zero; var a = SIMD4<Int32>.zero; var dims = SIMD4<Int32>.zero }
+    // the hash table's size: a power of two, at least twice the points
+    static func hashSize(_ n: Int) -> Int { var t = 1024; while t < 2 * n { t <<= 1 }; return t }
+    static func bucket(_ c: SIMD3<Int32>, _ mask: UInt32) -> UInt32 {
+        ((UInt32(bitPattern: c.x) &* 73856093) ^ (UInt32(bitPattern: c.y) &* 19349663) ^ (UInt32(bitPattern: c.z) &* 83492791)) & mask
+    }
+
+    // Every point of every kept brick into `out` (half, in cells), as the CPU path would. False: no GPU (the CPU does it).
+    static func gpuBricks(pts: [SIMD3<Float>], nrm: [SIMD3<Float>], grid: MeshGrid, h: Float, r: Float, reachWorld: Float,
+                          list: [Int], out: MTLBuffer, device: MTLDevice, progress: (Double, String) -> Void) throws -> Bool {
+        guard !list.isEmpty else { return true }
+        guard list.count * 729 < Int(Int32.max),
+              let lib = device.makeDefaultLibrary(), let fn = lib.makeFunction(name: "cloudBakeKernel"),
+              let pipe = try? device.makeComputePipelineState(function: fn), let queue = device.makeCommandQueue() else { return false }
+        // the points sorted into buckets by their cell (1.02 r a side, from the grid's corner): a counting sort
+        let hc = 1.02 * r, inv = 1 / hc
+        let T = hashSize(pts.count), mask = UInt32(T - 1)
+        let n = pts.count
+        var key = [UInt32](repeating: 0, count: n)
+        var count = [UInt32](repeating: 0, count: T + 1)
+        for i in 0..<n {
+            let rel = pts[i] - grid.gridMin
+            let c = SIMD3<Int32>(Int32((rel.x * inv).rounded(.down)), Int32((rel.y * inv).rounded(.down)), Int32((rel.z * inv).rounded(.down)))
+            key[i] = bucket(c, mask)
+            count[Int(key[i]) + 1] += 1
+        }
+        for i in 0..<T { count[i + 1] += count[i] }
+        guard let pBuf = device.makeBuffer(length: n * 16, options: .storageModeShared),
+              let nBuf = device.makeBuffer(length: n * 16, options: .storageModeShared),
+              let tBuf = device.makeBuffer(length: T * 8, options: .storageModeShared),
+              let lBuf = device.makeBuffer(length: list.count * 4, options: .storageModeShared) else { return false }
+        let pp = pBuf.contents().bindMemory(to: SIMD4<Float>.self, capacity: n), np = nBuf.contents().bindMemory(to: SIMD4<Float>.self, capacity: n)
+        let tp = tBuf.contents().bindMemory(to: SIMD2<UInt32>.self, capacity: T)
+        for b in 0..<T { tp[b] = SIMD2(count[b], count[b + 1]) }
+        var at = count
+        for i in 0..<n {
+            let s = Int(at[Int(key[i])]); at[Int(key[i])] += 1
+            let rel = pts[i] - grid.gridMin
+            pp[s] = SIMD4(rel.x, rel.y, rel.z, 0); np[s] = SIMD4(nrm[i].x, nrm[i].y, nrm[i].z, 0)
+        }
+        let lp = lBuf.contents().bindMemory(to: UInt32.self, capacity: list.count)
+        for (k, b) in list.enumerated() { lp[k] = UInt32(b) }
+        // rings of cells searched for a nearest point: enough to cover the kept zone, at most 6 (past that the CPU)
+        let rings = min(6, Int((reachWorld / hc).rounded(.up)) + 1)
+        let B = grid.bricks, total = list.count * 729
+        var first = 0, chunk = 65536
+        while first < total {
+            if MemoryGovernor.low { throw MeshError.format("Stopped: the Mac is low on memory") }
+            let m = min(chunk, total - first)
+            guard let cmd = queue.makeCommandBuffer(), let enc = cmd.makeComputeCommandEncoder() else { throw MeshError.gpu("no command buffer") }
+            var p = CloudParams(g: SIMD4(grid.cell, 1 / (h * h), r * r, hc), h: SIMD4(inv, 0, 0, 0),
+                                a: SIMD4(Int32(m), Int32(first), Int32(bitPattern: mask), Int32(rings)), dims: SIMD4(B.x, B.y, B.z, 0))
+            enc.setComputePipelineState(pipe)
+            enc.setBuffer(pBuf, offset: 0, index: 0)
+            enc.setBuffer(nBuf, offset: 0, index: 1)
+            enc.setBuffer(tBuf, offset: 0, index: 2)
+            enc.setBytes(&p, length: MemoryLayout<CloudParams>.stride, index: 3)
+            enc.setBuffer(lBuf, offset: 0, index: 4)
+            enc.setBuffer(out, offset: 0, index: 5)
+            enc.dispatchThreads(MTLSize(width: m, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+            enc.endEncoding()
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            if let e = cmd.error { throw MeshError.gpu(e.localizedDescription) }
+            // short jobs (about 40 ms each, a breath between) so the Mac stays usable, as the mesh bake does
+            let ms = max((cmd.gpuEndTime - cmd.gpuStartTime) * 1000, 0.05)
+            chunk = max(4096, min(16 << 20, Int(Double(m) * 40 / ms)))
+            first += m
+            progress(0.35 + 0.6 * Double(first) / Double(total), "\(list.count) surface bricks (GPU)")
+            usleep(2000)
+        }
+        return true
     }
 }
 

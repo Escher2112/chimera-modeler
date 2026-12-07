@@ -59,6 +59,37 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-07 18:30: CLOUDS AND THE BLOB FIT ON THE GPU (his 18:00 "anything you can move to GPU and make it fast, let's go").**
+- THE CLOUD BAKE (Shaders.metal cloudBakeKernel, CloudBaker.gpuBricks): the field at every point of every kept brick on the
+  GPU, the CPU's maths exactly (IMLS + mean plane within 3h; else the nearest point signed by its normal, found ring by ring
+  of cells, stopping once nothing unseen can be nearer). The points sit in a spatial hash, cells 1.02 x 3h (so a point within
+  3h of q is always in q's cell or a neighbour, even when a cell edge rounds differently on the GPU); a bucket two cells share
+  is read once (else its points would be summed twice). NaN where the nearest lies past the 6 rings searched: the CPU fills
+  those. CloudBaker.useGPU (default on); bake(gpu:compact:) for the check. Also the k-d tree's nearest point now prunes by
+  each range's whole box (Arya & Mount; was one plane: far queries walked the whole tree), with a row hint. THE BUNNY CLOUD
+  AT 1024: 75 s -> 6.5 s (bricks 1.3 s on the GPU; the coarse grid, still the CPU's nearest point, 4.7 s), peak 0.71 GB.
+  Self-test: GPU vs CPU over all 7.7 million values of the sphere bake: 9 outside half's rounding (allowed 76: a point on the
+  3h edge to float rounding, summed on one side only), worst 0.041 cells; the tree's nearest = brute force at 2,000 places
+  (out to 3x the cloud's size; with and without a hint).
+- THE BLOB FIT (BlobFitGPU.swift + blobFitKernel / blobSumKernel; BlobFit.fit(engine:), BlobFit.engine default .gpu):
+  refinement in BATCHES of blobs whose reach (one sample-grid cell wider all round) shares no cell, so no blob reads a point
+  another changes: together = one after another. Each blob takes the CPU's own Levenberg-Marquardt steps (the GPU makes the
+  rest of the blend, J^T J / J^T r / cost by the same finite steps, trial costs, the sum updates; the CPU solves the 9 x 9s
+  and accepts / rejects with the same lambdas); sums rebuilt per point in blob order (deterministic; no atomics). Updates go
+  in rounds whose old-or-new reaches share no cell. FAILS CLOSED: every GPU fit checks its sums and its first blob's step
+  against the CPU in double (allowed: 0.001 mm in the model's distance for the sums and the rest; 2% for J^T J, J^T r;
+  0.1% the cost) and hands the fit to the CPU if not; a GPU error mid-pass redoes that pass on the CPU. Self-test (a small
+  figure, 30 blobs): CPU 0.368 / 1.829 mm, GPU one-by-one 0.371 / 1.850, GPU batches 0.371 / 1.850 (mean / 95%).
+  The first version of the rest check measured the error against the rest alone and failed a good fit (deep in a blob the
+  rest is a sliver of a 2^60 sum): it now measures against the whole sum, which is what moves the surface.
+  THE BUNNY CLOUD, 800 asked (--blob-david bunny-cloud.json out.json 800 [--fit-engine cpu|gpu|one]): 1,009 s -> 71 s
+  (batches; 117,694 GPU jobs: the time is now mostly round trips, the next lever is more work per job), peak 0.92 GB, 346
+  blobs; against the cloud mean 0.72 / 95% 2.00 mm (CPU 0.68 / 1.88); against the ORIGINAL mesh scan mean |d| 0.79 / 95%
+  2.05 mm (CPU fit 0.76 / 1.93). GPU one blob at a time in the CPU's own order: 190 s, 0.73 / 2.09: so batching costs
+  nothing; the fit is chaotic (float vs double flips early accept / reject calls; after the first pass the GPU stood at a
+  mean of 1.6 mm, the CPU at 6.4, and the CPU still finished lower). One CPU sample can't say whether its 5% edge is luck.
+  NOT YET: the cloud's coarse grid (4 s, CPU nearest point); more work per GPU job; the carving rounds on a cloud.
+  Self-test 238/238 (installed copy too).
 **2026-12-07 15:20: POINT CLOUDS (PointCloud.swift; self-test 235/235).** His path, step 2: clouds to blobby blobbies with no
 mesh in between. Import Mesh... takes points too: PLY with points only (text or binary LE; normals kept when present), and
 .xyz .txt .csv .pts (x y z [nx ny nz]). Cleaning: strays out by the 8-nearest mean distance against a ROBUST cut (median + 6

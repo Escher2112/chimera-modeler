@@ -2441,3 +2441,186 @@ kernel void meshBakeKernel(device const float4* nodes [[buffer(0)]], device cons
   if (B.a.x == 0) outF[id] = s;
   else outH[id] = half(clamp(s, -60000.0, 60000.0));
 }
+
+// ============================================================================ point clouds on the GPU (PointCloud.swift)
+// The cloud bake's field at every point of every kept brick (2026-12-07, his "anything you can move to GPU, let's go").
+// The same maths as CloudBaker's CPU path, which the self-test holds this to: within r = 3h, the mean of the IMLS distance
+// (f1) and the distance to the weighted mean plane (f2); with no point within r, the nearest point's distance signed by its
+// normal. The points come sorted into a spatial hash (cells of 1.02 r, so every point within r of q lies in q's cell or a
+// neighbour, even when a cell edge rounds differently here than on the CPU); a bucket two cells share is read once.
+// Output in cells, as half; NaN where the nearest point lies beyond the rings searched (the CPU fills those in).
+// MUST MATCH struct CloudParams in PointCloud.swift.
+struct CloudParams {
+  float4 g;      // x cell (world), y 1 / h^2, z r^2, w hash cell (world)
+  float4 h;      // x 1 / hash cell
+  int4 a;        // x count, y first, z hash table mask, w most rings for the nearest point
+  int4 dims;     // bricks along x, y, z
+};
+
+static inline uint cloudBucket(int3 c, uint mask) {
+  return ((uint(c.x) * 73856093u) ^ (uint(c.y) * 19349663u) ^ (uint(c.z) * 83492791u)) & mask;
+}
+
+kernel void cloudBakeKernel(device const float4* pts [[buffer(0)]], device const float4* nrm [[buffer(1)]],
+                            device const uint2* table [[buffer(2)]], constant CloudParams& C [[buffer(3)]],
+                            device const uint* list [[buffer(4)]], device half* out [[buffer(5)]],
+                            uint gid [[thread_position_in_grid]]) {
+  if (int(gid) >= C.a.x) return;
+  uint id = gid + uint(C.a.y);
+  uint bx = uint(C.dims.x), by = uint(C.dims.y);
+  uint k = id / 729u, l = id % 729u;
+  uint b = list[k];
+  float3 cp = float3(float(b % bx), float((b / bx) % by), float(b / (bx * by))) * 8.0
+            + float3(float(l % 9u), float((l / 9u) % 9u), float(l / 81u));
+  float3 q = cp * C.g.x;                              // world units, from the grid's corner (the points are too)
+  int3 qc = int3(floor(q * C.h.x));
+  uint mask = uint(C.a.z);
+  // near: every point within r, each bucket once
+  uint seen[27];
+  int ns = 0;
+  float sw = 0.0, sf = 0.0;
+  float3 sd = float3(0.0), sn = float3(0.0);
+  for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+    uint bk = cloudBucket(qc + int3(dx, dy, dz), mask);
+    bool dup = false;
+    for (int i = 0; i < ns; i++) { if (seen[i] == bk) { dup = true; break; } }
+    if (dup) continue;
+    seen[ns++] = bk;
+    uint2 se = table[bk];
+    for (uint j = se.x; j < se.y; j++) {
+      float3 d = q - pts[j].xyz;
+      float d2 = dot(d, d);
+      if (d2 > C.g.z) continue;
+      float w = precise::exp(-d2 * C.g.y);
+      float3 n = nrm[j].xyz;
+      sw += w; sf += w * dot(d, n); sd += w * d; sn += w * n;
+    }
+  }
+  if (sw > 1e-12) {
+    float f1 = sf / sw, ln = length(sn);
+    float f2 = ln > 1e-9 ? dot(sd / sw, sn / ln) : f1;   // = (q - weighted centroid) . mean normal
+    out[id] = half(clamp(0.5 * (f1 + f2) / C.g.x, -60000.0, 60000.0));
+    return;
+  }
+  // far: the nearest point, ring by ring of cells; after ring k nothing unseen is nearer than k cells (less a margin for
+  // a cell edge that rounds differently), so stop once the best is that near
+  float best = INFINITY;
+  uint bi = 0xffffffffu;
+  bool sure = false;
+  for (int ring = 0; ring <= C.a.w; ring++) {
+    for (int dz = -ring; dz <= ring; dz++) for (int dy = -ring; dy <= ring; dy++) for (int dx = -ring; dx <= ring; dx++) {
+      if (max(max(abs(dx), abs(dy)), abs(dz)) != ring) continue;
+      uint2 se = table[cloudBucket(qc + int3(dx, dy, dz), mask)];
+      for (uint j = se.x; j < se.y; j++) {
+        float3 d = q - pts[j].xyz;
+        float d2 = dot(d, d);
+        if (d2 < best) { best = d2; bi = j; }
+      }
+    }
+    float reach = float(ring) * C.g.w * 0.99;
+    if (bi != 0xffffffffu && best <= reach * reach) { sure = true; break; }
+  }
+  if (!sure) { out[id] = as_type<half>(ushort(0x7E00)); return; }
+  float dd = sqrt(best);
+  out[id] = half(clamp((dot(q - pts[bi].xyz, nrm[bi].xyz) < 0.0 ? -dd : dd) / C.g.x, -60000.0, 60000.0));
+}
+
+// ============================================================================ the blob fit on the GPU (BlobFitGPU.swift)
+// BlobFit's Levenberg-Marquardt refinement, many blobs at once (2026-12-07): the blobs of one batch reach no common
+// sample point, so refining them together is the same as refining them one after another. The maths is BlobFit's, line
+// for line, in float (the CPU's is double; the fit checks the two agree on its first batch, and falls back to the CPU if
+// not). MUST MATCH struct Params in BlobFitGPU.swift.
+struct FitParams {
+  float4 a;   // x k (the blend), y T (the band), z the smallest radius, w the step for centre and radii (1e-5 m)
+  float4 b;   // x the step for the turns (0.02)
+  int4 m;     // x mode (0 normal equations, 1 cost, 2 the rest of the blend, 3 update the sums), y chunks (or points)
+};
+
+// the renderer's ellipsoid (BlobFit.dist): v from the centre, the turn as three columns, r the radii
+static inline float fitDist(float3 v, float4 c0, float4 c1, float4 c2, float3 r) {
+  float3 q = float3(dot(c0.xyz, v), dot(c1.xyz, v), dot(c2.xyz, v));
+  r = max(r, float3(1e-4));
+  float k0 = length(q / r), k1 = length(q / (r * r));
+  return k1 < 1e-9 ? -min(min(r.x, r.y), r.z) : k0 * (k0 - 1.0) / k1;
+}
+static inline float fitTerm(float e, float k) { return exp2(clamp(-e / k, -60.0f, 60.0f)); }
+static inline float fitRes(float f, float t, float T) {
+  if (abs(t) < T) return f - t;
+  if (t >= T) return 0.5 * max(0.0f, T - f);
+  return 0.5 * max(0.0f, f + T);
+}
+static inline float fitResAt(float3 v, float rs, float t, device const float4* M, float3 r, float k, float T) {
+  return fitRes(-k * log2(max(rs + fitTerm(fitDist(v, M[0], M[1], M[2], r), k), 1e-30f)), t, T);
+}
+
+// One threadgroup (32 threads, one SIMD group) per chunk of up to 1024 (point, blob) pairs. A blob is 19 float4:
+// [0] centre, [1] radii, [2..13] four turns as columns (as is, then + the step about x, y, z), [14] the old centre,
+// [15] the old radii, [16..18] the old turn. Points: xyz from the fit's middle, w the scan's distance there.
+// Mode 0 writes 55 sums a chunk (the upper triangle of J^T J row by row, J^T r, then the cost), mode 1 the cost.
+kernel void blobFitKernel(device const float4* P [[buffer(0)]], device float* sum [[buffer(1)]],
+                          device const uint* pairPt [[buffer(2)]], device float* rest [[buffer(3)]],
+                          device const uint4* chunks [[buffer(4)]], device const float4* bl [[buffer(5)]],
+                          constant FitParams& F [[buffer(6)]], device float* partial [[buffer(7)]],
+                          uint tg [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+  if (int(tg) >= F.m.y) return;
+  uint4 ch = chunks[tg];
+  device const float4* B = bl + ch.x * 19u;
+  float k = F.a.x, T = F.a.y, minR = F.a.z, st = F.a.w, rst = F.b.x;
+  int mode = F.m.x;
+  if (mode == 2 || mode == 3) {
+    for (uint j = ch.y + lane; j < ch.z; j += 32u) {
+      uint i = pairPt[j];
+      float3 p = P[i].xyz;
+      float s = max(sum[i] - fitTerm(fitDist(p - B[14].xyz, B[16], B[17], B[18], B[15].xyz), k), 0.0f);
+      if (mode == 2) rest[j] = s;
+      else sum[i] = s + fitTerm(fitDist(p - B[0].xyz, B[2], B[3], B[4], B[1].xyz), k);
+    }
+    return;
+  }
+  float3 c = B[0].xyz, r = max(B[1].xyz, float3(minR));
+  float acc[55];
+  for (int t = 0; t < 55; t++) acc[t] = 0.0;
+  for (uint j = ch.y + lane; j < ch.z; j += 32u) {
+    float4 pt = P[pairPt[j]];
+    float3 v = pt.xyz - c;
+    float rs = rest[j];
+    float r0 = fitResAt(v, rs, pt.w, B + 2, r, k, T);
+    acc[54] += r0 * r0;
+    if (mode == 1) continue;
+    float J[9];
+    for (int a = 0; a < 3; a++) { float3 va = v; va[a] -= st; J[a] = (fitResAt(va, rs, pt.w, B + 2, r, k, T) - r0) / st; }
+    for (int a = 0; a < 3; a++) { float3 ra = B[1].xyz; ra[a] += st; J[3 + a] = (fitResAt(v, rs, pt.w, B + 2, max(ra, float3(minR)), k, T) - r0) / st; }
+    for (int a = 0; a < 3; a++) { J[6 + a] = (fitResAt(v, rs, pt.w, B + 5 + 3 * a, r, k, T) - r0) / rst; }
+    int t = 0;
+    for (int a = 0; a < 9; a++) {
+      acc[45 + a] += J[a] * r0;
+      for (int cc = a; cc < 9; cc++) { acc[t] += J[a] * J[cc]; t++; }
+    }
+  }
+  if (mode == 1) {
+    float s = simd_sum(acc[54]);
+    if (lane == 0) partial[tg] = s;
+    return;
+  }
+  for (int t = 0; t < 55; t++) {
+    float s = simd_sum(acc[t]);
+    if (lane == 0) partial[tg * 55u + uint(t)] = s;
+  }
+}
+
+// The blend's sum at every sample point (BlobFit.rebuildSums): each point's cell lists the blobs whose reach covers it,
+// in blob order, so the sum is the CPU's, added up in the same order.
+kernel void blobSumKernel(device const float4* P [[buffer(0)]], device float* sum [[buffer(1)]],
+                          device const uint* cellOf [[buffer(2)]], device const uint2* cellRange [[buffer(3)]],
+                          device const uint* cellBlobs [[buffer(4)]], device const float4* bl [[buffer(5)]],
+                          constant FitParams& F [[buffer(6)]], uint gid [[thread_position_in_grid]]) {
+  if (int(gid) >= F.m.y) return;
+  float3 p = P[gid].xyz;
+  uint2 rg = cellRange[cellOf[gid]];
+  float s = 0.0;
+  for (uint j = rg.x; j < rg.y; j++) {
+    device const float4* B = bl + cellBlobs[j] * 19u;
+    s += fitTerm(fitDist(p - B[0].xyz, B[2], B[3], B[4], B[1].xyz), F.a.x);
+  }
+  sum[gid] = s;
+}

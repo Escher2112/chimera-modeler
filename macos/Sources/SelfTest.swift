@@ -229,7 +229,10 @@ enum Headless {
             let t0 = Date()
             let k = i + 4 < args.count ? Double(args[i + 4]) ?? 0.003 : 0.003
             let detail = i + 5 < args.count ? Int(args[i + 5]) ?? 1 : 1
-            let rep = BlobFit.fit(probe: { r.sdfProbe($0) }, box: (lo, hi), count: count, k: k, detail: detail) { print($0); fflush(stdout) }
+            // --fit-engine cpu | gpu | one: the reference, batches (the default), or the GPU one blob at a time in the CPU's order
+            var engine = BlobFit.engine
+            if let j = args.firstIndex(of: "--fit-engine"), j + 1 < args.count { engine = ["cpu": .cpu, "one": .gpuOneByOne][args[j + 1]] ?? .gpu }
+            let rep = BlobFit.fit(probe: { r.sdfProbe($0) }, box: (lo, hi), count: count, k: k, detail: detail, engine: engine) { print($0); fflush(stdout) }
             // the scene: the original's settings, camera and everything but the scan; David as an object of anatomy groups
             var d = src
             d.name = "Blob David"
@@ -1985,7 +1988,78 @@ enum Headless {
                         allOK = allOK && ok
                     } else { lines.append("FAIL point cloud: the bake failed"); allOK = false }
                 } else { lines.append("FAIL point cloud: the file didn't read"); allOK = false }
+                // the GPU's bake against the CPU's (the reference), value by value, before either is stored adaptively: the
+                // same cloud, the same kept bricks; every value within half's rounding (0.002 cells + 0.1%), bar a handful
+                // where a point sits on the 3h edge to within float rounding (one side sums it, the other doesn't)
+                if let c = try? PointCloud.load(url), let dev = MTLCreateSystemDefaultDevice() {
+                    var sayG: [String] = [], sayC: [String] = []
+                    let tg = Date()
+                    let vg = try? CloudBaker.bake(c, resolution: 256, key: "selftest-cloud-gpu", device: dev, log: { sayG.append($0) }, gpu: true, compact: false)
+                    let dg = Date().timeIntervalSince(tg), tc = Date()
+                    let vc = try? CloudBaker.bake(c, resolution: 256, key: "selftest-cloud-cpu", device: dev, log: { sayC.append($0) }, gpu: false, compact: false)
+                    let dc = Date().timeIntervalSince(tc)
+                    if let vg, let vc, vg.brickCount == vc.brickCount, vg.bricks.length == vc.bricks.length, vg.brickCount > 0 {
+                        let n = vg.brickCount * 729
+                        let a = vg.bricks.contents().bindMemory(to: Float16.self, capacity: n), b = vc.bricks.contents().bindMemory(to: Float16.self, capacity: n)
+                        var worst: Float = 0, off = 0, nan = 0
+                        for i in 0..<n {
+                            let x = Float(a[i]), y = Float(b[i])
+                            if x.isNaN || y.isNaN { nan += 1; continue }
+                            let d = abs(x - y)
+                            if d > 0.002 + 0.001 * abs(y) { off += 1 }
+                            worst = max(worst, d)
+                        }
+                        // the k-d tree's nearest point (pruned by each range's whole box since 12-07) against every point
+                        // tried, at 2,000 places from the sphere's middle out to 3x its size away
+                        let tree = KDTree(c.points)
+                        var kdWrong = 0
+                        for _ in 0..<2_000 {
+                            let q = SIMD3<Float>(Float(2.4 * u() - 1.2), Float(2.4 * u() - 1.2), Float(2.4 * u() - 1.2))
+                            let (_, kd) = tree.nearest(q)
+                            let (_, kh) = tree.nearest(q, hint: Int(u() * Double(c.points.count)) % c.points.count)   // any hint: the same answer
+                            let bf = c.points.reduce(Float.infinity) { min($0, simd_distance_squared($1, q)) }
+                            if kd != bf || kh != bf { kdWrong += 1 }
+                        }
+                        let ok = nan == 0 && off <= n / 100_000 && sayG.last?.contains("bricks (GPU)") == true && kdWrong == 0
+                        lines.append(String(format: "%@ k-d tree nearest point: %d of 2,000 places (out to 3x the cloud's size; with and without a hint) differ from the brute-force answer", kdWrong == 0 ? "ok  " : "FAIL", kdWrong))
+                        lines.append(String(format: "%@ point cloud on the GPU: %d values (%d bricks) against the CPU's: %d outside half's rounding (want at most %d), worst %.4f cells, %d NaN; GPU bake %.2f s, CPU %.2f s (%.1fx); %@",
+                                            ok ? "ok  " : "FAIL", n, vg.brickCount, off, n / 100_000, worst, nan, dg, dc, dc / max(dg, 1e-3), sayG.last ?? ""))
+                        allOK = allOK && ok
+                    } else { lines.append("FAIL point cloud on the GPU: the two bakes didn't both finish with the same bricks"); allOK = false }
+                }
                 try? FileManager.default.removeItem(at: url)
+            }
+            // ------------------------------------------------------------ the blob fit on the GPU (BlobFitGPU.swift)
+            // A small figure (a 12 cm body, an 8 cm head and a rod of an arm, blended), fitted with 30 blobs three ways: the
+            // CPU (the reference), the GPU one blob at a time in the CPU's own order (like for like), and the GPU in batches
+            // (the default). Each GPU fit checks its sums and its first step against the CPU's in double; all three must
+            // come out about as close to the figure.
+            do {
+                func figure(_ p: SIMD3<Float>) -> Float {
+                    let body = simd_length(p - SIMD3(0, 0.12, 0)) - 0.12, head = simd_length(p - SIMD3(0, 0.30, 0)) - 0.08
+                    let a = SIMD3<Float>(0.08, 0.16, 0), b = SIMD3<Float>(0.24, 0.24, 0.02), ab = b - a
+                    let t = max(0, min(1, simd_dot(p - a, ab) / simd_dot(ab, ab)))
+                    let arm = simd_length(p - (a + ab * t)) - 0.03
+                    func smin(_ x: Float, _ y: Float, _ k: Float) -> Float { let h = max(k - abs(x - y), 0) / k; return min(x, y) - h * h * k * 0.25 }
+                    return smin(smin(body, head, 0.03), arm, 0.02)
+                }
+                let probe: ([SIMD3<Float>]) -> [Float] = { $0.map(figure) }
+                let box = (SIMD3<Double>(-0.15, -0.03, -0.15), SIMD3<Double>(0.30, 0.41, 0.15))
+                var runs: [(BlobFit.Report, Double)] = []
+                for e in [BlobFit.Engine.cpu, .gpuOneByOne, .gpu] {
+                    let t0 = Date()
+                    let r = BlobFit.fit(probe: probe, box: box, count: 30, k: 0.003, samples: 30_000, engine: e) { _ in }
+                    runs.append((r, Date().timeIntervalSince(t0)))
+                }
+                let (cpu, tc) = runs[0], (one, t1) = runs[1], (bat, tb) = runs[2]
+                func close(_ r: BlobFit.Report) -> Bool { r.meanIn < cpu.meanIn * 1.15 + 0.00005 && r.p95In < cpu.p95In * 1.15 + 0.0001 }
+                let checks = (one.log + bat.log).filter { $0.hasPrefix("GPU check") }
+                let ok = cpu.meanIn < 0.002 && one.engine == "GPU" && bat.engine == "GPU" && close(one) && close(bat)
+                    && checks.count == 4 && !checks.contains { $0.contains("FAILED") }
+                lines.append(String(format: "%@ blob fit on the GPU: a small figure, 30 blobs; surface error mean / 95%%: CPU %.3f / %.3f mm (%d blobs, %.1f s), GPU one by one %.3f / %.3f mm (%d, %.1f s), GPU in batches %.3f / %.3f mm (%d, %.1f s; %.1fx); %@",
+                                    ok ? "ok  " : "FAIL", cpu.meanIn * 1000, cpu.p95In * 1000, cpu.blobs.count, tc, one.meanIn * 1000, one.p95In * 1000, one.blobs.count, t1,
+                                    bat.meanIn * 1000, bat.p95In * 1000, bat.blobs.count, tb, tc / max(tb, 1e-3), checks.joined(separator: "; ")))
+                allOK = allOK && ok
             }
             // ------------------------------------------------------------ adaptive bricks (Adaptive.swift)
             // 24 goop blobs in one group, baked at 256 both ways (every kept brick full; then each as coarse as its values
