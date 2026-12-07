@@ -18,7 +18,7 @@ enum Headless {
         active = args.contains { ["--selftest", "--capture", "--scenarios", "--settle", "--wallpaper", "--bake", "--plant"].contains($0) }
         // A windowless app is a candidate for App Nap, which stretches short sleeps a lot: the gentle renders (which pause
         // between GPU jobs) and the bakes crawled because of it. Say this is work the user asked for.
-        let headless = ["--selftest", "--capture", "--bake", "--plant", "--arch", "--scenarios", "--settle"].contains { args.contains($0) }
+        let headless = ["--selftest", "--capture", "--bake", "--plant", "--arch", "--scenarios", "--settle", "--section", "--fillet-study"].contains { args.contains($0) }
         let activity = headless ? ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Chimera Modeler headless run") : nil
         defer { if let a = activity { ProcessInfo.processInfo.endActivity(a) } }
         if let i = args.firstIndex(of: "--selftest") {
@@ -469,6 +469,78 @@ enum Headless {
             print(String(format: "inside/outside: %d of %d points over 0.5 mm from the scan's surface disagree (%.4f%%): %d where the model has material the scan doesn't, %d the other way",
                          wrong, counted, 100 * Double(wrong) / Double(max(counted, 1)), wrongIn, wrong - wrongIn))
             _ = keep
+            return true
+        }
+        // scene.json out.svg [--plane front|top|side] [--at metres] [--cell-mm 0.05] [--margin-mm 5]: a section (Drawing.swift)
+        if let i = args.firstIndex(of: "--section"), i + 2 < args.count,
+           let d = (try? Data(contentsOf: URL(fileURLWithPath: args[i + 1]))).flatMap({ try? JSONDecoder().decode(SceneDoc.self, from: $0) }) {
+            func num(_ f: String) -> Double? { args.firstIndex(of: f).flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil } }
+            func str(_ f: String) -> String? { args.firstIndex(of: f).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+            var doc = d
+            doc.settings.floor = false; doc.settings.water = false; doc.lights = []
+            let st = AppState(fresh: true)
+            st.load(doc, url: nil)
+            st.meshes.syncNow(st.doc.meshes) { print($0) }
+            guard let r = makeRenderer(st), let (blo, bhi) = GroupBaker.contentBox(doc) else { print("no GPU, or nothing to cut"); return true }
+            r.gridMargin = 0.01; r.gridTargetCells = 262_144
+            let name = str("--plane") ?? "front"
+            guard var plane = Drawing.Plane.named(name) else { print("planes: front (xy), top (xz), side (zy)"); return true }
+            let n = simd_cross(plane.u, plane.v)
+            plane.origin = n * (num("--at") ?? 0)
+            // the box's corners on the plane, and a margin round them
+            var lo = SIMD2<Double>(repeating: .infinity), hi = -lo
+            for c in 0..<8 {
+                let p = SIMD3<Double>(c & 1 == 0 ? Double(blo.x) : Double(bhi.x), c & 2 == 0 ? Double(blo.y) : Double(bhi.y), c & 4 == 0 ? Double(blo.z) : Double(bhi.z))
+                let q = SIMD2(simd_dot(p - plane.origin, plane.u), simd_dot(p - plane.origin, plane.v))
+                lo = simd_min(lo, q); hi = simd_max(hi, q)
+            }
+            let m = (num("--margin-mm") ?? 5) / 1000, cell = (num("--cell-mm") ?? 0.05) / 1000
+            lo -= m; hi += m
+            let t0 = Date()
+            guard let s = Drawing.slice(plane, lo: lo, hi: hi, cell: cell, probe: { r.sdfProbe($0) }) else { print("the section is too large: raise --cell-mm"); return true }
+            let t1 = Date()
+            let lines = Drawing.contours(s)
+            let t2 = Date()
+            // SVG in millimetres, the sheet's y down
+            let W = (hi.x - lo.x) * 1000, H = (hi.y - lo.y) * 1000
+            var svg = String(format: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%.2fmm\" height=\"%.2fmm\" viewBox=\"0 0 %.3f %.3f\">\n", W, H, W, H)
+            svg += "<rect width=\"100%\" height=\"100%\" fill=\"white\"/>\n"
+            for l in lines {
+                let pts = l.map { String(format: "%.4f,%.4f", ($0.x - lo.x) * 1000, (hi.y - $0.y) * 1000) }.joined(separator: " ")
+                svg += "<polyline fill=\"none\" stroke=\"black\" stroke-width=\"0.25\" points=\"\(pts)\"/>\n"
+            }
+            svg += "</svg>\n"
+            try? svg.write(toFile: args[i + 2], atomically: true, encoding: .utf8)
+            print(String(format: "section %@ at %.4f m: %d x %d points (%.3f mm cells) measured in %.2f s, %d outlines (%d points) traced in %.2f s -> %@",
+                         name, num("--at") ?? 0, s.nx, s.ny, cell * 1000, t1.timeIntervalSince(t0), lines.count, lines.reduce(0) { $0 + $1.count }, t2.timeIntervalSince(t1), args[i + 2]))
+            return true
+        }
+        // the blend styles' fillets measured on sections, square and leaning corners (stage 0 of docs/DRAWINGS-PLAN.md)
+        if args.contains("--fillet-study") {
+            let k = 0.001, K = k / (1 - 0.5.squareRoot())
+            print(String(format: "blend k = %.1f mm; a Round blend's radius where faces meet square should be K = %.4f mm", k * 1000, K * 1000))
+            for tilt in [0.0, 15, 30, 45] {
+                for style in blendStyles {
+                    let st = AppState(fresh: true); st.load(Drawing.filletScene(style: style, k: k, tilt: tilt), url: nil)
+                    guard let r = makeRenderer(st) else { print("no GPU"); return true }
+                    r.gridMargin = 0.01; r.gridTargetCells = 262_144
+                    let t = tilt * .pi / 180, R = Drawing.bossR
+                    let corner = SIMD2(R / cos(t), Drawing.plateTop)                     // where the leaning side meets the top
+                    let side = SIMD2(sin(t), cos(t)), nrm = SIMD2(cos(t), -sin(t))     // the side's direction up, its outward normal
+                    let reach = 8 * k
+                    guard let s = Drawing.slice(Drawing.Plane.named("front")!, lo: corner - 0.002, hi: corner + reach + 0.002, cell: 1e-5, probe: { r.sdfProbe($0) }) else { continue }
+                    // the blend's own points: on the outline near the corner, off both faces (the plate's top, the boss's side)
+                    let pts = Drawing.contours(s).flatMap { $0 }.filter { p in
+                        let offTop = p.y - Drawing.plateTop, offSide = simd_dot(p - corner, nrm)
+                        return simd_length(p - corner) < reach && offTop > 2e-6 && offSide > 2e-6 && simd_dot(p - corner, side) > -1e-9
+                    }
+                    let pull = pts.map { simd_length($0 - corner) }.min() ?? 0
+                    if let f = Drawing.fitCircle(pts) {
+                        print(String(format: "  corner %4.0f deg  %-8@  fitted R %7.4f mm  worst off the circle %.4f mm  pulled in %.4f mm  (%d points)",
+                                     90 - tilt, style, f.radius * 1000, f.maxDev * 1000, pull * 1000, pts.count))
+                    } else { print("  corner \(90 - tilt) deg  \(style): no fit (\(pts.count) points)") }
+                }
+            }
             return true
         }
         // scene.json out.stl --height-mm H [--cell-mm c] [--hollow-mm t] [--baked N]: a sealed print mesh (PrintExport.swift)
@@ -1626,6 +1698,43 @@ enum Headless {
                 }
                 lines.append("\(ok ? "ok  " : "FAIL") print export: sealed meshes with the right volume and shape; " + notes.joined(separator: "; "))
                 allOK = allOK && ok
+            }
+            // ------------------------------------------------------------ drawings: sections (Drawing.swift)
+            do {
+                // A plate with a cylinder boss joined by a ROUND blend of k = 1 mm, cut through the boss's axis. Where the boss's
+                // side meets the plate's top square, smin2's circular blend (Shaders.metal, style 2) makes an exact quarter
+                // circle of radius K = k / (1 - sqrt(1/2)) = 3.4142 mm, centred K out from both faces. Measured two ways: a
+                // circle fitted to the section's outline, and (independently) how far the outline pulls in from the sharp
+                // corner, which for that circle is K (sqrt 2 - 1). Then a CHAMFER blend: the straight cut a + b = k.
+                let k = 0.001, K = k / (1 - 0.5.squareRoot())
+                let corner = SIMD2(Drawing.bossR, Drawing.plateTop)
+                func section(_ style: String) -> (Drawing.Slice, Double)? {
+                    let st = AppState(fresh: true); st.load(Drawing.filletScene(style: style, k: k), url: nil)
+                    guard let r = makeRenderer(st) else { return nil }
+                    r.gridMargin = 0.01; r.gridTargetCells = 262_144
+                    let t0 = Date()
+                    guard let s = Drawing.slice(Drawing.Plane.named("front")!, lo: corner - 0.001, hi: corner + K + 0.002, cell: 1e-5, probe: { r.sdfProbe($0) }) else { return nil }
+                    return (s, Date().timeIntervalSince(t0))
+                }
+                if let (s, secs) = section("round") {
+                    let pts = Drawing.filletPoints(s, corner: corner, reach: K)
+                    let pull = pts.map { simd_length($0 - corner) }.min() ?? 0
+                    if let f = Drawing.fitCircle(pts) {
+                        let cOff = simd_length(f.centre - (corner + SIMD2(K, K)))
+                        let ok = abs(f.radius - K) < 2e-6 && cOff < 2e-6 && f.maxDev < 2e-6 && abs(pull - K * (2.0.squareRoot() - 1)) < 2e-6
+                        lines.append(String(format: "%@ drawings: a Round blend's fillet on a section is a true circle: R %.4f mm (want k/(1-sqrt(1/2)) = %.4f), centre %.4f mm off, worst point %.5f mm off the circle; the corner pulled in %.4f mm (want K(sqrt2-1) = %.4f); %d outline points, %d x %d grid in %.2f s",
+                                            ok ? "ok  " : "FAIL", f.radius * 1000, K * 1000, cOff * 1000, f.maxDev * 1000, pull * 1000, K * (2.0.squareRoot() - 1) * 1000, pts.count, s.nx, s.ny, secs))
+                        allOK = allOK && ok
+                    } else { lines.append("FAIL drawings: no circle fitted to the Round fillet (\(pts.count) outline points)"); allOK = false }
+                } else { lines.append("FAIL drawings: no section"); allOK = false }
+                if let (s, _) = section("chamfer") {
+                    // the cut: points of the outline in the corner zone, on the line (x - 15 mm) + (y - 10 mm) = k
+                    let pts = Drawing.filletPoints(s, corner: corner, reach: k)
+                    let worst = pts.map { abs(($0.x - corner.x) + ($0.y - corner.y) - k) / 2.0.squareRoot() }.max() ?? 1
+                    let ok = pts.count > 50 && worst < 2e-6
+                    lines.append(String(format: "%@ drawings: a Chamfer blend on a section is a straight 45-degree cut with legs k = 1 mm (worst point %.5f mm off it, %d points)", ok ? "ok  " : "FAIL", worst * 1000, pts.count))
+                    allOK = allOK && ok
+                } else { lines.append("FAIL drawings: no chamfer section"); allOK = false }
             }
             // ------------------------------------------------------------ desktop backgrounds (Desktops.swift)
             do {

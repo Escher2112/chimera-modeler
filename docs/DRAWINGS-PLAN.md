@@ -62,6 +62,27 @@ The five blend styles, for a blend value k (the Blend number in the inspector):
   curves to NX for CAD reconstruction ([nTop support](https://support.ntop.com/hc/en-us/articles/53668810987667-How-to-Export-Curves-from-nTop-to-NX-for-CAD-reconstruction)).
   UNVERIFIED beyond that one page. If it holds, drawings straight from a distance-field model would be unusual.
 
+## 3a. Stage 0 results (2026-12-07 09:00, measured: `--fillet-study`, Drawing.swift)
+
+A plate with a cylinder boss, joined with blend k = 1 mm, cut through the boss's axis, a circle fitted to the fillet's
+outline (0.01 mm grid). "Off" is the worst outline point's distance from the fitted circle.
+
+| corner | Round | Smooth | Smoother | Goop | Chamfer |
+|---|---|---|---|---|---|
+| 90 degrees (square) | R 3.4142 (want 3.4142), off 0.00002 mm: EXACT | R 3.37, off 0.054 mm | R 3.84, off 0.22 mm | R 5.25, off 0.56 mm | straight 45, legs 1.000 |
+| 75 degrees | R 2.52, off 0.021 mm | R 2.56, off 0.091 mm | off 0.29 mm | off 0.66 mm | straight |
+| 60 degrees | R 1.96, off 0.060 mm | R 2.08, off 0.154 mm | | | straight |
+| 45 degrees | R 1.64, off 0.138 mm | R 1.83, off 0.275 mm | | | straight |
+
+- **Round is a true radius only where faces meet square**, R = 3.4142 k, measured two independent ways (the fitted circle,
+  and how far the outline pulls in from the sharp corner, K (sqrt 2 - 1) = 1.4142 mm). Self-test (228/228) holds both.
+- **His rule (radii always true, a machinist makes the part) needs one new thing for leaning corners: a true-radius blend.**
+  For two faces at an angle, a circle of radius R tangent to both has its centre R from each face; in the faces' own
+  distances (a, b) that circle is (R - a)^2 + (R - b)^2 - 2 (R - a)(R - b) cos(phi) = R^2 sin^2(phi), phi the angle between
+  the faces' normals, which the shader would measure from the two fields' gradients at the point. Stage 4b; until then a
+  drawing flags a Round fillet at a leaning corner with its measured out-of-round.
+- A 413,000-point section is measured in 0.01 s on the GPU: live sections are cheap.
+
 ## 4. The module, in stages (each shipped and tested before the next)
 
 0. **Spike, about an hour:** prove the Round fillet radius on a section (above); measure the Smooth blend's shape; time a
@@ -72,6 +93,7 @@ The five blend styles, for a blend value k (the Blend number in the inspector):
    owning part: silhouettes, steps and sharp edges; tangent edges off (or thin, his call). Hidden (dashed) lines later.
 3. **Dimensions on views, measured:** snap to view geometry (lines and arcs fitted to the outlines), reference dimensions,
    fillets found as arcs and labelled R.
+4b. **A true-radius blend for any corner angle** (see 3a), so every R on a drawing is a real circle.
 4. **Driving dimensions, his "both ways":** a dimension that matches a model number becomes driving. A size from a sketch
    (the plate's 100) edits that sketch dimension; a fillet's R edits the blend of the part that made it (the owner probe;
    Round style: k = R (1 - sqrt(1/2))); a cylinder's diameter or height edits the part. Change it on the drawing, the model

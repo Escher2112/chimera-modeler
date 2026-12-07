@@ -59,8 +59,13 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-07 08:10-08:40: THE DRAWINGS MODULE IS NEXT (his word); research pass done, plan written, waiting for his
-answers (docs/DRAWINGS-PLAN.md).** The print module is pinned for later (his word). Found reading Shaders.metal `smin2`: the
+**2026-12-07 09:00: DRAWINGS, STAGE 0 DONE (Drawing.swift: sections; docs/DRAWINGS-PLAN.md 3a).** His answers in the plan
+(US projection, plain views first, dotted construction lines at fillets, radii always true, x-high). A section is the field
+on a plane grid (sdfProbe) traced by marching squares (crossings keyed by grid edge, joined into polylines); circles fitted
+by Kasa then Gauss-Newton. `--section scene.json out.svg --plane front|top|side --at m --cell-mm c`, `--fillet-study`.
+MEASURED: Round is an exact circle R = 3.4142 k where faces meet square (self-test, two independent ways); at 75/60/45
+degrees it is 0.02/0.06/0.14 mm out of round, Smooth worse everywhere; Chamfer always straight. Self-test 228/228.
+**Earlier 08:10-08:40: THE DRAWINGS MODULE IS NEXT (his word); research pass done, plan written.** The print module is pinned for later (his word). Found reading Shaders.metal `smin2`: the
 Round blend is an exact circle of radius k / (1 - sqrt(1/2)) where faces meet square (so a drawing can show and edit a true
 R); Smooth, Smoother and Goop are not circles; blobs (ellipsoids) are not exact distances. Still to prove by measurement
 (stage 0). The app's bake cache was deleted at his OK (it rebuilds on use: Mesh.swift creates the folder again).
