@@ -66,6 +66,41 @@ enum BlobCarve {
         }
     }
 
+// onto the surface: three Newton steps along the scan's gradient; kept within 0.05 mm, with the unit normal there
+    static func project(_ q: [SIMD3<Float>], probe: ([SIMD3<Float>]) -> [Float]) -> [(SIMD3<Float>, SIMD3<Float>)] {
+        var out: [(SIMD3<Float>, SIMD3<Float>)] = []
+        let h: Float = 0.0004
+        var k0 = 0
+        while k0 < q.count {
+            let k1 = min(q.count, k0 + 250_000)
+            var x = Array(q[k0..<k1]), nn = [SIMD3<Float>](repeating: .zero, count: k1 - k0)
+            for _ in 0..<3 {
+                var b: [SIMD3<Float>] = []; b.reserveCapacity(x.count * 7)
+                for p in x { b += [p, p + SIMD3(h, 0, 0), p - SIMD3(h, 0, 0), p + SIMD3(0, h, 0), p - SIMD3(0, h, 0), p + SIMD3(0, 0, h), p - SIMD3(0, 0, h)] }
+                let v = probe(b)
+                guard v.count == b.count else { return out }
+                for i in x.indices {
+                    let o = 7 * i
+                    let g = SIMD3(v[o + 1] - v[o + 2], v[o + 3] - v[o + 4], v[o + 5] - v[o + 6]) / (2 * h)
+                    let L = simd_length(g)
+                    if L > 0.3 { nn[i] = g / L; x[i] -= nn[i] * v[o] } else { nn[i] = .zero }
+                }
+            }
+            let f = probe(x)
+            for i in x.indices where f.count == x.count && abs(f[i]) < 0.00005 && nn[i] != .zero { out.append((x[i], nn[i])) }
+            k0 = k1
+        }
+        return out
+    }
+
+    // the turn that lays a blob's third axis (its short one, for a pad) along n: rows of R whose columns are (t1, t2, n),
+    // det +1, as BlobFit.dist reads them (q = R^T v). The self-test checks it on 1,000 normals.
+    static func padRotation(_ n: SIMD3<Double>) -> SIMD3<Double> {
+        let t1 = simd_normalize(simd_cross(n, abs(n.x) < 0.9 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 1, 0))), t2 = simd_cross(n, t1)
+        let e3 = eulerXYZ([[t1.x, t2.x, n.x], [t1.y, t2.y, n.y], [t1.z, t2.z, n.z]])
+        return SIMD3(e3[0], e3[1], e3[2])
+    }
+
     // ---------------------------------------------------------------- the skin and the band
     struct Band { var p: [SIMD3<Float>] = []; var d: [Float] = []; var surf: [Int] = []; var nrm: [SIMD3<Float>] = [] }
 
@@ -73,32 +108,7 @@ enum BlobCarve {
                      focus: (SIMD3<Float>) -> Bool, cap: Int, log: (String) -> Void) -> Band {
         var rng = SplitMix(0x5C1F)
         let lo = SIMD3<Float>(box.0), span = SIMD3<Float>(box.1 - box.0)
-        // onto the surface: three Newton steps along the scan's gradient; kept within 0.05 mm, with the unit normal there
-        func project(_ q: [SIMD3<Float>]) -> [(SIMD3<Float>, SIMD3<Float>)] {
-            var out: [(SIMD3<Float>, SIMD3<Float>)] = []
-            let h: Float = 0.0004
-            var k0 = 0
-            while k0 < q.count {
-                let k1 = min(q.count, k0 + 250_000)
-                var x = Array(q[k0..<k1]), nn = [SIMD3<Float>](repeating: .zero, count: k1 - k0)
-                for _ in 0..<3 {
-                    var b: [SIMD3<Float>] = []; b.reserveCapacity(x.count * 7)
-                    for p in x { b += [p, p + SIMD3(h, 0, 0), p - SIMD3(h, 0, 0), p + SIMD3(0, h, 0), p - SIMD3(0, h, 0), p + SIMD3(0, 0, h), p - SIMD3(0, 0, h)] }
-                    let v = probe(b)
-                    guard v.count == b.count else { return out }
-                    for i in x.indices {
-                        let o = 7 * i
-                        let g = SIMD3(v[o + 1] - v[o + 2], v[o + 3] - v[o + 4], v[o + 5] - v[o + 6]) / (2 * h)
-                        let L = simd_length(g)
-                        if L > 0.3 { nn[i] = g / L; x[i] -= nn[i] * v[o] } else { nn[i] = .zero }
-                    }
-                }
-                let f = probe(x)
-                for i in x.indices where f.count == x.count && abs(f[i]) < 0.00005 && nn[i] != .zero { out.append((x[i], nn[i])) }
-                k0 = k1
-            }
-            return out
-        }
+        func project(_ q: [SIMD3<Float>]) -> [(SIMD3<Float>, SIMD3<Float>)] { BlobCarve.project(q, probe: probe) }
         // one point per cube of the spacing (finer where the eye goes)
         var taken = Set<Int64>(), takenFine = Set<Int64>()
         func key(_ p: SIMD3<Float>, _ h: Float) -> Int64 {
@@ -169,7 +179,9 @@ enum BlobCarve {
     // cap: the most blobs this round may place (the worst-off cubes first: the error times how much surface it covers)
     // tau: the error a surface point must have to get a blob (default 0.12 s); scanProbe: the scan, to throw out specks
     static func round(band: Band, grid: PGrid, B: [Double], s: Double, cap: Int, tau tauIn: Double? = nil,
-                      scanProbe: (([SIMD3<Float>]) -> [Float])? = nil, log: (String) -> Void) -> Layer {
+                      scanProbe: (([SIMD3<Float>]) -> [Float])? = nil,
+                      densify: (([(SIMD3<Double>, SIMD3<Double>)]) -> (p: [SIMD3<Float>], d: [Float], b: [Double]))? = nil,
+                      log: (String) -> Void) -> Layer {
         var L = Layer(s: s, kd: s / 4, kc: s / 4)
         let kd = L.kd, kc = L.kc
         let tau = tauIn ?? max(0.0001, 0.12 * s)
@@ -186,12 +198,17 @@ enum BlobCarve {
             if e > 0 { thin[key, default: Acc()].p += p; thin[key]!.n += n; thin[key]!.e += e; thin[key]!.count += 1 }
             else { fat[key, default: Acc()].p += p; fat[key]!.n += n; fat[key]!.e += -e; fat[key]!.count += 1 }
         }
+        // A seed is a flat pad lying along the surface, not a ball: where the model is off by a tenth of a millimetre
+        // over a patch, the fix is a thin even layer; a ball added there is a bump and a ball carved out is a pit, and from
+        // a ball the fit settles for the compromise (Athene's faceted face came out like cobblestones, 2026-12-06). Its
+        // short axis (third radius) lies along the normal; its flat side sits where the surface should be.
         func seed(_ a: Acc, inward: Bool) -> Blob? {
             guard a.count >= 4, simd_length(a.n) > 1e-6 else { return nil }
             let p = a.p / Double(a.count), n = simd_normalize(a.n), e = a.e / Double(a.count)
-            let r = min(max(0.6 * s + 0.5 * e, 0.35 * s), 1.4 * s)
-            let c = inward ? p - n * (0.7 * r) : p + n * (0.7 * r)
-            return Blob(c: c, r: SIMD3(repeating: r), rot: .zero)
+            let wide = min(max(0.9 * s, 0.35 * s), 1.4 * s), thin = min(max(0.3 * s, e + 0.15 * s), 0.9 * s)
+            // inward (adding): its outer face at the true surface; outward (carving): its inner face there
+            let c = inward ? p - n * thin : p + n * thin
+            return Blob(c: c, r: SIMD3(wide, wide, thin), rot: padRotation(n))
         }
         // the worst first: the cube's mean error times its surface points
         let ranked = (thin.values.map { ($0, true) } + fat.values.map { ($0, false) }).filter { $0.0.count >= 4 }.sorted { $0.0.e > $1.0.e }
@@ -202,14 +219,26 @@ enum BlobCarve {
         let seeds0 = (L.detail.map(\.c), L.carve.map(\.c))
         log(String(format: "round s %.2f mm (blend %.2f mm, off by more than %.2f mm): %d detail blobs, %d carving blobs to place", s * 1000, kd * 1000, tau * 1000, L.detail.count, L.carve.count))
         if L.detail.isEmpty && L.carve.isEmpty { return L }
+        // a fine skin where this round's blobs go: the global samples are 0.9-1.8 mm apart, and a blob smaller than that
+        // can dig a pit or raise a bump no sample sees (Athene's face came out pocked, 2026-12-06). The hook samples the
+        // scan afresh round each seed cube, about a third of s apart, with layers along the normal in proportion to s.
+        var pts = band.p, dist = band.d, base = B, grd = grid
+        if let dz = densify {
+            let ex = dz(kept.map { ($0.0.p / Double($0.0.count), simd_normalize($0.0.n)) })
+            if !ex.p.isEmpty {
+                pts += ex.p; dist += ex.d; base += ex.b
+                grd = PGrid(pts, cell: grid.cell)
+                log("  \(ex.p.count) more points in a fine skin round this round's seeds")
+            }
+        }
         // this round's sums at every band point
-        var SD = [Double](repeating: 0, count: band.p.count), SC = SD
+        var SD = [Double](repeating: 0, count: pts.count), SC = SD
         let maxR = 1.5 * s
         // how far from its seed a blob can matter: it may move s, grow to maxR, and its goop term fades over 8 k (2^-8).
         // Every blob gathers its points round its SEED out to this, so wherever the fit moves it, its sum stays whole.
         func reach(_ k: Double) -> Double { s + maxR + 8 * k + 0.0005 }
-        for b in L.detail { let R = BlobFit.rows(b.rot); for i in grid.near(b.c, reach(kd)) { SD[Int(i)] += term(BlobFit.dist(b, R, SIMD3<Double>(band.p[Int(i)])), kd) } }
-        for b in L.carve { let R = BlobFit.rows(b.rot); for i in grid.near(b.c, reach(kc)) { SC[Int(i)] += term(BlobFit.dist(b, R, SIMD3<Double>(band.p[Int(i)])), kc) } }
+        for b in L.detail { let R = BlobFit.rows(b.rot); for i in grd.near(b.c, reach(kd)) { SD[Int(i)] += term(BlobFit.dist(b, R, SIMD3<Double>(pts[Int(i)])), kd) } }
+        for b in L.carve { let R = BlobFit.rows(b.rot); for i in grd.near(b.c, reach(kc)) { SC[Int(i)] += term(BlobFit.dist(b, R, SIMD3<Double>(pts[Int(i)])), kc) } }
         // bounds: a round's blob stays near where it was put and about the round's size
         func bound(_ x: inout [Double], _ c0: SIMD3<Double>) {
             for a in 0..<3 { x[a] = min(max(x[a], c0[a] - s), c0[a] + s) }
@@ -222,14 +251,14 @@ enum BlobCarve {
             let k = carve ? kc : kd
             var b = blobs[m]
             let R0 = BlobFit.rows(b.rot)
-            let ids = grid.near(c0, reach(k)).map(Int.init)
+            let ids = grd.near(c0, reach(k)).map(Int.init)
             guard ids.count >= 12 else { return }
-            let own = ids.map { term(BlobFit.dist(b, R0, SIMD3<Double>(band.p[$0])), k) }
+            let own = ids.map { term(BlobFit.dist(b, R0, SIMD3<Double>(pts[$0])), k) }
             let rest = ids.indices.map { j in max((carve ? sc[ids[j]] : sd[ids[j]]) - own[j], 0) }
             // the fit looks at up to 1,500 of them: those nearest the surface first (the -0.4, 0, +0.4 mm layers), then
             // an even share of the rest; every one of them is updated afterwards
-            var fit: [Int] = ids.indices.filter { abs(offsets[ids[$0] % offsets.count]) < 0.0005 }
-            let others = ids.indices.filter { abs(offsets[ids[$0] % offsets.count]) >= 0.0005 }
+            var fit: [Int] = ids.indices.filter { abs(dist[ids[$0]]) < 0.0005 }
+            let others = ids.indices.filter { abs(dist[ids[$0]]) >= 0.0005 }
             if fit.count > 1000 { fit = stride(from: 0, to: fit.count, by: (fit.count + 999) / 1000).map { fit[$0] } }
             let room = 1500 - fit.count
             if room > 0 && !others.isEmpty { fit += stride(from: 0, to: others.count, by: max(1, (others.count + room - 1) / room)).map { others[$0] } }
@@ -239,9 +268,9 @@ enum BlobCarve {
                 var out = [Double](repeating: 0, count: fit.count)
                 for (o, j) in fit.enumerated() {
                     let i = ids[j]
-                    let t = term(BlobFit.dist(bb, R, SIMD3<Double>(band.p[i])), k)
-                    let m = carve ? model(B[i], sd[i], rest[j] + t, kd, kc) : model(B[i], rest[j] + t, sc[i], kd, kc)
-                    out[o] = res(m, Double(band.d[i]))
+                    let t = term(BlobFit.dist(bb, R, SIMD3<Double>(pts[i])), k)
+                    let m = carve ? model(base[i], sd[i], rest[j] + t, kd, kc) : model(base[i], rest[j] + t, sc[i], kd, kc)
+                    out[o] = res(m, Double(dist[i]))
                 }
                 return out
             }
@@ -271,7 +300,7 @@ enum BlobCarve {
             b = Blob(c: SIMD3(x[0], x[1], x[2]), r: SIMD3(x[3], x[4], x[5]), rot: SIMD3(x[6], x[7], x[8]))
             let R1 = BlobFit.rows(b.rot)
             for (j, i) in ids.enumerated() {               // the reach did not change: the old term out, the new in
-                let t = term(BlobFit.dist(b, R1, SIMD3<Double>(band.p[i])), k)
+                let t = term(BlobFit.dist(b, R1, SIMD3<Double>(pts[i])), k)
                 if carve { sc[i] = rest[j] + t } else { sd[i] = rest[j] + t }
             }
             blobs[m] = b
@@ -305,7 +334,7 @@ enum BlobCarve {
         }
         // the error at the surface with this round folded in (the CPU's model; the GPU checks it after)
         func surfaceError() -> (Double, Double) {
-            var e = band.surf.map { abs(model(B[$0], SD[$0], SC[$0], kd, kc)) }
+            var e = band.surf.map { abs(model(base[$0], SD[$0], SC[$0], kd, kc)) }
             e.sort()
             return (e.reduce(0, +) / Double(max(e.count, 1)), e[min(Int(Double(e.count) * 0.95), e.count - 1)])
         }

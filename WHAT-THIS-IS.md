@@ -59,7 +59,26 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-06 (commit time below): CARVING TO PARITY, THE TOUR RECORDER, A HOUSEKEPT CACHE.**
+**2026-12-06 (commit time below): FLAT PADS: DAVID AT PARITY WITH HALF THE BLOBS.**
+- **What was wrong** (seen on Athene's faceted face as cobblestones, and on David's smooth skin as dimples): every carving
+  seed was a ball. Where the model is off by a tenth of a millimetre over a patch, the fix is a thin even layer; a ball
+  added is a bump, a ball carved is a pit, and from a ball the fit settled for the compromise.
+- **Ruled out first, by measurement:** the bake (the baked head measured as true as the live blobs: `--blob-compare
+  --baked N`); then too-sparse samples (a fine skin round each round's seeds, a third of s apart, with layers in
+  proportion to s: kept, it does no harm, but the face stayed pocked).
+- **The fix** (BlobCarve seed, padRotation): each seed is a flat pad along the surface, 3:1, its short axis on the normal,
+  its flat side where the surface should be. Checked in the self-test on 1,000 normals (worst 0.0066 degrees).
+- **David** from the 778-blob body with pads (rounds 4, 2.8, 2, 1.5 mm, tau 0.04 mm): parity reached at 47,926 blobs, mean
+  0.036 mm (the balls needed 90,695 for 0.037). After the clean-up, 47,796; baked at 2048 (283 MB, 23 s): 0.046 / 0.051 mm
+  both ways, 99% under 0.22 mm, 1 inside/outside disagreement in 1.5 million points; the head close-up matches the scan
+  by eye (a close-up render of the scan, 90,695 balls and 47,796 pads side by side).
+- **Athene** with pads: mean 0.073 mm (balls 0.096), the head 0.043; the face smooth again, some bumps left at the hair band.
+  Her scan's base is hollow at the back and the blob body filled it (5 cm of material the scan lacks, out of sight).
+- **The clean-up** (`--blob-despeck`) also removes FLOATERS (a body blob wholly outside the scan) and reports where the worst
+  extra material is; `--blob-compare` prints the head on its own.
+- Self-test 223/223.
+
+**2026-12-06 21:06: CARVING TO PARITY, THE TOUR RECORDER, A HOUSEKEPT CACHE.**
 - **Asked for** (19:39, 19:51): "much smaller blobs... like 10,000"; "keep evaluating and keep subdividing... until we're at
   parity almost with the actual original". Don't stop to ask.
 - **Carving** (BlobCarve.swift; `--blob-carve body.json scan.json out.json [budget]`, schedule in CHIMERA_CARVE="4,2.8" or

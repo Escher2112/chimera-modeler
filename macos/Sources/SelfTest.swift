@@ -285,6 +285,89 @@ enum Headless {
             print(summary.suffix(2).joined(separator: "\n"))
             return true
         }
+        // model.json scan.json out.json: specks and nicks. Points stepped onto the MODEL's surface that lie more than 0.6 mm
+        // outside the scan are extra material; the small adding blobs (Detail groups) whose surface passes through them go.
+        // Points more than 0.6 mm inside it are a nick; the carving blobs through them go. Body blobs are only reported:
+        // a body blob's tip may poke out of the scan rightly, the carving trims it.
+        if let i = args.firstIndex(of: "--blob-despeck"), i + 3 < args.count {
+            func doc(_ p: String) -> SceneDoc? { (try? Data(contentsOf: URL(fileURLWithPath: p))).flatMap { try? JSONDecoder().decode(SceneDoc.self, from: $0) } }
+            guard var model = doc(args[i + 1]), let src = doc(args[i + 2]), let scan = src.parts.first(where: { $0.type == "mesh" }) else { print("usage: --blob-despeck model.json scan.json out.json"); return true }
+            var keep: [AppState] = []
+            func renderer(_ d: SceneDoc) -> Renderer? {
+                let st = AppState(fresh: true); st.load(d, url: nil); st.meshes.syncNow(st.doc.meshes); keep.append(st)
+                let r = makeRenderer(st); r?.gridMargin = 0.01; r?.gridTargetCells = 262_144
+                return r
+            }
+            var sd = src; sd.parts = [scan]; sd.groups = []; sd.settings.floor = false; sd.settings.water = false; sd.normalizeTree()
+            for g in model.groups.indices { model.groups[g].bake = 0 }
+            var md = model; md.parts = model.parts.filter { $0.type == "ellipsoid" }; md.settings.floor = false; md.settings.water = false; md.lights = []; md.normalizeTree()
+            guard let rS = renderer(sd), let rM = renderer(md) else { print("no GPU"); return true }
+            var lo = SIMD3<Float>(repeating: .infinity), hi = -lo
+            for p in md.parts { let c = SIMD3<Float>(Float(p.pos[0]), Float(p.pos[1]), Float(p.pos[2])); lo = simd_min(lo, c); hi = simd_max(hi, c) }
+            lo -= 0.03; hi += 0.03
+            var rng = SplitMix(0xD5EC)
+            let U = (0..<1_500_000).map { _ in lo + (hi - lo) * SIMD3(Float(rng.uniform()), Float(rng.uniform()), Float(rng.uniform())) }
+            let du = rM.sdfProbe(U)
+            var near: [SIMD3<Float>] = []
+            for k in U.indices where abs(du[k]) < 0.01 { for _ in 0..<6 { near.append(U[k] + SIMD3(Float(rng.uniform() - 0.5), Float(rng.uniform() - 0.5), Float(rng.uniform() - 0.5)) * 0.008) } }
+            var x = near
+            let h: Float = 0.0003
+            for _ in 0..<3 {
+                var b: [SIMD3<Float>] = []; b.reserveCapacity(x.count * 7)
+                for p in x { b += [p, p + SIMD3(h, 0, 0), p - SIMD3(h, 0, 0), p + SIMD3(0, h, 0), p - SIMD3(0, h, 0), p + SIMD3(0, 0, h), p - SIMD3(0, 0, h)] }
+                let v = rM.sdfProbe(b)
+                for j in x.indices { let o = 7 * j; let g = SIMD3(v[o + 1] - v[o + 2], v[o + 3] - v[o + 4], v[o + 5] - v[o + 6]) / (2 * h); let L = simd_length(g); if L > 0.3 { x[j] -= g / L * v[o] } }
+            }
+            let fm = rM.sdfProbe(x)
+            let onM = x.indices.filter { abs(fm[$0]) < 0.00005 }.map { x[$0] }
+            let sAt = rS.sdfProbe(onM)
+            let extra = onM.indices.filter { sAt[$0] > 0.0006 }.map { onM[$0] }, nick = onM.indices.filter { sAt[$0] < -0.0006 }.map { onM[$0] }
+            print("the model's surface: \(onM.count) points; \(extra.count) over 0.6 mm outside the scan, \(nick.count) over 0.6 mm inside it")
+            // where the worst extra material is (beyond the band, no carving round can see it)
+            let far = onM.indices.filter { sAt[$0] > 0.003 }.sorted { sAt[$0] > sAt[$1] }
+            if !far.isEmpty {
+                print("  \(far.count) model-surface points over 3 mm outside the scan; the worst: " + far.prefix(6).map { String(format: "(%.3f %.3f %.3f) %.1f mm", onM[$0].x, onM[$0].y, onM[$0].z, sAt[$0] * 1000) }.joined(separator: ", "))
+            }
+            let groupOf = Dictionary(uniqueKeysWithValues: model.groups.map { ($0.id, $0) })
+            func kind(_ p: Part) -> String { let g = groupOf[p.parent]; return g?.op == "subtract" ? "carve" : (g?.name.hasPrefix("Detail") == true ? "detail" : "body") }
+            var hash: [Int64: [Int]] = [:]
+            let cellH: Float = 0.01
+            func key(_ c: SIMD3<Float>) -> Int64 { let q = SIMD3<Int64>(Int64((c.x / cellH).rounded(.down)), Int64((c.y / cellH).rounded(.down)), Int64((c.z / cellH).rounded(.down))); return (q.x & 0x1FFFFF) | ((q.y & 0x1FFFFF) << 21) | ((q.z & 0x1FFFFF) << 42) }
+            for (j, p) in model.parts.enumerated() where p.type == "ellipsoid" { hash[key(SIMD3<Float>(Float(p.pos[0]), Float(p.pos[1]), Float(p.pos[2]))), default: []].append(j) }
+            func onBlobs(_ pts: [SIMD3<Float>], want: String) -> (Set<Int>, Int) {
+                var hit = Set<Int>(), body = 0
+                for q in pts {
+                    let c = SIMD3<Int64>(Int64((q.x / cellH).rounded(.down)), Int64((q.y / cellH).rounded(.down)), Int64((q.z / cellH).rounded(.down)))
+                    for dz in -3...3 { for dy in -3...3 { for dx in -3...3 {
+                        let k = ((c.x + Int64(dx)) & 0x1FFFFF) | (((c.y + Int64(dy)) & 0x1FFFFF) << 21) | (((c.z + Int64(dz)) & 0x1FFFFF) << 42)
+                        for j in hash[k] ?? [] {
+                            let p = model.parts[j]
+                            let b = Blob(c: SIMD3(p.pos[0], p.pos[1], p.pos[2]), r: SIMD3(p.size[0], p.size[1], p.size[2]), rot: SIMD3(p.rot[0], p.rot[1], p.rot[2]))
+                            guard abs(BlobFit.dist(b, BlobFit.rows(b.rot), SIMD3<Double>(q))) < 0.00025 else { continue }
+                            let kd = kind(p)
+                            if kd == want { hit.insert(j) } else if kd == "body" { body += 1 }
+                        }
+                    } } }
+                }
+                return (hit, body)
+            }
+            let (specks, bodyX) = onBlobs(extra, want: "detail"), (nicks, bodyN) = onBlobs(nick, want: "carve")
+            // floaters: a body blob lying wholly outside the scan (its centre farther out than its largest radius) is trimmed
+            // by no carving; it is loose material, wherever it is (Athene's 786-blob body left one 5 cm out)
+            let bodyIdx = model.parts.indices.filter { model.parts[$0].type == "ellipsoid" && kind(model.parts[$0]) == "body" }
+            let cD = rS.sdfProbe(bodyIdx.map { SIMD3<Float>(Float(model.parts[$0].pos[0]), Float(model.parts[$0].pos[1]), Float(model.parts[$0].pos[2])) })
+            let floaters = Set(bodyIdx.indices.filter { Double(cD[$0]) > model.parts[bodyIdx[$0]].size.max()! }.map { bodyIdx[$0] })
+            if !floaters.isEmpty { print("removing \(floaters.count) body blobs lying wholly outside the scan (floaters)") }
+            print("removing \(specks.count) adding blobs (specks) and \(nicks.count) carving blobs (nicks); body blobs touching them, left alone: \(bodyX + bodyN)")
+            let gone = specks.union(nicks).union(floaters)
+            model.parts = model.parts.enumerated().filter { !gone.contains($0.offset) }.map(\.element)
+            model.normalizeTree()
+            let enc = JSONEncoder(); enc.outputFormatting = [.sortedKeys]
+            try? enc.encode(model).write(to: URL(fileURLWithPath: args[i + 3]))
+            print("wrote \(args[i + 3]): \(model.parts.filter { $0.type == "ellipsoid" }.count) blobs")
+            _ = keep
+            return true
+        }
         // diagnostic: the self-test's blob group, probed by a default renderer and by a measuring one (margin, cells)
         if let i = args.firstIndex(of: "--debug-margin"), i + 2 < args.count {
             let margin = Double(args[i + 1]) ?? 0.01, cells = Double(args[i + 2]) ?? 262_144
@@ -327,8 +410,15 @@ enum Headless {
             }
             var sd = src; sd.parts = [scan]; sd.groups = []; sd.settings.floor = false; sd.settings.water = false; sd.normalizeTree()
             var md = model; md.parts = model.parts.filter { $0.type == "ellipsoid" }; md.settings.floor = false; md.settings.water = false; md.lights = []; md.normalizeTree()
-            for g in md.groups.indices { md.groups[g].bake = 0 }
-            guard let rS = renderer(sd), let rM = renderer(md) else { print("no GPU"); return true }
+            // --baked N: measure the model as its stored field at N cells (is the bake as true as the blobs?)
+            let bakedAt = args.firstIndex(of: "--baked").flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil }
+            for g in md.groups.indices { md.groups[g].bake = (bakedAt != nil && md.groups[g].parent.isEmpty) ? (bakedAt ?? 0) : 0 }
+            guard let rS = renderer(sd), let rM0 = renderer(md) else { print("no GPU"); return true }
+            var rM = rM0
+            if bakedAt != nil, let st = keep.last {
+                st.bakes.bakeAllNow { print($0) }
+                if let rb = makeRenderer(st) { rM = rb }              // the drawn scene: the stand-in, not the blobs
+            }
             let R = rotationXYZ(scan.rot)
             var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
             for sx in [-1.0, 1.0] { for sy in [-1.0, 1.0] { for sz in [-1.0, 1.0] {
@@ -371,6 +461,11 @@ enum Headless {
             let onModel = onto(rM, P.indices.filter { abs(dM[$0]) < 0.004 }.prefix(400_000).map { P[$0] })
             print("the scan's surface to the model: " + summary(rM.sdfProbe(onScan)))
             print("the model's surface to the scan: " + summary(rS.sdfProbe(onModel)))
+            // the head alone (the top sixth of the box), where the eye goes
+            let topY = Float(hi.y) - Float(hi.y - lo.y) / 6
+            let headScan = onScan.filter { $0.y > topY }, headModel = onModel.filter { $0.y > topY }
+            print("  the head: the scan's surface to the model: " + summary(rM.sdfProbe(headScan)))
+            print("  the head: the model's surface to the scan: " + summary(rS.sdfProbe(headModel)))
             print(String(format: "inside/outside: %d of %d points over 0.5 mm from the scan's surface disagree (%.4f%%): %d where the model has material the scan doesn't, %d the other way",
                          wrong, counted, 100 * Double(wrong) / Double(max(counted, 1)), wrongIn, wrong - wrongIn))
             _ = keep
@@ -430,13 +525,14 @@ enum Headless {
                 d.normalizeTree()
                 return d
             }
-            func measure(_ d: SceneDoc) -> [Double] {
+            func measureAt(_ d: SceneDoc, _ q: [SIMD3<Float>]) -> [Double] {
                 let st = AppState(fresh: true)
                 st.load(d, url: nil)
                 guard let r = makeRenderer(st) else { return [] }
                 r.gridMargin = 0.01; r.gridTargetCells = 262_144
-                return r.sdfProbe(band.p).map(Double.init)
+                return r.sdfProbe(q).map(Double.init)
             }
+            func measure(_ d: SceneDoc) -> [Double] { measureAt(d, band.p) }
             func stats(_ B: [Double], _ label: String) -> (Double, Double) {
                 var e = band.surf.map { abs(B[$0]) }.sorted()
                 let m = e.reduce(0, +) / Double(max(e.count, 1)), p95 = e[min(Int(Double(e.count) * 0.95), e.count - 1)]
@@ -459,8 +555,34 @@ enum Headless {
             let sched = (env.split(separator: "/").first ?? "").split(separator: ",").compactMap { Double($0) }.map { $0 / 1000 }
             say("schedule: \(sched.map { $0 * 1000 }) mm" + (tauFixed.map { String(format: ", every round where off by over %.2f mm", $0 * 1000) } ?? ""))
             for s in sched {
+                // the fine skin round this round's seeds (BlobCarve.round, densify): a grid on each seed's tangent plane, a
+                // third of s apart and 2.5 s out, stepped onto the scan, one per cube of that spacing, with layers along the
+                // normal at -1.5, -0.6, -0.25, 0, 0.25, 0.6, 1.5 s; the scan and the statue so far measured at each
+                let densify: ([(SIMD3<Double>, SIMD3<Double>)]) -> (p: [SIMD3<Float>], d: [Float], b: [Double]) = { cubes in
+                    let h = Float(0.35 * s), reachR = Float(2.5 * s), m = Int(reachR / h)
+                    var q: [SIMD3<Float>] = []
+                    for (c, n) in cubes {
+                        let nf = SIMD3<Float>(n), cf = SIMD3<Float>(c)
+                        let a = simd_normalize(simd_cross(nf, abs(nf.x) < 0.9 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0))), b = simd_cross(nf, a)
+                        for i in -m...m { for j in -m...m {
+                            let u = Float(i) * h, v = Float(j) * h
+                            if u * u + v * v <= reachR * reachR { q.append(cf + a * u + b * v) }
+                        } }
+                    }
+                    var seen = Set<Int64>(), surf: [(SIMD3<Float>, SIMD3<Float>)] = []
+                    for (p, n) in BlobCarve.project(q, probe: { rScan.sdfProbe($0) }) {
+                        let c = p / h
+                        let k = (Int64(c.x.rounded(.down)) & 0x1FFFFF) | ((Int64(c.y.rounded(.down)) & 0x1FFFFF) << 21) | ((Int64(c.z.rounded(.down)) & 0x1FFFFF) << 42)
+                        if seen.insert(k).inserted { surf.append((p, n)) }
+                    }
+                    let ts: [Float] = [-1.5, -0.6, -0.25, 0, 0.25, 0.6, 1.5].map { $0 * Float(s) }
+                    var pp: [SIMD3<Float>] = []
+                    pp.reserveCapacity(surf.count * ts.count)
+                    for (p, n) in surf { for t in ts { pp.append(p + n * t) } }
+                    return (pp, rScan.sdfProbe(pp), measureAt(statue(layers, blobsOnly: true), pp))
+                }
                 let L = BlobCarve.round(band: band, grid: grid, B: B, s: s, cap: min(12000, max(budget - total, 0)), tau: tauFixed,
-                                        scanProbe: { rScan.sdfProbe($0) }) { say($0) }
+                                        scanProbe: { rScan.sdfProbe($0) }, densify: densify) { say($0) }
                 if total >= budget { break }
                 if L.detail.isEmpty && L.carve.isEmpty { continue }
                 let cpu = BlobCarve.cpuModel(band: band, grid: grid, B: B, layer: L)
@@ -1406,6 +1528,25 @@ enum Headless {
                                         ok ? "ok  " : "FAIL", cell * 1000, near.count, p99 * 1000, 100 * Double(agree) / Double(max(far, 1)), far, drawn))
                     allOK = allOK && ok
                 } else { lines.append("FAIL baked groups: the bake did not happen"); allOK = false }
+            }
+            // ------------------------------------------------------------ carving pads (BlobCarve.swift)
+            do {
+                // a pad's short axis must lie along the surface normal it was seeded for: a pad laid across the surface
+                // would still fit something, wrongly, with nothing to say so
+                var rng = SplitMix(77)
+                var worst = 0.0
+                for _ in 0..<1000 {
+                    let n = simd_normalize(SIMD3(rng.uniform() - 0.5, rng.uniform() - 0.5, rng.uniform() - 0.5))
+                    let R = BlobFit.rows(BlobCarve.padRotation(n))
+                    let axis = SIMD3(R[0][2], R[1][2], R[2][2])          // the blob's local z in the world (q = R^T v)
+                    worst = max(worst, acos(max(-1, min(1, simd_dot(axis, n)))) * 180 / .pi)
+                    // and the distance agrees: a point one short radius out along n is on the pad's surface
+                    let b = Blob(c: .zero, r: SIMD3(0.01, 0.01, 0.002), rot: BlobCarve.padRotation(n))
+                    worst = max(worst, abs(BlobFit.dist(b, R, n * 0.002)) * 1e4)   // 0.1 mm off would read as 1 degree
+                }
+                let ok = worst < 0.05
+                lines.append(String(format: "%@ carving pads: the short axis along the normal over 1,000 normals, worst %.4f degrees (and the surface where it should be)", ok ? "ok  " : "FAIL", worst))
+                allOK = allOK && ok
             }
             // ------------------------------------------------------------ desktop backgrounds (Desktops.swift)
             do {
