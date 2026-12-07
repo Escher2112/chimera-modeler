@@ -34,8 +34,16 @@ final class DrawingController: ObservableObject {
     @Published var throughSelection = true { didSet { recut() } }
     @Published var hatch = true { didSet { canvas?.needsDisplay = true } }
     @Published var centreLines = true { didSet { canvas?.needsDisplay = true } }
+    // "Dimensions on" (DrawingDims.swift; his 09:18: "if you say dimensions on, it gives you every major criteria and thing
+    // you would need to build that as if... a machinist was trying to build it using good drawing standards") and GD&T
+    @Published var dimensionsOn = false { didSet { recut() } }
+    @Published var gdtOn = true { didSet { recut() } }
+    var dims: [Dim] = []
+    var datums: [Datum] = []
+    var notes: [String] = []
+    var margins: [String: (top: Double, bottom: Double, left: Double, right: Double)] = [:]   // per view, sheet mm, for the dimensions
     weak var canvas: DrawingCanvasNSView?
-    private var probe: Renderer?
+    private(set) var probe: Renderer?
     private var seen = -1, seenSel = "", timer: Timer?
 
     init(state: AppState) {
@@ -110,6 +118,7 @@ final class DrawingController: ObservableObject {
             }
         }
         decorate(&out, cut: c)
+        if dimensionsOn { autoDimension(out) } else { dims = []; datums = []; notes = []; margins = [:] }
         layout(&out)
         views = out
         status = String(format: "%d views · rays %.3f mm apart · %.1f M rays and points · %.0f ms", out.count, px * 1000, Double(rays) / 1e6, (CACurrentMediaTime() - t0) * 1000)
@@ -117,23 +126,23 @@ final class DrawingController: ObservableObject {
     }
 
     // Centre lines from the model's round features, and the section's cutting-plane line on the top view.
+    // where along its axis a feature really is: the material just outside a hole's wall (or inside a boss's), sampled along the
+    // axis on both sides of it (side: a direction across the axis); a hole's cutter reaches far past the part it cuts, so its
+    // own length would be wrong
+    func span(_ f: Drawing.RoundFeature, side: SIMD3<Double>) -> (Double, Double)? {
+        guard let r = probe else { return nil }
+        let off = f.hole ? f.radius + 2e-4 : max(f.radius - 2e-4, f.radius * 0.5)
+        let N = 400
+        var pts: [SIMD3<Float>] = []
+        for sgn in [-1.0, 1.0] { for i in 0..<N { let t = -f.halfLength + 2 * f.halfLength * Double(i) / Double(N - 1); pts.append(SIMD3<Float>(f.centre + f.axis * t + side * off * sgn)) } }
+        let d = r.sdfProbe(pts)
+        guard d.count == pts.count else { return nil }
+        var lo = Double.infinity, hi = -Double.infinity
+        for k in pts.indices where d[k] < 0 { let t = -f.halfLength + 2 * f.halfLength * Double(k % N) / Double(N - 1); lo = min(lo, t); hi = max(hi, t) }
+        return lo <= hi ? (lo, hi) : nil
+    }
     private func decorate(_ v: inout [View], cut c: SIMD3<Double>) {
-        guard let r = probe else { return }
         let feats = Drawing.roundFeatures(state.doc)
-        // where along its axis a feature really is: the material just outside a hole's wall (or inside a boss's), sampled along
-        // the axis on both sides; the centre line then runs that far, and 3 mm more each way (a hole's cutter reaches far past
-        // the part it cuts, so its own length would be wrong)
-        func span(_ f: Drawing.RoundFeature, side: SIMD3<Double>) -> (Double, Double)? {
-            let off = f.hole ? f.radius + 2e-4 : max(f.radius - 2e-4, f.radius * 0.5)
-            let N = 400
-            var pts: [SIMD3<Float>] = []
-            for sgn in [-1.0, 1.0] { for i in 0..<N { let t = -f.halfLength + 2 * f.halfLength * Double(i) / Double(N - 1); pts.append(SIMD3<Float>(f.centre + f.axis * t + side * off * sgn)) } }
-            let d = r.sdfProbe(pts)
-            guard d.count == pts.count else { return nil }
-            var lo = Double.infinity, hi = -Double.infinity
-            for k in pts.indices where d[k] < 0 { let t = -f.halfLength + 2 * f.halfLength * Double(k % N) / Double(N - 1); lo = min(lo, t); hi = max(hi, t) }
-            return lo <= hi ? (lo, hi) : nil
-        }
         for i in v.indices where v[i].kind == .outline {
             let pl = v[i].plane, n = simd_normalize(simd_cross(pl.u, pl.v))
             var marks: [(SIMD2<Double>, Double)] = [], cls: [(SIMD2<Double>, SIMD2<Double>)] = []
@@ -170,19 +179,20 @@ final class DrawingController: ObservableObject {
 
     // Third-angle (US): the top above the front, the right side to its right, lined up with the front (the top shares its x,
     // the side its height); SECTION A-A right of the top view, level with it. Sheet units are model millimetres; gaps 25 mm
-    // (a view's title takes the first 13 under it).
+    // between the views' dimensions (a view's title takes the first 13 under it).
+    func margin(_ n: String) -> (top: Double, bottom: Double, left: Double, right: Double) { margins[n] ?? (0, 0, 0, 0) }
     func layout(_ v: inout [View]) {
         let gap = 25.0
         guard let fi = v.firstIndex(where: { $0.note == "front" }) else { return }
-        let f = v[fi]
+        let f = v[fi], mf = margin("front"), mt = margin("top"), ms = margin("right side")
         v[fi].offset = .zero
-        if let ti = v.firstIndex(where: { $0.note == "top" }) { v[ti].offset = SIMD2(0, (f.hi.y - v[ti].lo.y) * 1000 + gap) }
-        if let si = v.firstIndex(where: { $0.note == "right side" }) { v[si].offset = SIMD2((f.hi.x - v[si].lo.x) * 1000 + gap, 0) }
+        if let ti = v.firstIndex(where: { $0.note == "top" }) { v[ti].offset = SIMD2(0, f.hi.y * 1000 + mf.top + gap + mt.bottom - v[ti].lo.y * 1000) }
+        if let si = v.firstIndex(where: { $0.note == "right side" }) { v[si].offset = SIMD2(f.hi.x * 1000 + mf.right + gap + ms.left - v[si].lo.x * 1000, 0) }
         if let ai = v.firstIndex(where: { $0.kind == .section }), let ti = v.firstIndex(where: { $0.note == "top" }) {
             let t = v[ti], a = v[ai]
-            // its left edge at the right side's left edge (or, if that is further left, a gap right of the top view)
+            // its left edge at the right side's left edge (or, if that is further left, a gap right of the top view's dimensions)
             let sideLeft = v.first(where: { $0.note == "right side" }).map { $0.lo.x * 1000 + $0.offset.x } ?? -Double.infinity
-            let x = max(t.hi.x * 1000 + t.offset.x + gap, sideLeft)
+            let x = max(t.hi.x * 1000 + t.offset.x + mt.right + gap, sideLeft)
             // level with the top view: their middles at one height
             let ty = (t.lo.y + t.hi.y) / 2 * 1000 + t.offset.y
             v[ai].offset = SIMD2(x - a.lo.x * 1000, ty - (a.lo.y + a.hi.y) / 2 * 1000)
@@ -191,11 +201,13 @@ final class DrawingController: ObservableObject {
     var sheetBounds: CGRect {
         var r = CGRect.null
         for v in views {
-            let a = v.lo * 1000 + v.offset, b = v.hi * 1000 + v.offset
+            let m = margin(v.note)
+            let a = v.lo * 1000 + v.offset - SIMD2(m.left, m.bottom), b = v.hi * 1000 + v.offset + SIMD2(m.right, m.top)
             r = r.union(CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y))
         }
         guard !r.isNull else { return CGRect(x: 0, y: 0, width: 100, height: 100) }
-        return CGRect(x: r.minX - 15, y: r.minY - 27, width: r.width + 30, height: r.height + 42)
+        let notesH = notes.isEmpty ? 0 : Double(notes.count) * 4.5 + 4
+        return CGRect(x: r.minX - 15, y: r.minY - 27 - notesH, width: r.width + 30, height: r.height + 42 + notesH)
     }
 }
 
@@ -216,8 +228,8 @@ final class DrawingCanvasNSView: NSView {
     }
     func S(_ p: SIMD2<Double>) -> CGPoint { CGPoint(x: bounds.midX + (CGFloat(p.x) - centre.x) * ppmm, y: bounds.midY + (CGFloat(p.y) - centre.y) * ppmm) }
     // line weights (ASME Y14.2 as taught: 0.6 mm thick, 0.3 mm thin) on screen, kept readable at any zoom
-    private var thick: CGFloat { min(max(0.6 * ppmm * 0.6, 1.3), 3.2) }
-    private var thin: CGFloat { min(max(0.3 * ppmm * 0.6, 0.7), 1.6) }
+    var thick: CGFloat { min(max(0.6 * ppmm * 0.6, 1.3), 3.2) }
+    var thin: CGFloat { min(max(0.3 * ppmm * 0.6, 0.7), 1.6) }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctl, let g = NSGraphicsContext.current?.cgContext else { return }
@@ -289,15 +301,16 @@ final class DrawingCanvasNSView: NSView {
                 label(v.note, at: P(SIMD2(mid, v.lo.y) + SIMD2(0, -0.011)), size: 2.5 * ppmm * 1.4, weight: .regular)
             }
         }
-        // the scale bar: 10 mm of model
-        let x0 = paper.minX + 14, y0 = paper.minY + 12
+        drawDimensions(ctl, g)                                // DrawingDims.swift, when Dimensions is on
+        // the scale bar: 10 mm of model, bottom right (the notes take the bottom left)
+        let x0 = paper.maxX - 14 - 10 * ppmm, y0 = paper.minY + 12
         g.setStrokeColor(NSColor.black.cgColor); g.setLineWidth(1.2); g.setLineDash(phase: 0, lengths: [])
         g.strokeLineSegments(between: [CGPoint(x: x0, y: y0), CGPoint(x: x0 + 10 * ppmm, y: y0), CGPoint(x: x0, y: y0 - 3), CGPoint(x: x0, y: y0 + 3),
                                         CGPoint(x: x0 + 10 * ppmm, y: y0 - 3), CGPoint(x: x0 + 10 * ppmm, y: y0 + 3)])
         label("10 mm", at: CGPoint(x: x0 + 5 * ppmm, y: y0 + 4 + 2.5 * ppmm), size: 2.5 * ppmm * 1.4, weight: .regular)
     }
     // size: the font's point size; a capital letter is about 0.7 of it tall, so 3.5 mm capitals take 3.5 / 0.7 = 1.4 x 3.5 mm
-    private func label(_ s: String, at p: CGPoint, size: CGFloat, weight: NSFont.Weight) {
+    func label(_ s: String, at p: CGPoint, size: CGFloat, weight: NSFont.Weight) {
         let a = NSAttributedString(string: s, attributes: [.font: NSFont.systemFont(ofSize: min(max(size, 6), 60), weight: weight), .foregroundColor: NSColor.black])
         let sz = a.size()
         a.draw(at: CGPoint(x: p.x - sz.width / 2, y: p.y - sz.height / 2))
@@ -335,11 +348,15 @@ struct DrawingWorkspace: View {
             HStack(spacing: 10) {
                 Image(systemName: "doc.plaintext").foregroundStyle(.secondary)
                 Text("Drawing").font(.headline)
-                Picker("Section A-A through", selection: $ctl.throughSelection) {
-                    Text("the selected part's middle").tag(true); Text("the middle of everything").tag(false)
+                Picker("A-A through", selection: $ctl.throughSelection) {
+                    Text("the selection").tag(true); Text("the middle").tag(false)
                 }.fixedSize().help("where SECTION A-A cuts: through the middle of the part selected (a hole's axis, a boss), or of the whole model")
-                Toggle("Centre lines", isOn: $ctl.centreLines).help("centre marks and centre lines on every hole and boss")
-                Toggle("Hatching", isOn: $ctl.hatch).help("the section's cut faces drawn with 45-degree section lines")
+                Toggle("Dimensions", isOn: $ctl.dimensionsOn).help("dimension the part as a machinist needs it: overall sizes, steps, holes (n X, THRU) located from the left and front edges, true radii, a tolerance note")
+                Menu("Show") {
+                    Toggle("GD&T: datums, basic locations, position and flatness", isOn: $ctl.gdtOn).disabled(!ctl.dimensionsOn)
+                    Toggle("Centre lines", isOn: $ctl.centreLines)
+                    Toggle("Section hatching", isOn: $ctl.hatch)
+                }.fixedSize().help("what the sheet shows besides the views")
                 Spacer()
                 Button { ctl.canvas?.fit() } label: { Label("Fit", systemImage: "arrow.up.left.and.down.right.magnifyingglass") }.help("Fit the sheet in the view (F)")
                 Button("Done") { ctl.close() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).help("back to the 3D view alone")

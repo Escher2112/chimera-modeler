@@ -1779,6 +1779,17 @@ enum Headless {
                                     ok ? "ok  " : "FAIL", size(front).x, size(front).y, size(top).x, size(top).y, size(side).x, size(side).y,
                                     loops.map { String(format: "%.1fx%.1f", $0.x, $0.y) }.joined(separator: " "), stepLen * 1000, marks, fl, sl, size(sec).x, size(sec).y, sec?.lines.count ?? 0))
                 allOK = allOK && ok
+                // Dimensions on (DrawingDims.swift), with GD&T: every size once, holes located from the left and front edges
+                // (basic), callouts n X with THRU, datums A B C, the notes. The same bracket: no blends, so no radii.
+                dc.dimensionsOn = true
+                let texts = dc.dims.map { ($0.basic ? "[" + $0.text + "]" : $0.text) }.sorted()
+                let wantTexts = ["10", "100", "22", "50", "2X Ø8 THRU", "Ø16 THRU", "Ø30", "[14]", "[25]", "[50]", "[86]"].sorted()
+                let frames = dc.dims.filter { !$0.frame.isEmpty }.map { $0.frame.joined(separator: " ") }
+                let ok2 = texts == wantTexts && frames.count == 2 && frames.allSatisfy { $0 == "⌖ Ø0.2 Ⓜ A B C" }
+                    && dc.datums.map(\.letter).sorted() == ["A", "B", "C"] && dc.notes.count == 4
+                lines.append(String(format: "%@ drawing, Dimensions on: %@ (want 10 100 22 50, 2X Ø8 THRU, Ø16 THRU, Ø30, basic [14] [25] [50] [86]); %d position frames to A B C (want 2); datums %@; %d notes",
+                                    ok2 ? "ok  " : "FAIL", texts.joined(separator: " "), frames.count, dc.datums.map(\.letter).joined(separator: " "), dc.notes.count))
+                allOK = allOK && ok2
                 dc.close()
             }
             // ------------------------------------------------------------ desktop backgrounds (Desktops.swift)

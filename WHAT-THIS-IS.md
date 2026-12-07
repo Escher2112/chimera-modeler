@@ -59,6 +59,18 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-07 10:45: DRAWINGS, STAGE 3 DONE: "DIMENSIONS ON" WITH GD&T (DrawingDims.swift; self-test 230/230).** His 09:18
+ask. Chimera dimensions from how the part was BUILT: every cylinder is a round feature (subtracted: a hole, THRU when its
+cutter passes clean through the material, probed along the axis; added: a boss); a Round blend's fillet R = k/(1-sqrt 1/2)
+placed by probing the base under its foot; a rounded box's R noted once TYP; overall sizes and steps measured off the views
+(to 0.1 mm). Rules (docs/DRAWINGS-PLAN.md 3b): each size once, in the view that shows it true; holes n X, located from the
+left and front edges (baseline); callouts in a column right of the top view on leaders; rows 10 mm out then every 7, the
+shortest nearest; text unidirectional in a break; extension lines 1.5 mm off, 2 mm past; 3.5 mm lettering, 3 mm arrows;
+a general tolerance note (X +-0.5, X.X +-0.2, X.XX +-0.05, angles +-0.5: HIS TO SET, defaults only). GD&T: datums A bottom, B
+left, C front; hole locations basic (boxed); position frames (Ø0.2 at MMC to A B C) under the hole callouts; flatness 0.1
+on A. A blend not set to Round gets a note that it is not a true radius (his rule: radii always true). Toolbar: Dimensions;
+Show menu: GD&T, centre lines, hatching. Tour calls: dimensions on|off, gdt on|off. Only cylinders standing up (axis y) and
+unrotated boxes are dimensioned so far; sketched extrudes' own dimensions, other axes, blind-hole depths: next.
 **2026-12-07 09:55: DRAWINGS, STAGE 2 DONE: THE THREE VIEWS (Drawing.outlineView, viewKernel; self-test 229/229).** His
 09:18: "stage two... keep going"; "Dimensions on" (auto-dimensioning to drafting standards, GD&T) is the next stage, the
 standards researched into docs/DRAWINGS-PLAN.md 3b. The sheet now: FRONT, TOP above it, RIGHT SIDE to its right (outlines,
