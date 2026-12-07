@@ -41,7 +41,7 @@ struct MeshRef: Codable, Equatable {
     }
 }
 let meshResolutions = [128, 256, 512, 1024, 2048, 4096]
-let bakeFormatVersion = 2                 // bump when the baked layout or maths changes: old caches are then rebuilt
+let bakeFormatVersion = 3                 // bump when the baked layout or maths changes: old caches are then rebuilt
 
 enum MeshError: LocalizedError {
     case unreadable(String), format(String), empty, gpu(String)
@@ -446,7 +446,7 @@ final class MeshVolume {
     let brickCount: Int
     let index: MTLBuffer                 // per brick: 0 = far from the surface, else 1 + its number in `bricks`
     let coarse: MTLBuffer                // Float16 per brick corner, (bricks + 1) per axis, in cells
-    let bricks: MTLBuffer                // Float16, 729 per near brick (9 x 9 x 9 points), in cells
+    let bricks: MTLBuffer                // Float16, the kept bricks at their levels (Adaptive.swift), in cells
     var bytes: Int { index.length + coarse.length + bricks.length }
     init(key: String, resolution: Int, grid: MeshGrid, triangles: Int, brickCount: Int, index: MTLBuffer, coarse: MTLBuffer, bricks: MTLBuffer) {
         self.key = key; self.resolution = resolution; self.grid = grid; self.triangles = triangles; self.brickCount = brickCount
@@ -505,6 +505,7 @@ final class MeshVolume {
         func i32(_ v: Int32) { var x = v; head.append(Data(bytes: &x, count: 4)) }
         func f32(_ v: Float) { var x = v; head.append(Data(bytes: &x, count: 4)) }
         i32(Int32(bakeFormatVersion)); i32(Int32(resolution)); i32(Int32(triangles)); i32(Int32(brickCount))
+        i32(Int32(bitPattern: UInt32(bricks.length / 54)))      // 27-value units of brick data (format 3: bricks at levels)
         for a in 0..<3 { i32(grid.cells[a]) }
         for a in 0..<3 { f32(grid.gridMin[a]) }
         f32(grid.cell)
@@ -527,18 +528,21 @@ final class MeshVolume {
         try FileManager.default.moveItem(at: tmp, to: url)
     }
     static func read(_ url: URL, key: String, device: MTLDevice) -> MeshVolume? {
-        guard let fh = try? FileHandle(forReadingFrom: url), let head = try? fh.read(upToCount: 8 + 4 * 17), head.count == 8 + 4 * 17,
+        guard let fh = try? FileHandle(forReadingFrom: url), let head = try? fh.read(upToCount: 8 + 4 * 18), head.count == 8 + 4 * 18,
               Array(head.prefix(8)) == magic else { return nil }
         defer { try? fh.close() }
-        let v = head.withUnsafeBytes { raw in (0..<17).map { raw.loadUnaligned(fromByteOffset: 8 + 4 * $0, as: UInt32.self) } }
+        let v0 = head.withUnsafeBytes { raw in (0..<18).map { raw.loadUnaligned(fromByteOffset: 8 + 4 * $0, as: UInt32.self) } }
+        // header: version, resolution, triangles, bricks, the bricks' 27-value units, then the grid (fields 4-16 as before)
+        let units = Int(v0[4])
+        let v = Array(v0.prefix(4)) + Array(v0.dropFirst(5))
         let iv = { (k: Int) in Int32(bitPattern: v[k]) }, fv = { (k: Int) in Float(bitPattern: v[k]) }
         guard iv(0) == Int32(bakeFormatVersion) else { return nil }
         var g = MeshGrid(lo: .zero, hi: .one, resolution: 64)
         g.cells = SIMD3(iv(4), iv(5), iv(6)); g.gridMin = SIMD3(fv(7), fv(8), fv(9)); g.cell = fv(10)
         g.centre = SIMD3(fv(11), fv(12), fv(13)); g.half = SIMD3(fv(14), fv(15), fv(16))
         let B = g.bricks, brickCount = Int(iv(3))
-        guard B.x > 0, B.y > 0, B.z > 0, brickCount >= 0 else { return nil }
-        let nIndex = Int(B.x) * Int(B.y) * Int(B.z) * 4, nCoarse = Int(B.x + 1) * Int(B.y + 1) * Int(B.z + 1) * 2, nBricks = max(brickCount, 1) * 729 * 2
+        guard B.x > 0, B.y > 0, B.z > 0, brickCount >= 0, units >= 0, units <= brickCount * 27 else { return nil }
+        let nIndex = Int(B.x) * Int(B.y) * Int(B.z) * 4, nCoarse = Int(B.x + 1) * Int(B.y + 1) * Int(B.z + 1) * 2, nBricks = max(units, 1) * 54
         func load(_ n: Int, _ real: Int) -> MTLBuffer? {
             guard let b = device.makeBuffer(length: n, options: .storageModeShared) else { return nil }
             var o = 0
@@ -549,7 +553,7 @@ final class MeshVolume {
             }
             return b
         }
-        guard let ib = load(nIndex, nIndex), let cb = load(nCoarse, nCoarse), let bb = load(nBricks, brickCount * 729 * 2) else { return nil }
+        guard let ib = load(nIndex, nIndex), let cb = load(nCoarse, nCoarse), let bb = load(nBricks, units * 54) else { return nil }
         return MeshVolume(key: key, resolution: Int(iv(1)), grid: g, triangles: Int(iv(2)), brickCount: brickCount, index: ib, coarse: cb, bricks: bb)
     }
 }
@@ -740,10 +744,10 @@ enum MeshBaker {
         guard let indexBuf = device.makeBuffer(length: nB * 4, options: .storageModeShared) else { throw MeshError.gpu("out of memory") }
         let ix = indexBuf.contents().bindMemory(to: UInt32.self, capacity: nB)
         memset(indexBuf.contents(), 0, nB * 4)
-        for (k, b) in list.enumerated() { ix[Int(b)] = UInt32(k + 1) }
+        for (k, b) in list.enumerated() { ix[Int(b)] = BrickCode.entry(level: 0, unit: k * 27) }      // Adaptive.swift
         // 3. every point of every kept brick
         guard list.count * 729 < Int(Int32.max) else { throw MeshError.format("Too fine: \(list.count) bricks. Pick a lower resolution.") }
-        let need = Int64(list.count) * (1458 + 4) + Int64(nCoarse) * 2
+        let need = Int64(list.count) * (1458 * 2 + 4) + Int64(nCoarse) * 2 + Int64(nB) * 4      // x2 and the 2nd index: compaction (Adaptive.swift)
         if need > MemoryGovernor.jobBudget() {
             throw MeshError.format("Too fine for the memory free now: \(list.count) bricks need \(MemoryGovernor.gb(need)), the budget is \(MemoryGovernor.gb(MemoryGovernor.jobBudget())). Pick a lower resolution.")
         }
@@ -757,8 +761,9 @@ enum MeshBaker {
         guard let coarseH = device.makeBuffer(length: nCoarse * 2, options: .storageModeShared) else { throw MeshError.gpu("out of memory") }
         let cf = coarseF.contents().bindMemory(to: Float.self, capacity: nCoarse), ch = coarseH.contents().bindMemory(to: Float16.self, capacity: nCoarse)
         for i in 0..<nCoarse { ch[i] = Float16(max(-60000, min(60000, cf[i]))) }
-        return MeshVolume(key: key, resolution: resolution, grid: grid, triangles: v.count / 3, brickCount: list.count,
-                          index: indexBuf, coarse: coarseH, bricks: brickBuf)
+        let full = MeshVolume(key: key, resolution: resolution, grid: grid, triangles: v.count / 3, brickCount: list.count,
+                              index: indexBuf, coarse: coarseH, bricks: brickBuf)
+        return full.compacted(device: device)?.volume ?? full                      // adaptive bricks (Adaptive.swift)
     }
 
     // A rough size for the import dialog: kept bricks are about the surface area in bricks times the shell's thickness.

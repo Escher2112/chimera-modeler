@@ -116,7 +116,7 @@ enum GroupBaker {
     // blended 1 cm into a box (its field read 4 cm out), came out up to 6.7 mm wrong where the box meets it.
     // budget (bytes, Memory.swift): over it, nothing big is made: refused(why) and nil (bakeWithin then halves the resolution)
     static func bake(_ sub: SceneDoc, resolution: Int, key: String, device: MTLDevice, probeAt: (Double) -> ([SIMD3<Float>]) -> [Float],
-                     joinZone: Double = 0, budget: Int64 = .max, refused: ((String) -> Void)? = nil, fullZone: Bool = false,
+                     joinZone: Double = 0, budget: Int64 = .max, refused: ((String) -> Void)? = nil, fullZone: Bool = false, adaptive: Bool = true,
                      progress: (Double) -> Void) -> MeshVolume? {
         guard let (lo, hi) = contentBox(sub) else { return nil }
         let grid = MeshGrid(lo: lo, hi: hi, resolution: resolution)
@@ -134,7 +134,9 @@ enum GroupBaker {
         // per group. fullZone: the old rule, kept for the self-test's comparison only.
         let skinCells = (4 * Float(3).squareRoot() + MeshBaker.band + 0.5) * 1.5
         let reachCells = skinCells + Float(joinZone) / cell                            // how far out the field must be right
-        let probe = probeAt(max(0.01, joinZone + 2 * Double(cell)))
+        // the kept bricks' own values uncapped out to the farthest of their points (the skin + a brick's diagonal): capped
+        // at 1 cm they stepped down against their coarse neighbours by several cells far from the surface (12-07)
+        let probe = probeAt(max(0.01, joinZone + 2 * Double(cell), Double((skinCells + 14) * cell) * 1.2))
         let farProbe = probeAt(Double(reachCells * cell) * 1.5 + 0.005)
         let bx = Int(B.x), by = Int(B.y), bz = Int(B.z)
         let nx = bx + 1, ny = by + 1, nz = bz + 1
@@ -168,7 +170,7 @@ enum GroupBaker {
         }
         progress(0.15)
         // the kept bricks are known now, before anything big is made: 729 Float16 each, plus a chunk of points in flight
-        let need = Int64(list.count) * 1458 + nBr * 4 + nCo * 2 + 2048 * 729 * 20
+        let need = Int64(list.count) * 1458 * 2 + nBr * 8 + nCo * 2 + 2048 * 729 * 20      // x2: compaction's second copy, at most
         if need > budget {
             refused?(String(format: "needs %@ (%d full bricks, kept %.0f cells deep at this resolution), over the %@ budget",
                             MemoryGovernor.gb(need), list.count, Float(fullZone ? joinZone : 0) / cell + skinCells, MemoryGovernor.gb(budget)))
@@ -180,7 +182,7 @@ enum GroupBaker {
               let brickBuf = device.makeBuffer(length: max(list.count, 1) * 729 * 2, options: .storageModeShared) else { return nil }
         let ix = indexBuf.contents().bindMemory(to: UInt32.self, capacity: nB)
         memset(indexBuf.contents(), 0, nB * 4)
-        for (k, b) in list.enumerated() { ix[Int(b)] = UInt32(k + 1) }
+        for (k, b) in list.enumerated() { ix[Int(b)] = BrickCode.entry(level: 0, unit: k * 27) }      // Adaptive.swift
         let ch = coarseH.contents().bindMemory(to: Float16.self, capacity: nx * ny * nz)
         for i in 0..<(nx * ny * nz) { ch[i] = Float16(max(-60000, min(60000, coarseD[i] / cell))) }
         // 3. every point of every kept brick: point l = x + 9 * (y + 9 * z) from the brick's corner, in chunks
@@ -201,8 +203,10 @@ enum GroupBaker {
             k0 = k1
             progress(0.15 + 0.84 * Double(k0) / Double(max(list.count, 1)))
         }
-        return MeshVolume(key: key, resolution: resolution, grid: grid, triangles: sub.parts.count, brickCount: list.count,
-                          index: indexBuf, coarse: coarseH, bricks: brickBuf)
+        let full = MeshVolume(key: key, resolution: resolution, grid: grid, triangles: sub.parts.count, brickCount: list.count,
+                              index: indexBuf, coarse: coarseH, bricks: brickBuf)
+        guard adaptive else { return full }
+        return full.compacted(device: device)?.volume ?? full                      // adaptive bricks (Adaptive.swift)
     }
 
     // The bake within the memory budget: the resolution asked for if it fits, else half of it, until it does (128 at the

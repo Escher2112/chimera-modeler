@@ -112,7 +112,9 @@ small goop groups huge: the same lesson A1 must design for). Not yet: the drawin
 - Self-test: a known shape baked, its error checked against the analytic one.
 - Tells us **where** the bakes actually lose detail, before anything is built to fix it.
 
-**A1. Tolerance-driven bakes with one finer level (about 3-5%).**
+**A1. Tolerance-driven bakes with one finer level (about 3-5%).** BUILT DIFFERENTLY 2026-12-07 14:30 (Adaptive.swift): instead
+of a FINER level, every kept brick is stored COARSER where its own values allow (3 levels), and full detail lives only in the
+skin (the blend zone from the coarse grid). Statue at 2048: 328 MB, was 781 MB. A finer-than-base level is still open.
 - The Bake picker gains "to a tolerance (mm)" beside 512 / 1024 / 2048.
 - Bake at the base resolution. Measure each kept brick's interpolation error at test points between its samples. Refine
   the bricks over tolerance into 2x2x2 or 4x4x4 finer bricks in a second pool, plus every brick a sub-2-cell part touches.

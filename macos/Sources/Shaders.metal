@@ -129,7 +129,7 @@ struct MeshInfo {
   uint4 e;                      // grid size in bricks
   device const uint* index;     // per brick: 0 = far from the surface (use coarse), else 1 + its number in bricks
   device const half* coarse;    // one value per brick corner, e + 1 per axis
-  device const half* bricks;    // 729 values per near brick
+  device const half* bricks;    // the kept bricks at their levels (Adaptive.swift)
   ulong pad;
 };
 
@@ -188,13 +188,16 @@ float meshDist(Ctx c, int slot, float3 q, float3 s, float grow) {
   uint slotB = M.index[(b.z * B.y + b.y) * B.x + b.x];
   float v;
   if (slotB != 0u) {
-    device const half* br = M.bricks + (slotB - 1u) * 729u;
-    float3 l = gc - float3(b) * 8.0;
-    int3 i0 = min(int3(l), int3(7));
+    // a kept brick at its level (Adaptive.swift): 0 = 9^3 points every cell, 1 = 5^3 every 2nd, 2 = 3^3 every 4th; the entry
+    // is level << 30 | (offset in 27-value units + 1). MUST MATCH MeshVolume.sample.
+    int lev = int(slotB >> 30u), n = 8 >> lev, P = n + 1;
+    device const half* br = M.bricks + ((slotB & 0x3FFFFFFFu) - 1u) * 27u;
+    float3 l = (gc - float3(b) * 8.0) / float(1 << lev);
+    int3 i0 = min(int3(l), int3(n - 1));
     float3 f = l - float3(i0);
-    int o = i0.z * 81 + i0.y * 9 + i0.x;
-    float c00 = mix(float(br[o]), float(br[o + 1]), f.x), c10 = mix(float(br[o + 9]), float(br[o + 10]), f.x);
-    float c01 = mix(float(br[o + 81]), float(br[o + 82]), f.x), c11 = mix(float(br[o + 90]), float(br[o + 91]), f.x);
+    int o = i0.z * P * P + i0.y * P + i0.x, PP = P * P;
+    float c00 = mix(float(br[o]), float(br[o + 1]), f.x), c10 = mix(float(br[o + P]), float(br[o + P + 1]), f.x);
+    float c01 = mix(float(br[o + PP]), float(br[o + PP + 1]), f.x), c11 = mix(float(br[o + PP + P]), float(br[o + PP + P + 1]), f.x);
     v = mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
   } else {
     uint sy = B.x + 1u, sz = (B.x + 1u) * (B.y + 1u);

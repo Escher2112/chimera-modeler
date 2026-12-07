@@ -59,6 +59,20 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-07 14:30: LEVER 3, ADAPTIVE BRICKS (Adaptive.swift; bake format 3; self-test 234/234).** His "pull every lever".
+After a bake, each kept brick is stored as coarsely as its own values allow: level 0 = 9^3 points (1,458 B), 1 = 5^3 every 2nd
+cell (270 B), 2 = 3^3 every 4th (54 B), only if ALL 729 fine values come back within 0.02 cells + 0.01 x |value| (far out the
+field only sets the step). Index entry = level << 30 | (offset in 27-value units + 1); meshDist decodes it; MeshVolume.sample is
+the CPU's copy and the self-test holds the GPU to it (0.0001 cells). Both bakers (mesh and group) compact; the file header
+gains the brick units (format 3: every old cache rebuilds once). Also: a group bake's kept bricks are now measured uncapped out
+to their farthest point (capped at 1 cm they stepped against the coarse grid by several cells far out). Self-test (24 goop
+blobs at 256): 1,707 full / 4,258 half / 4,449 quarter = 4 MB instead of 15; the field moves at most 0.84 of its allowance;
+where kept bricks meet, the jump is at most 0.92 of it; the one big seam left (7.1 cells) is between a kept brick and the
+coarse grid at -17 cells, deep inside the solid (inside/outside still 100%). THE BUNNY AT 2048: the statue 328 MB (was 781;
+this morning ~45 GB over 20 groups), its scan 379 MB (was 647), run peak 4.64 GB, deviation numbers unchanged (mean |d|
+0.1215 vs 0.1217 mm). Two old checks assumed 729 values per brick and crashed (the mesh-bake check, the cache round trip):
+both now go through the real lookup / real lengths. My process watchdog (pgrep -f) never matched the process: the peak
+numbers are from time -l.
 **2026-12-07 14:00: BAKES: FULL DETAIL IN THE SKIN ONLY + NO BAKE INSIDE A BAKE (self-test 233/233).** His idea ("you only
 need the fine mesh on the very surface... do you really need 360 cells deep?"). (1) A group bake keeps whole bricks only in
 the skin (~17 cells); its blend zone is read from the coarse grid (8 cells apart), measured uncapped out to the whole zone

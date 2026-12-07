@@ -1198,13 +1198,14 @@ enum Headless {
                 do {
                     let g = vs.grid, B = g.bricks
                     let ix = vs.index.contents().bindMemory(to: UInt32.self, capacity: Int(B.x * B.y * B.z))
-                    let br = vs.bricks.contents().bindMemory(to: Float16.self, capacity: vs.brickCount * 729)
                     var worst = 0.0, n = 0
+                    // through the lookup the shader uses (MeshVolume.sample: the bricks are stored at levels, Adaptive.swift)
                     for b in 0..<Int(B.x * B.y * B.z) where ix[b] != 0 {
                         let bc = SIMD3<Float>(Float(b % Int(B.x)), Float((b / Int(B.x)) % Int(B.y)), Float(b / Int(B.x * B.y))) * 8
                         for l in 0..<729 {
-                            let p = g.gridMin + (bc + SIMD3(Float(l % 9), Float((l / 9) % 9), Float(l / 81))) * g.cell
-                            let want = Double(simd_length(p)) - 0.5, got = Double(Float(br[(Int(ix[b]) - 1) * 729 + l])) * Double(g.cell)
+                            let q = bc + SIMD3(Float(l % 9), Float((l / 9) % 9), Float(l / 81)) * 0.999 + 0.0005   // inside this brick
+                            let p = g.gridMin + q * g.cell
+                            let want = Double(simd_length(p)) - 0.5, got = Double(vs.sample(q)) * Double(g.cell)
                             if abs(want) < Double(MeshBaker.band * g.cell) { worst = max(worst, abs(got - want)); n += 1 }
                         }
                     }
@@ -1263,7 +1264,7 @@ enum Headless {
                     same = back.grid == vs.grid && back.brickCount == vs.brickCount
                         && memcmp(back.index.contents(), vs.index.contents(), vs.index.length) == 0
                         && memcmp(back.coarse.contents(), vs.coarse.contents(), vs.coarse.length) == 0
-                        && memcmp(back.bricks.contents(), vs.bricks.contents(), vs.brickCount * 729 * 2) == 0
+                        && back.bricks.length >= vs.bricks.length && memcmp(back.bricks.contents(), vs.bricks.contents(), vs.bricks.length) == 0
                 }
                 try? FileManager.default.removeItem(at: tmp)
                 allOK = allOK && same
@@ -1657,10 +1658,10 @@ enum Headless {
                         rO.gridTargetCells = 262_144
                         oldBytes = GroupBaker.bake(GroupBaker.subtree(d, blobs.id), resolution: 256, key: "old-rule", device: dev,
                                                    probeAt: { m in rO.gridMargin = m; return { rO.sdfProbe($0) } }, joinZone: GroupBaker.joinZone(blobs),
-                                                   fullZone: true, progress: { _ in })?.bytes ?? 0
+                                                   fullZone: true, adaptive: false, progress: { _ in })?.bytes ?? 0   // the old way entirely
                     }
                     let ok = p99 < 0.6 * cell && Double(agree) / Double(max(far, 1)) > 0.999 && drawn == 3 && near.count > 500 && vb.bytes < oldBytes
-                    lines.append(String(format: "%@ baked groups: a blob group and a cut group baked at 256 (cell %.2f mm); at %d points near the surface the baked field differs from the live one by %.3f mm (99%%, want under 0.6 cell); inside/outside agree at %.2f%% of %d points over 2 cells away; %d parts drawn (want 3); the blob group stored in %@ (its whole blend zone at full detail: %@)",
+                    lines.append(String(format: "%@ baked groups: a blob group and a cut group baked at 256 (cell %.2f mm); at %d points near the surface the baked field differs from the live one by %.3f mm (99%%, want under 0.6 cell); inside/outside agree at %.2f%% of %d points over 2 cells away; %d parts drawn (want 3); the blob group stored in %@ (the old way, its whole blend zone at full detail and no adaptive bricks: %@)",
                                         ok ? "ok  " : "FAIL", cell * 1000, near.count, p99 * 1000, 100 * Double(agree) / Double(max(far, 1)), far, drawn,
                                         MemoryGovernor.gb(Int64(vb.bytes)), MemoryGovernor.gb(Int64(oldBytes))))
                     allOK = allOK && ok
@@ -1883,6 +1884,66 @@ enum Headless {
                                         got.map(String.init).joined(separator: ","), want.map(String.init).joined(separator: ","), bandsOK ? "ok" : "wrong"))
                     allOK = allOK && ok
                 } else { lines.append("FAIL deviation overlay: no renderer or no numbers"); allOK = false }
+            }
+            // ------------------------------------------------------------ adaptive bricks (Adaptive.swift)
+            // 24 goop blobs in one group, baked at 256 both ways (every kept brick full; then each as coarse as its values
+            // allow). The CPU's lookup on each (sample) must agree within the tolerance everywhere; the GPU's (meshDist,
+            // through the renderer) must equal the CPU's on the adaptive one; across brick faces the field may jump by no
+            // more than the tolerance. Then what it saved.
+            do {
+                var rng = SplitMix(777)
+                func u() -> Double { rng.uniform() }
+                var d = SceneDoc(); d.settings.floor = false; d.settings.water = false; d.lights = []
+                var g = CSGGroup(); g.id = "Gadapt"; g.name = "Adaptive"; g.bake = 256
+                d.groups = [g]
+                d.parts = (0..<24).map { _ in
+                    var e = Part(type: "ellipsoid"); e.pos = [0.2 * u() - 0.1, 0.2 * u(), 0.2 * u() - 0.1]
+                    e.size = [0.02 + 0.04 * u(), 0.02 + 0.04 * u(), 0.02 + 0.04 * u()]; e.rot = [360 * u(), 360 * u(), 360 * u()]
+                    e.style = "goop"; e.blend = 0.01; e.round = 0; e.parent = "Gadapt"; return e
+                }
+                let sB = AppState(fresh: true); sB.load(d, url: nil); sB.bakes.bakeAllNow()
+                let sub = GroupBaker.subtree(d, "Gadapt")
+                let sF = AppState(fresh: true); sF.load(sub, url: nil)
+                let rF = makeRenderer(sF)
+                rF?.gridTargetCells = 262_144                       // as the bake's own measuring renderer
+                if let va = sB.bakes.ready("Gadapt"), let rB = makeRenderer(sB), let rF, let dev = sF.meshes.device,
+                   let vf = GroupBaker.bake(sub, resolution: 256, key: "full", device: dev, probeAt: { m in rF.gridMargin = m; return { rF.sdfProbe($0) } },
+                                            joinZone: 0, adaptive: false, progress: { _ in }) {
+                    let cells = SIMD3<Float>(va.grid.cells), cell = va.grid.cell
+                    // points all over the kept bricks and the coarse grid alike
+                    let gpts = (0..<60_000).map { _ in SIMD3<Float>(Float(u()), Float(u()), Float(u())) * (cells - 0.01) + 0.005 }
+                    // how far the field moved, as a share of what was allowed there (1 = exactly the allowance)
+                    var worstFA: Float = 0
+                    for q in gpts { let f = vf.sample(q); worstFA = max(worstFA, abs(va.sample(q) - f) / BrickCode.allowed(f, BrickCode.tolerance)) }
+                    let world = gpts.map { va.grid.gridMin + $0 * cell }
+                    let gpu = rB.sdfProbe(world)
+                    var worstGC: Float = 0
+                    for k in gpts.indices { worstGC = max(worstGC, abs(gpu[k] / cell - va.sample(gpts[k]))) }
+                    // across brick faces: just either side of x = 8k (in cells), at random y, z
+                    // between two kept bricks (where levels meet) and between a kept brick and the coarse grid
+                    var worstJump: Float = 0, worstKC: Float = 0, kcAt: Float = 0
+                    let B = va.grid.bricks
+                    func kept(_ q: SIMD3<Float>) -> Bool {
+                        let b = SIMD3<Int32>(min(Int32(q.x / 8), B.x - 1), min(Int32(q.y / 8), B.y - 1), min(Int32(q.z / 8), B.z - 1))
+                        return va.index.contents().load(fromByteOffset: Int((b.z * B.y + b.y) * B.x + b.x) * 4, as: UInt32.self) != 0
+                    }
+                    for _ in 0..<200_000 {
+                        let bx = Float(1 + Int(u() * Double(B.x - 1))) * 8
+                        let y = Float(u()) * (cells.y - 0.01), z = Float(u()) * (cells.z - 0.01)
+                        let a = SIMD3(bx - 0.0005, y, z), c = SIMD3(bx + 0.0005, y, z)
+                        let j = abs(va.sample(a) - va.sample(c))
+                        let allow = BrickCode.allowed(min(abs(va.sample(a)), abs(va.sample(c))), BrickCode.tolerance)
+                        if kept(a) && kept(c) { worstJump = max(worstJump, j / allow) } else if kept(a) != kept(c), j > worstKC { worstKC = j; kcAt = va.sample(a) }
+                    }
+                    let lv = (0...2).map { l in (0..<(va.index.length / 4)).reduce(0) { n, b in
+                        let e = va.index.contents().load(fromByteOffset: b * 4, as: UInt32.self); return n + (e != 0 && BrickCode.level(e) == l ? 1 : 0) } }
+                    let tol = BrickCode.tolerance
+                    let ok = worstFA <= 1.05 && worstGC < 1e-3 && worstJump <= 1.6 && va.bricks.length < vf.bricks.length && lv.reduce(0, +) == va.brickCount
+                    lines.append(String(format: "%@ adaptive bricks: %d kept bricks stored %d full / %d at half / %d at quarter detail: %@ of brick data instead of %@; the field moved %.2f of its allowance at most (%.2f cells at the surface + 1%% of the distance; want <= 1); GPU = CPU lookup to %.6f cells; the jump where kept bricks meet %.2f of the allowance at most; where one meets the coarse grid %.2f cells (at a value of %.1f cells)",
+                                        ok ? "ok  " : "FAIL", va.brickCount, lv[0], lv[1], lv[2], MemoryGovernor.gb(Int64(va.bricks.length)), MemoryGovernor.gb(Int64(vf.bricks.length)),
+                                        worstFA, tol, worstGC, worstJump, worstKC, kcAt))
+                    allOK = allOK && ok
+                } else { lines.append("FAIL adaptive bricks: the bakes did not happen"); allOK = false }
             }
             // ------------------------------------------------------------ the memory governor (Memory.swift)
             // Three goop-blended spheres (the blend zone that blew a demo up to 45 GB): asked for at 1024 under a 60 MB test
