@@ -1885,6 +1885,108 @@ enum Headless {
                     allOK = allOK && ok
                 } else { lines.append("FAIL deviation overlay: no renderer or no numbers"); allOK = false }
             }
+            // ------------------------------------------------------------ point clouds (PointCloud.swift)
+            // A sphere of 250 mm "scanned": 60,000 points on it with 0.3 mm of noise, 1,200 strays scattered round it, no
+            // normals, written as a text file. Read back, cleaned, baked at 256: the strays must go, every normal must face
+            // out, and the field near the surface must be the sphere's own distance. Plus a points-only PLY with normals.
+            do {
+                var rng = SplitMix(2112)
+                func u() -> Double { rng.uniform() }
+                func gauss() -> Double { (-2 * log(max(u(), 1e-12))).squareRoot() * cos(2 * .pi * u()) }
+                let R = 0.25
+                var text = "", truth = 0
+                for _ in 0..<60_000 {
+                    let z = 2 * u() - 1, t = 2 * .pi * u(), s = (1 - z * z).squareRoot()
+                    let rr = R + 0.0003 * gauss()
+                    text += String(format: "%.6f %.6f %.6f\n", rr * s * cos(t), rr * s * sin(t), rr * z); truth += 1
+                }
+                for _ in 0..<1_200 { text += String(format: "%.6f, %.6f, %.6f\n", 0.8 * u() - 0.4, 0.8 * u() - 0.4, 0.8 * u() - 0.4) }
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("chimera-selftest-cloud.xyz")
+                try? text.write(to: url, atomically: true, encoding: .utf8)
+                var said: [String] = []
+                if let c = try? PointCloud.load(url), let dev = MTLCreateSystemDefaultDevice() {
+                    let (cl, rep) = CloudClean.clean(c)
+                    // strays left: points more than 5 mm off the sphere (one lying on the surface can't be told from the scan)
+                    let strays = cl.points.filter { abs(Double(simd_length($0)) - R) > 0.005 }.count
+                    let outward = zip(cl.points, cl.normals ?? []).filter { simd_dot($0.0, $0.1) > 0 }.count
+                    let outFrac = Double(outward) / Double(max(cl.points.count, 1))
+                    // where the surface ended up: along 5,000 rays from the middle, the stored field's zero (stepping out
+                    // 0.05 cells at a time from 3 cells inside), its radius against the sphere's
+                    func surfaceError(_ v: MeshVolume) -> [Double] {
+                        var err: [Double] = []
+                        let cellD = Double(v.grid.cell)
+                        for _ in 0..<5_000 {
+                            let z = 2 * u() - 1, t = 2 * .pi * u(), s = (1 - z * z).squareRoot()
+                            let dir = SIMD3<Double>(s * cos(t), s * sin(t), z)
+                            func f(_ rr: Double) -> Double {
+                                let p = SIMD3<Float>(dir * rr)
+                                return Double(v.sample((p - v.grid.gridMin) / v.grid.cell))
+                            }
+                            var a = R - 3 * cellD, fa = f(a)
+                            while a < R + 3 * cellD {
+                                let b = a + 0.05 * cellD, fb = f(b)
+                                if fa <= 0 && fb > 0 { err.append(a + (b - a) * (-fa) / (fb - fa) - R); break }
+                                a = b; fa = fb
+                            }
+                        }
+                        return err
+                    }
+                    func stats(_ e: [Double]) -> (p95: Double, worst: Double, mean: Double) {
+                        let a = e.map { abs($0) }.sorted()
+                        return (a.isEmpty ? 1 : a[Int(Double(a.count) * 0.95)], a.last ?? 1, e.reduce(0, +) / Double(max(e.count, 1)))
+                    }
+                    // faithful (smoothing 1.5 x the spacing: the noise comes through, averaged over ~4 points) and smoothed (3 x)
+                    let vSmooth: MeshVolume? = { let keep = CloudBaker.smoothing; CloudBaker.smoothing = 3; defer { CloudBaker.smoothing = keep }
+                                                 return try? CloudBaker.bake(c, resolution: 256, key: "selftest-cloud-3", device: dev) }()
+                    if let v = try? CloudBaker.bake(c, resolution: 256, key: "selftest-cloud", device: dev, log: { said.append($0) }), let vSmooth {
+                        let err = surfaceError(v), errS = surfaceError(vSmooth)
+                        let (p95, worst, meanF) = stats(err), (p95S, worstS, meanS) = stats(errS)
+                        // what noise alone leaves: the surface averages n = (sum w)^2 / sum w^2 = 2 pi h^2 x density points
+                        // (Gaussian weights), so 95% within 1.96 x 0.3 mm / sqrt(n); density = 60,000 / the sphere's area
+                        func theory(_ sm: Double) -> Double {
+                            let spacing = Double(rep.spacing), h = sm * spacing, density = 60_000 / (4 * .pi * R * R)
+                            return 1.96 * 0.0003 / (2 * .pi * h * h * density).squareRoot()
+                        }
+                        // a points-only PLY (text) with normals: read as a cloud, its normals kept
+                        var ply = "ply\nformat ascii 1.0\nelement vertex 500\nproperty float x\nproperty float y\nproperty float z\nproperty float nx\nproperty float ny\nproperty float nz\nend_header\n"
+                        for k in 0..<500 { let a = Double(k) * 0.0126; ply += String(format: "%.5f %.5f 0 %.5f %.5f 0\n", cos(a), sin(a), cos(a), sin(a)) }
+                        let plyURL = FileManager.default.temporaryDirectory.appendingPathComponent("chimera-selftest-cloud.ply")
+                        try? ply.write(to: plyURL, atomically: true, encoding: .utf8)
+                        let pc = try? PointCloud.load(plyURL)
+                        let plyOK = PointCloud.isCloud(plyURL) && pc?.points.count == 500 && pc?.normals?.count == 500
+                        try? FileManager.default.removeItem(at: plyURL)
+                        // a small, tightly curved sphere (20 mm, 8,000 points, no noise): the curvature bias would put the
+                        // surface h^2 / 2R off (about 0.04 mm here); averaged out, it must sit within 0.01 mm on average
+                        var small = ""
+                        for _ in 0..<8_000 {
+                            let z = 2 * u() - 1, t = 2 * .pi * u(), s = (1 - z * z).squareRoot()
+                            small += String(format: "%.7f %.7f %.7f\n", 0.02 * s * cos(t), 0.02 * s * sin(t), 0.02 * z)
+                        }
+                        let smallURL = FileManager.default.temporaryDirectory.appendingPathComponent("chimera-selftest-small.xyz")
+                        try? small.write(to: smallURL, atomically: true, encoding: .utf8)
+                        var smallMean = 1.0, smallN = 0
+                        if let sc = try? PointCloud.load(smallURL), let sv = try? CloudBaker.bake(sc, resolution: 256, key: "selftest-small", device: dev) {
+                            var e: [Double] = []
+                            let cd = Double(sv.grid.cell)
+                            for _ in 0..<2_000 {
+                                let z = 2 * u() - 1, t = 2 * .pi * u(), s = (1 - z * z).squareRoot()
+                                let dir = SIMD3<Double>(s * cos(t), s * sin(t), z)
+                                func f(_ rr: Double) -> Double { Double(sv.sample((SIMD3<Float>(dir * rr) - sv.grid.gridMin) / sv.grid.cell)) }
+                                var a = 0.02 - 3 * cd, fa = f(a)
+                                while a < 0.02 + 3 * cd { let b = a + 0.05 * cd, fb = f(b); if fa <= 0 && fb > 0 { e.append(a + (b - a) * (-fa) / (fb - fa) - 0.02); break }; a = b; fa = fb }
+                            }
+                            smallN = e.count; smallMean = e.reduce(0, +) / Double(max(e.count, 1))
+                        }
+                        try? FileManager.default.removeItem(at: smallURL)
+                        let ok = smallN > 1_900 && abs(smallMean) < 0.00001 && rep.dropped >= 1_100 && strays < 10 && outFrac > 0.995 && err.count > 4_900 && p95 < 1.5 * theory(1.5) && errS.count > 4_900 && p95S < 1.5 * theory(3) && p95S < p95 && worstS < 0.0006 && plyOK && PointCloud.isCloud(url)
+                        lines.append(String(format: "%@ point cloud: 60,000 points on a 250 mm sphere (0.3 mm noise) + 1,200 strays: %d dropped, %d strays left more than 5 mm off (want under 10); normals made, %.2f%% face out; baked at 256 (cell %.2f mm): the surface it made within %.3f mm of the true sphere (95%%; faithful, smoothing 1.5x spacing; noise alone leaves %.3f), worst %.3f mm; smoothed (3x) %.3f mm (noise alone %.3f), worst %.3f; mean offset %+.3f / %+.3f mm; a 20 mm sphere's surface off by %+.4f mm on average (want within 0.01); %@; a points-only PLY with normals %@",
+                                            ok ? "ok  " : "FAIL", rep.dropped, strays, outFrac * 100, Double(v.grid.cell) * 1000, p95 * 1000, theory(1.5) * 1000, worst * 1000, p95S * 1000, theory(3) * 1000, worstS * 1000, meanF * 1000, meanS * 1000, smallMean * 1000,
+                                            said.last ?? "", plyOK ? "read as a cloud, normals kept" : "NOT read right"))
+                        allOK = allOK && ok
+                    } else { lines.append("FAIL point cloud: the bake failed"); allOK = false }
+                } else { lines.append("FAIL point cloud: the file didn't read"); allOK = false }
+                try? FileManager.default.removeItem(at: url)
+            }
             // ------------------------------------------------------------ adaptive bricks (Adaptive.swift)
             // 24 goop blobs in one group, baked at 256 both ways (every kept brick full; then each as coarse as its values
             // allow). The CPU's lookup on each (sample) must agree within the tolerance everywhere; the GPU's (meshDist,

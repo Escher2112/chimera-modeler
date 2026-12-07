@@ -497,7 +497,9 @@ final class MeshVolume {
         let a = (try? FileManager.default.attributesOfItem(atPath: file)) ?? [:]
         let size = (a[.size] as? NSNumber)?.int64Value ?? 0
         let date = (a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let s = "\(file)|\(size)|\(Int64(date))|\(resolution)|v\(bakeFormatVersion)"
+        // a point cloud's field also depends on how it is made (PointCloud.swift): its formula's version and the smoothing
+        let cloud = PointCloud.isCloud(URL(fileURLWithPath: file)) ? "|cloud\(CloudBaker.version)|h\(CloudBaker.smoothing)" : ""
+        let s = "\(file)|\(size)|\(Int64(date))|\(resolution)|v\(bakeFormatVersion)" + cloud
         return SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined().prefix(24).lowercased()
     }
     func write(to url: URL) throws {
@@ -779,6 +781,18 @@ enum MeshBaker {
     }
 }
 
+// a scene's mesh file, baked: a point cloud through CloudBaker (PointCloud.swift), anything else through its triangles
+extension MeshBaker {
+    static func bakeFile(file: String, preread: [[SIMD3<Float>]]?, resolution: Int, key: String, device: MTLDevice,
+                         log: ((String) -> Void)? = nil, progress: @escaping (Double, String) -> Void) throws -> MeshVolume {
+        let url = URL(fileURLWithPath: file)
+        if PointCloud.isCloud(url) {
+            return try CloudBaker.bake(PointCloud.load(url), resolution: resolution, key: key, device: device, log: log ?? { print($0) }, progress: progress)
+        }
+        return try bake(parts: preread ?? MeshFile.loadParts(url), resolution: resolution, key: key, device: device, progress: progress)
+    }
+}
+
 // ============================================================================ the meshes in use
 // Keeps one baked volume per mesh in the scene; loads it from disk, or bakes it in the background. Called on the main
 // thread; bakes run one at a time on their own queue.
@@ -827,9 +841,8 @@ final class MeshLibrary {
             let tris = preread[r.file]
             work.async { [weak self] in
                 let result: Result<MeshVolume, Error> = Result {
-                    let t = try tris ?? MeshFile.loadParts(URL(fileURLWithPath: r.file))
                     var lastShown = 0.0
-                    let v = try MeshBaker.bake(parts: t, resolution: r.resolution, key: key, device: device) { f, what in
+                    let v = try MeshBaker.bakeFile(file: r.file, preread: tris, resolution: r.resolution, key: key, device: device) { f, what in
                         guard f - lastShown > 0.005 || f >= 0.99 else { return }
                         lastShown = f
                         DispatchQueue.main.async { if self?.pending[r.id] == key { self?.progress[r.id] = (f, what); self?.onChange?() } }
@@ -863,8 +876,7 @@ final class MeshLibrary {
             if let v = MeshVolume.read(url, key: key, device: device) { volumes[r.id] = v; continue }
             do {
                 let t0 = Date()
-                let t = try preread[r.file] ?? MeshFile.loadParts(URL(fileURLWithPath: r.file))
-                let v = try MeshBaker.bake(parts: t, resolution: r.resolution, key: key, device: device) { _, _ in }
+                let v = try MeshBaker.bakeFile(file: r.file, preread: preread[r.file], resolution: r.resolution, key: key, device: device, log: log) { _, _ in }
                 log?(String(format: "baked %@ at %d: %d triangles, %d of %d bricks kept, %.0f MB, %.1f s", r.name, r.resolution, v.triangles,
                             v.brickCount, Int(v.grid.bricks.x * v.grid.bricks.y * v.grid.bricks.z), Double(v.bytes) / 1e6, Date().timeIntervalSince(t0)))
                 if MeshVolume.cacheable(r.file) { try? v.write(to: url); MeshVolume.tidyCache(keep: [key]) }

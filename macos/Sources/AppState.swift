@@ -345,9 +345,10 @@ final class AppState: ObservableObject {
     // ------------------------------------------------------------ meshes
     func importMesh() {
         let p = NSOpenPanel()
-        p.allowedContentTypes = MeshFile.extensions.compactMap { UTType(filenameExtension: $0) }
-        p.message = "Choose a mesh to bring in: STL, OBJ, PLY or GLB"
+        p.allowedContentTypes = (MeshFile.extensions + PointCloud.extensions).compactMap { UTType(filenameExtension: $0) }
+        p.message = "Choose a mesh or a point cloud to bring in: STL, OBJ, PLY, GLB, or points (PLY, XYZ, TXT, CSV, PTS)"
         guard p.runModal() == .OK, let url = p.url else { return }
+        if PointCloud.isCloud(url) { importCloud(url); return }
         let parts: [[SIMD3<Float>]]
         do { parts = try MeshFile.loadParts(url) } catch { alert("Couldn't import \(url.lastPathComponent)", error.localizedDescription); return }
         let tris = parts.flatMap { $0 }
@@ -374,13 +375,35 @@ final class AppState: ObservableObject {
         guard a.runModal() == .alertFirstButtonReturn else { return }
         addMesh(url: url, parts: parts, resolution: res.selectedItem?.tag ?? 1024, zUp: up.indexOfSelectedItem == 1)
     }
+    // a point cloud (PointCloud.swift): its points cleaned and turned into a field like a mesh's when it is baked
+    func importCloud(_ url: URL) {
+        let c: PointCloud.Cloud
+        do { c = try PointCloud.load(url) } catch { alert("Couldn't import \(url.lastPathComponent)", error.localizedDescription); return }
+        let a = NSAlert()
+        a.messageText = "Import \(url.lastPathComponent)"
+        a.informativeText = "A point cloud: \(c.points.count.formatted()) points\(c.normals == nil ? "" : ", with normals"). Stray points are dropped and a " +
+            "surface is made through the rest when it is baked. How fine should its grid be?"
+        let res = NSPopUpButton(frame: NSRect(x: 0, y: 30, width: 340, height: 26))
+        for r in meshResolutions where r >= 256 && r <= 2048 { res.addItem(withTitle: "\(r) cells along its longest side"); res.lastItem?.tag = r }
+        res.selectItem(withTag: c.points.count > 1_000_000 ? 2048 : (c.points.count > 100_000 ? 1024 : 512))
+        let up = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
+        up.addItems(withTitles: ["Y is up", "Z is up (most scanners)"])
+        up.selectItem(at: 1)
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 58))
+        box.addSubview(res); box.addSubview(up)
+        a.accessoryView = box
+        a.addButton(withTitle: "Import")
+        a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        addMesh(url: url, parts: [c.points], resolution: res.selectedItem?.tag ?? 1024, zUp: up.indexOfSelectedItem == 1)
+    }
     // A new mesh part, its longest side 1 unit, standing on the floor, in an object of its own.
     func addMesh(url: URL, parts: [[SIMD3<Float>]]?, resolution: Int, zUp: Bool) {
         var half = SIMD3<Float>(0.5, 0.5, 0.5)
         if let p = parts {
             let (lo, hi) = MeshFile.bounds(p.flatMap { $0 })
             half = simd_max((hi - lo) / 2, SIMD3(repeating: 1e-9))
-            meshes.remember(p, for: url.path)
+            if !PointCloud.isCloud(url) { meshes.remember(p, for: url.path) }     // a cloud's points are read again at its bake
         }
         let scale = 0.5 / Double(half.max())
         let ref = MeshRef(id: "m" + String(newId().dropFirst()), name: url.deletingPathExtension().lastPathComponent, file: url.path, resolution: resolution)

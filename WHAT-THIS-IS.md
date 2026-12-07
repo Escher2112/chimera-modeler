@@ -59,6 +59,22 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-07 15:20: POINT CLOUDS (PointCloud.swift; self-test 235/235).** His path, step 2: clouds to blobby blobbies with no
+mesh in between. Import Mesh... takes points too: PLY with points only (text or binary LE; normals kept when present), and
+.xyz .txt .csv .pts (x y z [nx ny nz]). Cleaning: strays out by the 8-nearest mean distance against a ROBUST cut (median + 6
+median deviations, or 2.5 x the median: a mean + 2.5 sigma cut let 81 of 1,200 strays through, the strays inflating sigma);
+then "flying pixels" (a point farther from the plane through its 12 nearest than 3x their spread + half the spacing: a stray
+hovering 5 mm over the surface had neighbours and made a 5.6 mm bump); normals by PCA (12 x (smoothing/1.5)^2 neighbours, at
+most 64: noisy normals carried over a wide smoothing reach spread the surface), oriented by a minimum spanning tree (Hoppe).
+The field (CloudBaker): the mean of IMLS (sum w (q-p).n / sum w) and the distance to the weighted mean plane, whose curvature
+biases cancel (-k<r2>/2 and +k<r2>/2: IMLS alone put the bunny's surface outside on bulges and inside in creases), Gaussian
+h = 1.5 x the spacing (CloudBaker.smoothing: faithful at 1.5, noise ironed out at 3), farther out the nearest point's distance
+signed by its normal; then adaptive bricks. Cache key carries cloud version + smoothing. MeshBaker.bakeFile routes clouds.
+Self-test, a 250 mm sphere of 60,000 points with 0.3 mm noise + 1,200 strays: 1,199 strays out, normals 100% outward, the
+surface within 0.340 mm (95%) where noise alone leaves 0.326 (smoothed: 0.176 vs 0.163), mean offset -0.001 mm; a 20 mm
+sphere within +0.0013 mm on average. THE BUNNY AS A BARE CLOUD (its 35,947 points), baked at 1024 (167 MB, 65 s: the CPU
+IMLS is the slow part, a GPU kernel is the next speed-up) against its own mesh scan: mean |d| 0.225 mm, 95% within 0.44 mm
+(world units; before the bias fix 0.45 / 1.11). Blobs fitted straight to the cloud with --blob-david: running.
 **2026-12-07 14:30: LEVER 3, ADAPTIVE BRICKS (Adaptive.swift; bake format 3; self-test 234/234).** His "pull every lever".
 After a bake, each kept brick is stored as coarsely as its own values allow: level 0 = 9^3 points (1,458 B), 1 = 5^3 every 2nd
 cell (270 B), 2 = 3^3 every 4th (54 B), only if ALL 729 fine values come back within 0.02 cells + 0.01 x |value| (far out the
