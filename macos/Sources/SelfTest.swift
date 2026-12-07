@@ -1736,6 +1736,38 @@ enum Headless {
                     allOK = allOK && ok
                 } else { lines.append("FAIL drawings: no chamfer section"); allOK = false }
             }
+            // the drawing workspace (DrawingView.swift): a bracket (a 100 x 10 x 50 mm plate, a 30 mm boss 12 mm tall on it,
+            // bored 16 mm, two 8 mm holes 36 mm either side) cut three ways through the boss's middle, laid out third-angle
+            do {
+                var d = SceneDoc(); d.settings.floor = false; d.settings.water = false; d.lights = []
+                func P(_ t: String, _ name: String, _ op: String, _ pos: [Double], _ size: [Double]) -> Part {
+                    var p = Part(type: t); p.name = name; p.op = op; p.pos = pos; p.size = size; p.round = 0; p.blend = 0; return p
+                }
+                d.parts = [P("box", "Plate", "add", [0, 0.005, 0], [0.05, 0.005, 0.025]), P("cylinder", "Boss", "add", [0, 0.016, 0], [0.015, 0.006, 0.015]),
+                           P("cylinder", "Bore", "subtract", [0, 0.012, 0], [0.008, 0.03, 0.008]),
+                           P("cylinder", "Hole left", "subtract", [-0.036, 0.005, 0], [0.004, 0.03, 0.004]), P("cylinder", "Hole right", "subtract", [0.036, 0.005, 0], [0.004, 0.03, 0.004])]
+                let st = AppState(fresh: true); st.load(d, url: nil)
+                if let boss = st.doc.parts.first(where: { $0.name == "Boss" }) { st.select(boss.id) }
+                let dc = DrawingController(state: st)
+                let v = dc.views
+                func size(_ x: DrawingController.View) -> SIMD2<Double> { (x.hi - x.lo) * 1000 }
+                // the front (cut at z = 0): 100 wide, 22 tall (plate 10 + boss 12); the top (cut at the boss's middle, y = 16 mm):
+                // the boss's ring, 30 across both ways; the side (cut at x = 0): 50 wide, 22 tall. Grid: within 2 cells.
+                let tol = 0.25                                         // mm: two of the workspace's cells here (100 mm / 1000 = 0.1), and a little
+                let ok = v.count == 3
+                    && abs(size(v[0]).x - 100) < tol && abs(size(v[0]).y - 22) < tol
+                    && abs(size(v[1]).x - 30) < tol && abs(size(v[1]).y - 30) < tol
+                    && abs(size(v[2]).x - 50) < tol && abs(size(v[2]).y - 22) < tol
+                    && v[1].offset.x == 0 && v[2].offset.y == 0                                   // lined up with the front
+                    && (v[1].lo.y * 1000 + v[1].offset.y) > v[0].hi.y * 1000                       // the top above it
+                    && (v[2].lo.x * 1000 + v[2].offset.x) > v[0].hi.x * 1000                       // the side to its right
+                    && v[0].lines.count == 4 && v[1].lines.count == 2 && v[2].lines.count == 2      // pieces: plate cut by the bore and holes; a ring; two walls
+                lines.append(String(format: "%@ drawing: a bracket cut three ways and laid out third-angle: front %.1f x %.1f mm (want 100 x 22, %d outlines, want 4), top %.1f x %.1f (want 30 x 30, a ring), side %.1f x %.1f (want 50 x 22); the top above the front and the side to its right, lined up",
+                                    ok ? "ok  " : "FAIL", size(v[0]).x, size(v[0]).y, v.first?.lines.count ?? 0, v.count > 1 ? size(v[1]).x : 0, v.count > 1 ? size(v[1]).y : 0,
+                                    v.count > 2 ? size(v[2]).x : 0, v.count > 2 ? size(v[2]).y : 0))
+                allOK = allOK && ok
+                dc.close()
+            }
             // ------------------------------------------------------------ desktop backgrounds (Desktops.swift)
             do {
                 // the frame rule: a vertical monitor in a wide view keeps the view's field; a wider one narrows it to the

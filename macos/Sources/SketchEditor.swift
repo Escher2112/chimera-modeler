@@ -1248,6 +1248,7 @@ extension AppState {
     // open the sketcher on an extrude or revolve part (its old profile becomes a sketch)
     func openSketch(_ partId: String) {
         guard let p = doc.parts.first(where: { $0.id == partId }), ["extrude", "revolve", "sweep", "loft"].contains(p.type) else { return }
+        drawing?.close()                                   // the sketcher and the drawing take the same place
         sketcher = SketchController(state: self, partId: partId)
     }
     // A new sketched part at the view's centre, and straight into the sketcher. plane: "floor" (drawn on the floor,

@@ -25,6 +25,7 @@ struct ContentView: View {
                 // while sketching, the sketcher takes the tools' and the inspector's place; the 3D view (kept alive, the
                 // same view) shows beside it or folds away
                 if let sk = state.sketcher { SketchEditorView(ctl: sk); Divider() }
+                else if let dw = state.drawing { DrawingWorkspace(ctl: dw); Divider() }   // DrawingView.swift: the sheet, then the 3D view and the inspector
                 else { Toolbox(state: state).frame(width: 82); Divider() }
                 ZStack(alignment: .bottomLeading) {
                     ViewportView(state: state)
@@ -33,7 +34,7 @@ struct ContentView: View {
                             .font(.caption2).foregroundStyle(.secondary).padding(8).allowsHitTesting(false)
                     }
                 }
-                .frame(width: state.sketcher == nil ? nil : (state.sketcher!.show3D ? 380 : 0))
+                .frame(width: state.sketcher != nil ? (state.sketcher!.show3D ? 380 : 0) : (state.drawing != nil ? 380 : nil))
                 if state.sketcher == nil { Divider(); Inspector(state: state).frame(width: 320) }
             }
             Divider()
@@ -52,6 +53,8 @@ struct ContentView: View {
                     Label("Render", systemImage: "sparkles")
                 }.help("path-traced render: light bounces, soft shadows, reflections, glass, caustics; refines while nothing moves (P)")
                 Button { state.exportPNG() } label: { Image(systemName: "camera") }.help("Export the picture as a PNG")
+                Button { state.toggleDrawing() } label: { Label("Drawing", systemImage: "doc.plaintext") }
+                    .help("The drawing: the model's sections laid out as a US drawing, live as you edit (⇧⌘D)")
                 Menu {
                     Toggle("Rule of thirds (G)", isOn: $state.guides.thirds)
                     Toggle("Golden ratio", isOn: $state.guides.golden)

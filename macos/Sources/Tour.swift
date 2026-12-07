@@ -429,6 +429,8 @@ final class TourRecorder {
         case "render": state.renderMode = (w.count > 1 && w[1] == "off") ? .studio : .path
         case "samples": if let v = nums.first { state.doc.settings.maxSamples = v; state.commit() }
         case "deselect": state.select(nil)
+        case "drawing": if (w.count > 1 && w[1] == "off") == (state.drawing != nil) { state.toggleDrawing() }   // drawing on / off
+        case "drawingFit": state.drawing?.canvas?.fit()
         case "constrain": if w.count > 1 { state.sketcher?.constrainSelection(w[1]) }
         case "dumpSketch":                                 // for writing tours: what the sketch holds now
             if let c = state.sketcher {

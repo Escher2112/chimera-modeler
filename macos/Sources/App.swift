@@ -42,6 +42,7 @@ struct ChimeraModelerApp: App {
                     Button("Light Fixture…") { state.showFixtures = true }.keyboardShortcut("l", modifiers: [.command, .shift])
                 }
                 Button("Architecture…") { state.showArchitecture = true }.keyboardShortcut("a", modifiers: [.command, .shift])
+                Button("Drawing") { state.toggleDrawing() }.keyboardShortcut("d", modifiers: [.command, .shift])
                 Divider()
                 Button("SpaceMouse…") { state.showSpaceMouse = true }
                 OpenDesktopsButton()

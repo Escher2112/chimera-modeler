@@ -59,6 +59,16 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-07 09:00: DRAWINGS, STAGE 1 DONE: THE DRAWING WORKSPACE, LIVE SECTIONS (DrawingView.swift; installed, self-test
+229/229).** The toolbar's Drawing button or File > Drawing (shift-cmd-D): the sheet on the left (white paper, grey round it),
+the 3D view (380 pt) and the inspector stay on the right, so a blend changed there re-cuts the sheet (a timer watches
+docVersion every 0.15 s; the camera never moves it). Three sections through the selected part's middle (or the model's),
+laid out third-angle: SECTION A-A front (xy), B-B top above it (xz, seen from above: -z up), C-C right side to its right
+(zy, -z to the right), lined up with the front, 25 mm apart; each view sized by its outline (the parts' reach box is far
+bigger: cutters reach past the part). Cut faces hatched at 45 degrees, 3 mm apart; titles in 3.5 mm lettering; a 10 mm
+scale bar; pan, pinch, wheel, F to fit. Measured by the drawing's own renderer (small grid margin, many cells), never the
+3D view's. Cells a thousandth of the model's size (100 mm: 0.1 mm, 3 M points, about 60 ms), coarser while dragging.
+Tours: calls `drawing on|off`, `drawingFit`. Next: stage 2, the outline views (front, top, side), then sections as details.
 **2026-12-07 09:00: DRAWINGS, STAGE 0 DONE (Drawing.swift: sections; docs/DRAWINGS-PLAN.md 3a).** His answers in the plan
 (US projection, plain views first, dotted construction lines at fillets, radii always true, x-high). A section is the field
 on a plane grid (sdfProbe) traced by marching squares (crossings keyed by grid edge, joined into polylines); circles fitted

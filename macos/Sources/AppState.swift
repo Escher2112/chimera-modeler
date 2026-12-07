@@ -117,6 +117,12 @@ final class AppState: ObservableObject {
     @Published var selGroups: [String] = [] { didSet { touch() } }
     @Published var showFixtures = false                 // the light fixture designer (FixtureView.swift)
     @Published var sketcher: SketchController? = nil     // the sketcher, open on a part (SketchEditor.swift)
+    @Published var drawing: DrawingController? = nil     // the drawing workspace (DrawingView.swift); never open with the sketcher
+    func toggleDrawing() {
+        if drawing != nil { drawing?.close(); return }
+        sketcher = nil
+        drawing = DrawingController(state: self)
+    }
     @Published var pickingFace = false                   // the next click in the 3D view picks a face to sketch on
     @Published var status = ""
     @Published var canUndo = false
