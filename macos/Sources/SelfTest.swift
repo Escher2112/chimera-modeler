@@ -1737,7 +1737,8 @@ enum Headless {
                 } else { lines.append("FAIL drawings: no chamfer section"); allOK = false }
             }
             // the drawing workspace (DrawingView.swift): a bracket (a 100 x 10 x 50 mm plate, a 30 mm boss 12 mm tall on it,
-            // bored 16 mm, two 8 mm holes 36 mm either side) cut three ways through the boss's middle, laid out third-angle
+            // bored 16 mm, two 8 mm holes 36 mm either side), drawn: the three principal views as outlines, third-angle, and
+            // SECTION A-A through the boss's middle
             do {
                 var d = SceneDoc(); d.settings.floor = false; d.settings.water = false; d.lights = []
                 func P(_ t: String, _ name: String, _ op: String, _ pos: [Double], _ size: [Double]) -> Part {
@@ -1749,22 +1750,34 @@ enum Headless {
                 let st = AppState(fresh: true); st.load(d, url: nil)
                 if let boss = st.doc.parts.first(where: { $0.name == "Boss" }) { st.select(boss.id) }
                 let dc = DrawingController(state: st)
-                let v = dc.views
-                func size(_ x: DrawingController.View) -> SIMD2<Double> { (x.hi - x.lo) * 1000 }
-                // the front (cut at z = 0): 100 wide, 22 tall (plate 10 + boss 12); the top (cut at the boss's middle, y = 16 mm):
-                // the boss's ring, 30 across both ways; the side (cut at x = 0): 50 wide, 22 tall. Grid: within 2 cells.
-                let tol = 0.25                                         // mm: two of the workspace's cells here (100 mm / 1000 = 0.1), and a little
-                let ok = v.count == 3
-                    && abs(size(v[0]).x - 100) < tol && abs(size(v[0]).y - 22) < tol
-                    && abs(size(v[1]).x - 30) < tol && abs(size(v[1]).y - 30) < tol
-                    && abs(size(v[2]).x - 50) < tol && abs(size(v[2]).y - 22) < tol
-                    && v[1].offset.x == 0 && v[2].offset.y == 0                                   // lined up with the front
-                    && (v[1].lo.y * 1000 + v[1].offset.y) > v[0].hi.y * 1000                       // the top above it
-                    && (v[2].lo.x * 1000 + v[2].offset.x) > v[0].hi.x * 1000                       // the side to its right
-                    && v[0].lines.count == 4 && v[1].lines.count == 2 && v[2].lines.count == 2      // pieces: plate cut by the bore and holes; a ring; two walls
-                lines.append(String(format: "%@ drawing: a bracket cut three ways and laid out third-angle: front %.1f x %.1f mm (want 100 x 22, %d outlines, want 4), top %.1f x %.1f (want 30 x 30, a ring), side %.1f x %.1f (want 50 x 22); the top above the front and the side to its right, lined up",
-                                    ok ? "ok  " : "FAIL", size(v[0]).x, size(v[0]).y, v.first?.lines.count ?? 0, v.count > 1 ? size(v[1]).x : 0, v.count > 1 ? size(v[1]).y : 0,
-                                    v.count > 2 ? size(v[2]).x : 0, v.count > 2 ? size(v[2]).y : 0))
+                func view(_ n: String) -> DrawingController.View? { dc.views.first { $0.note == n } }
+                func size(_ x: DrawingController.View?) -> SIMD2<Double> { x.map { ($0.hi - $0.lo) * 1000 } ?? .zero }
+                let front = view("front"), top = view("top"), side = view("right side"), sec = dc.views.first { $0.kind == .section }
+                let tol = 0.25                                         // mm: a few of the views' rays (100 mm / 2000 = 0.05 mm apart)
+                func near(_ a: SIMD2<Double>, _ w: Double, _ h: Double) -> Bool { abs(a.x - w) < tol && abs(a.y - h) < tol }
+                // the top view's closed outlines, by size: the plate, the boss, the bore, the two holes
+                let loops = (top?.lines ?? []).filter { $0.count > 3 && simd_length($0.first! - $0.last!) < 1e-9 }.map { l -> SIMD2<Double> in
+                    var a = SIMD2<Double>(repeating: .infinity), b = -a; for q in l { a = simd_min(a, q); b = simd_max(b, q) }; return (b - a) * 1000
+                }
+                let want: [(Double, Int)] = [(100, 1), (30, 1), (16, 1), (8, 2)]
+                let loopsOK = want.allSatisfy { w, n in loops.filter { abs($0.x - w) < tol && abs($0.y - (w == 100 ? 50 : w)) < tol }.count == n }
+                // the front view: the step where the boss stands on the plate, a line along y = 10 mm across the boss's width
+                let stepLen = (front?.lines ?? []).reduce(0.0) { acc, l in
+                    acc + zip(l, l.dropFirst()).reduce(0.0) { a2, s in
+                        let (p, q) = s
+                        return a2 + ((abs(p.y - 0.010) < 1e-4 && abs(q.y - 0.010) < 1e-4 && abs(p.x) <= 0.0151 && abs(q.x) <= 0.0151) ? simd_length(q - p) : 0)
+                    }
+                }
+                let marks = top?.centreMarks.count ?? 0, fl = front?.centreLines.count ?? 0, sl = side?.centreLines.count ?? 0
+                let placed = top != nil && side != nil && sec != nil && front != nil
+                    && top!.offset.x == 0 && side!.offset.y == 0
+                    && top!.lo.y * 1000 + top!.offset.y > front!.hi.y * 1000 && side!.lo.x * 1000 + side!.offset.x > front!.hi.x * 1000
+                    && sec!.lo.x * 1000 + sec!.offset.x > top!.hi.x * 1000 + top!.offset.x
+                let ok = near(size(front), 100, 22) && near(size(top), 100, 50) && near(size(side), 50, 22) && near(size(sec), 100, 22)
+                    && (sec?.lines.count ?? 0) == 4 && loopsOK && stepLen > 0.028 && marks == 3 && fl == 3 && sl == 1 && placed && top?.cut != nil
+                lines.append(String(format: "%@ drawing: a bracket drawn third-angle: front %.1f x %.1f mm, top %.1f x %.1f, side %.1f x %.1f (want 100 x 22, 100 x 50, 50 x 22); the top view's outlines %@ (want the plate, a 30 mm boss, a 16 mm bore, two 8 mm holes); the boss's step in the front view %.1f mm long (want 30); centre marks %d (want 3), centre lines %d front, %d side (want 3, 1); SECTION A-A %.1f x %.1f in %d pieces (want 100 x 22, 4) beside the top view, its cutting line on the top view",
+                                    ok ? "ok  " : "FAIL", size(front).x, size(front).y, size(top).x, size(top).y, size(side).x, size(side).y,
+                                    loops.map { String(format: "%.1fx%.1f", $0.x, $0.y) }.joined(separator: " "), stepLen * 1000, marks, fl, sl, size(sec).x, size(sec).y, sec?.lines.count ?? 0))
                 allOK = allOK && ok
                 dc.close()
             }

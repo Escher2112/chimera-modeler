@@ -83,6 +83,46 @@ outline (0.01 mm grid). "Off" is the worst outline point's distance from the fit
   drawing flags a Round fillet at a leaning corner with its measured out-of-round.
 - A 413,000-point section is measured in 0.01 s on the GPU: live sections are cheap.
 
+## 3b. The drawing standards (researched 2026-12-07 09:20 at his ask: "look up the drawing standards that pretty much every
+engineer has to learn... basic geometric dimensioning and tolerancing, all of that should be in there too")
+
+The ASME texts are sold, not free; what follows is from their public preview pages and from teaching sources that summarise
+them. Each rule says where it came from. Where sources disagree it says so.
+- **ASME Y14.5 (2018): dimensioning and tolerancing, and GD&T.** Its fundamental rules (Section 4, per the
+  [preview](https://webstore.ansi.org/preview-pages/asme/preview_y14-5_2018.pdf); wording per
+  [Wikipedia's summary](https://en.wikipedia.org/wiki/ASME_Y14.5) and an [Eng-Tips quote of 4.1](https://eng-tips.com/viewthread.cfm?qid=521411),
+  UNVERIFIED against the text): every dimension has a tolerance (stated, or a general tolerance in a note or the title
+  block); every feature fully dimensioned and toleranced, so nothing is scaled off the drawing; each necessary dimension
+  shown once, and no more than are necessary (extras only as reference dimensions, in parentheses); dimensions on the
+  finished part.
+- **Good practice the teaching sources agree on** ([McGill: Principles of Dimensioning](https://www.mcgill.ca/engineeringdesign/node/639)):
+  dimension a feature in the view that shows its true shape; not to hidden lines; holes by diameter (Ø) and located by
+  their centres; radii by R; repeated features once with a count (2X Ø8); dimensions from datum features (baseline), not
+  chained, so tolerances don't stack.
+- **GD&T basics** ([University of Arkansas: Introduction to GD&T](https://uark.pressbooks.pub/mechanicaldesign/chapter/introduction-to-geometric-dimensions-and-tolerances/),
+  [Quality Magazine: GD&T fundamentals](https://www.qualitymag.com/articles/88499-gd-t-workshop-the-fundamentals-of-gd-t)):
+  datum features A, B, C (primary, secondary, tertiary: the three planes that hold the part; letters I, O and Q unused);
+  a feature control frame (the symbol, the tolerance, the datums it refers to); basic dimensions (boxed: the exact place,
+  their tolerance in the frame); position for holes (a cylindrical zone, often at maximum material condition, to A B C);
+  form controls with no datum (flatness, straightness, circularity, cylindricity); orientation to a datum
+  (perpendicularity, parallelism); profile of a surface, which is how a free-form (blob) surface is toleranced.
+- **ASME Y14.2: lines and lettering** ([ASME page](https://www.asme.org/codes-standards/find-codes-standards/line-conventions-and-lettering);
+  weights per [McGill](https://www.mcgill.ca/engineeringdesign/node/639) and others): visible lines thick (0.6 mm), hidden
+  lines thin dashed (0.3 mm), centre lines thin long-short chains, section lining thin, cutting-plane lines thick chains with
+  arrows; visible lines win over hidden, hidden over centre lines. The chain line's weight: sources disagree, UNVERIFIED.
+- **ASME Y14.3: views and sections** ([preview](https://webstore.ansi.org/preview-pages/ASME/preview_Y14-3_2012_R2018.pdf)):
+  third-angle arrangement; section views named by their cutting-plane line (A-A), as he said (09:18 earlier): "you start
+  with the three main views and then you do section views to detail anything... the center of holes, anything internal".
+
+**What this means for Chimera ("Dimensions on", his 09:18 ask: "gives you every major criteria and thing you would need to
+build that as if... a machinist was trying to build it using good drawing standards"):** Chimera knows how the part was
+BUILT (a box, a cylinder subtracted, a sketch with its dimensions), so it need not recognise features from pictures: a
+subtracted cylinder is a hole (its diameter, its axis, its depth or THRU), an added one a boss, a sketch's dimensions are the
+designer's own. Auto-dimensioning: overall sizes; every hole's Ø and location from datum edges (baseline), repeated holes as
+2X; boss sizes; fillets as R (TYP when repeated); chamfers; a general tolerance note; then GD&T: datum A the largest flat
+face (the plate's bottom), B and C two edges at right angles, holes by position to A B C with basic locations, flatness on A.
+Blob (free-form) surfaces: overall sizes and a profile-of-a-surface note, no radii.
+
 ## 4. The module, in stages (each shipped and tested before the next)
 
 0. **Spike, about an hour:** prove the Round fillet radius on a section (above); measure the Smooth blend's shape; time a
@@ -91,7 +131,9 @@ outline (0.01 mm grid). "Off" is the worst outline point's distance from the fit
    (marching squares on the field slice), hatched, re-made whenever the model changes. Exact, fillets included.
 2. **The standard views** (front, top, side, plus an iso): visible outlines from an orthographic picture of depth, normal and
    owning part: silhouettes, steps and sharp edges; tangent edges off (or thin, his call). Hidden (dashed) lines later.
-3. **Dimensions on views, measured:** snap to view geometry (lines and arcs fitted to the outlines), reference dimensions,
+3. **"Dimensions on": the auto-dimension mode (3b above), then measured dimensions added by hand.** Hole and boss
+   callouts, baseline locations, R and chamfer callouts, a general tolerance note; then the GD&T layer (datums, position,
+   flatness). Previously: snap to view geometry (lines and arcs fitted to the outlines), reference dimensions,
    fillets found as arcs and labelled R.
 4b. **A true-radius blend for any corner angle** (see 3a), so every R on a drawing is a real circle.
 4. **Driving dimensions, his "both ways":** a dimension that matches a model number becomes driving. A size from a sketch

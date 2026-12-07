@@ -66,6 +66,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let studioPipe, presentPipe, linePipe, displayPipe, present8Pipe, display8Pipe: MTLRenderPipelineState
     private let pickPipe, ptPipe, photonPipe: MTLComputePipelineState
     private var probePipe: MTLComputePipelineState?
+    private var viewPipe: MTLComputePipelineState?            // drawings: orthographic views (viewKernel)
     private let dnPrep, dnStep, dnFinish: MTLComputePipelineState      // the denoiser (Shaders.metal, Dammertz/SVGF)
     private let dummyAux: MTLTexture                                      // bound when a pass keeps no denoiser sums
     private var partsBuf: MTLBuffer
@@ -173,6 +174,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let dt = dev.makeTexture(descriptor: dd) else { return nil }
         dummyAux = dt
         probePipe = compute("sdfProbeKernel")
+        viewPipe = compute("viewKernel")
         precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 23 * 16, "Uniforms layout changed: update Shaders.metal too")
         precondition(MemoryLayout<PTParams>.stride == 6 * 16, "PTParams layout changed: update Shaders.metal too")
         precondition(MemoryLayout<MeshInfoGPU>.stride == 112, "MeshInfoGPU layout changed: update MeshInfo in Shaders.metal too")
@@ -824,6 +826,51 @@ final class Renderer: NSObject, MTKViewDelegate {
             start += n
         }
         return out
+    }
+
+    // Orthographic rays for a drawing's view (Drawing.swift): from each origin along dir, the first surface's distance (or -1)
+    // and its normal (measured across nrmEps), and the row of the part that owns the point (-1: none). hitEps: how close
+    // counts as on the surface (metres).
+    // graze: how close each ray skimmed past a surface before it hit (a local minimum of the distance; 1e9: never)
+    // minStep: no march step shorter (a ray alongside a wall would otherwise creep)
+    func viewProbe(_ origins: [SIMD3<Float>], dir: SIMD3<Float>, hitEps: Float, nrmEps: Float, minStep: Float = 0) -> (hits: [SIMD4<Float>], owners: [Int32], graze: [Float]) {
+        repackIfNeeded()
+        guard let pipe = viewPipe, !origins.isEmpty else { return ([], [], []) }
+        var hits = [SIMD4<Float>](repeating: SIMD4(-1, 0, 0, 0), count: origins.count), owners = [Int32](repeating: -1, count: origins.count)
+        var grazes = [Float](repeating: 1e9, count: origins.count)
+        var u0 = uniforms(width: 1000, height: 1000, quality: .final)
+        u0.res.z = 1e-6
+        let batch = 262_144
+        var start = 0
+        while start < origins.count {
+            let n = min(batch, origins.count - start)
+            var pp = origins[start..<(start + n)].map { SIMD4<Float>($0, 0) }
+            guard let pb = device.makeBuffer(bytes: &pp, length: n * 16, options: .storageModeShared),
+                  let ob = device.makeBuffer(length: n * 16, options: .storageModeShared),
+                  let wb = device.makeBuffer(length: n * 4, options: .storageModeShared),
+                  let gb = device.makeBuffer(length: n * 4, options: .storageModeShared),
+                  let cmd = queue.makeCommandBuffer(), let enc = cmd.makeComputeCommandEncoder() else { break }
+            var u = u0, nn = UInt32(n), d4 = SIMD4<Float>(dir, minStep), e2 = SIMD2<Float>(hitEps, nrmEps)
+            enc.setComputePipelineState(pipe)
+            enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+            enc.setBuffer(partsBuf, offset: 0, index: 1)
+            bindMeshes(enc)
+            enc.setBuffer(pb, offset: 0, index: 10)
+            enc.setBuffer(ob, offset: 0, index: 11)
+            enc.setBuffer(wb, offset: 0, index: 12)
+            enc.setBytes(&d4, length: 16, index: 13)
+            enc.setBytes(&e2, length: 8, index: 14)
+            enc.setBytes(&nn, length: 4, index: 15)
+            enc.setBuffer(gb, offset: 0, index: 16)
+            enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+            enc.endEncoding()
+            cmd.commit(); cmd.waitUntilCompleted()
+            let f = ob.contents().bindMemory(to: SIMD4<Float>.self, capacity: n), w = wb.contents().bindMemory(to: Int32.self, capacity: n)
+            let gp = gb.contents().bindMemory(to: Float.self, capacity: n)
+            for k in 0..<n { hits[start + k] = f[k]; owners[start + k] = w[k]; grazes[start + k] = gp[k] }
+            start += n
+        }
+        return (hits, owners, grazes)
     }
 
     // ------------------------------------------------------------ test probes

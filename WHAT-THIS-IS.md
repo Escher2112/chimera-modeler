@@ -59,6 +59,17 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-07 09:55: DRAWINGS, STAGE 2 DONE: THE THREE VIEWS (Drawing.outlineView, viewKernel; self-test 229/229).** His
+09:18: "stage two... keep going"; "Dimensions on" (auto-dimensioning to drafting standards, GD&T) is the next stage, the
+standards researched into docs/DRAWINGS-PLAN.md 3b. The sheet now: FRONT, TOP above it, RIGHT SIDE to its right (outlines,
+no titles, as drafting does), SECTION A-A right of the top view, its cutting-plane line (thick chain, arrows, A) across the
+top view; centre marks and centre lines from the model's own cylinders (exact; a line's length found by probing the material
+along the axis, 3 mm past). Outline views: one orthographic ray per grid point (viewKernel: its own march, hit within 0.1 um,
+no floor or sea; normals across 1 um; the smallest local minimum of the distance on the way = how close it skimmed past a
+surface), an edge between neighbours where: hit/miss differs; the depth jumps more than the slopes explain; the surface
+turns more than 25 degrees (kept only where the turn is largest, and not beside an outline or step); the deeper ray skimmed
+within a grid step of a surface (a contour: a rounded edge's top seen edge-on). Dual-grid pieces chained, Douglas-Peucker
+within 0.6 of a step. 100 mm part: rays 0.05 mm apart, about 3 M rays.
 **2026-12-07 09:00: DRAWINGS, STAGE 1 DONE: THE DRAWING WORKSPACE, LIVE SECTIONS (DrawingView.swift; installed, self-test
 229/229).** The toolbar's Drawing button or File > Drawing (shift-cmd-D): the sheet on the left (white paper, grey round it),
 the 3D view (380 pt) and the inspector stay on the right, so a blend changed there re-cuts the sheet (a timer watches
@@ -788,6 +799,11 @@ launch while the switch is on. Self-test 84/84 (two camera regression checks).
   alpha of 0 photographs empty. Check where a window really is with the window list, never by the origin you set.
 - A solver step divided by an absolute damping as small as 1e-14 (2026-12-07): a coordinate no constraint touches gets
   only rounding noise for a gradient, and noise / 1e-14 flung a hole 22 mm. Damping floors are relative to the problem.
+- Drawing views, four ways a line broke (2026-12-07; each found by counting how many pieces meet at a corner, which must
+  be 2 on a clean line): rays sitting exactly on a model's round-number edge (offset the grid by an awkward fraction);
+  normals measured across a quarter step (every ray near a rim saw both faces: measure across a fiftieth); a crease found
+  beside an outline (let it give way, checking all four neighbours); and, the real one, rays alongside a wall creeping in
+  micron steps until they ran out and read as misses (a minimum step of a quarter of the spacing).
 - Giving a tour action a key another action already uses (2026-12-07): the window zoom was called "zoom", which every
   still step carries ("image" + "zoom"), so the stills were queued as timed zooms and never shown. One namespace: the
   window zoom is "viewTo" now.

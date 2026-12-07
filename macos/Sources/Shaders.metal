@@ -1590,6 +1590,59 @@ kernel void sdfProbeKernel(constant Uniforms& U [[buffer(0)]], device const floa
   out[gid] = mapD(c, pts[gid].xyz);
 }
 
+// Orthographic views for drawings (Drawing.swift outlineView): one ray per point of a view's grid, all along one direction
+// (dir.xyz; dir.w = the hit tolerance in metres, far finer than the screen's 0.1 mm floor in marchS, which would fatten every
+// outline by up to that). The parts only: no floor, no sea. out: (t of the first surface, or -1; the normal there, measured
+// across nrmEps), and the row of the part that owns the point (or -1).
+kernel void viewKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]],
+                       device const MeshInfo* meshes [[buffer(4)]], device const uint2* gcells [[buffer(7)]],
+                       device const uint* glist [[buffer(8)]], device const float4* ocean [[buffer(9)]],
+                       device const float4* origins [[buffer(10)]], device float4* out [[buffer(11)]], device int* owner [[buffer(12)]],
+                       constant float4& dir [[buffer(13)]], constant float2& eps [[buffer(14)]], constant uint& n [[buffer(15)]],
+                       device float* graze [[buffer(16)]], uint gid [[thread_position_in_grid]]) {
+  if (gid >= n) return;
+  Ctx c{U, parts, meshes, gcells, glist, ocean};
+  float3 ro = origins[gid].xyz, rd = dir.xyz;
+  float t = -1.0;
+  // graze: the smallest LOCAL minimum of the distance along the way (it fell, then rose again): how close the ray skimmed
+  // past a surface before it hit, or missed. A ray that skims the top of a rounded edge and then hits something behind it
+  // has just crossed that edge's outline (its contour), however small the step behind is (2026-12-07: a plate's rounded top
+  // edge, 0.9 mm in front of a fillet's foot, drew no line by the depth rule alone).
+  float gz = 1e9, prev = 1e9;
+  bool falling = false;
+  if (U.counts.x > 0 && U.bound.w > 0.0) {
+    float2 tb = sphIntersect(ro, rd, U.bound.xyz, U.bound.w);
+    float t0 = max(tb.x, 0.0), t1 = tb.y;
+    if (t1 > t0) {
+      float tt = t0;
+      // steps never shorter than dir.w (a quarter of the view's ray spacing): a ray running alongside a wall a few microns
+      // off it crept in micron steps and ran out of them before it reached the floor behind, so it read as a miss and drew
+      // a false outline (2026-12-07, the first boss seen from above). Running alongside, the longer step never enters the
+      // wall; heading in, it lands at most dir.w inside, which reads as the hit.
+      float minStep = max(eps.x * 0.5, dir.w);
+      for (int i = 0; i < 4000; i++) {
+        float d = mapD(c, ro + rd * tt);
+        if (d < eps.x) { t = tt; break; }
+        if (d > prev && falling) { gz = min(gz, prev); falling = false; } else if (d < prev) { falling = true; }
+        prev = d;
+        tt += max(d, minStep);
+        if (tt > t1) break;
+      }
+    }
+  }
+  graze[gid] = gz;
+  if (t > 0.0) {
+    float3 p = ro + rd * t;
+    Mat m; int idx;
+    mapM(c, p, m, idx);
+    out[gid] = float4(t, calcNormal(c, p, eps.y));
+    owner[gid] = idx;
+  } else {
+    out[gid] = float4(-1.0, 0.0, 0.0, 0.0);
+    owner[gid] = -1;
+  }
+}
+
 // picking: one ray, answer (part row | -1 nothing | -2 floor, hit x, y, z)
 kernel void pickKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]], device float4* out [[buffer(2)]],
                        device const MeshInfo* meshes [[buffer(4)]], device const uint2* gcells [[buffer(7)]],
