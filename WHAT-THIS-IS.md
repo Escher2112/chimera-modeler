@@ -411,18 +411,17 @@ metal along the strands.
   key panel BEHIND the ball (its light comes through the ball and focuses on the metal in front: the caustic), a dim fill
   and a low rim strip, black world. 64-128 samples at 864x558 take 12-14 s; full size at 256 samples, gently, ~15 min.
 
-**2026-12-05 10:00: THE SPACEMOUSE WAS "DEAD" TO THE APP BECAUSE MINA HOME HOLDS IT. TO DO LATER (his word): A HAND-OFF.**
-- **Cause, read on the machine 08:4x:** Mina Home's helper (`~/Master-Projects/ascii-face/home/bin/cap-helper`, from
-  `tools/cap_helper.swift`, started by /Applications/Mina Home.app) takes the SpacePilot EXCLUSIVELY by design (2026-11-30:
-  "the cap belongs to one of them at a time: her app, or the Mac"; its Config key gives it to the Mac). While it holds the
-  cap no other program can read it; Chimera's open is refused (0xe00002c5). Google Chrome also opens it, shared.
+**2026-12-05 10:00: THE SPACEMOUSE WAS "DEAD" TO THE APP BECAUSE ANOTHER APP HOLDS IT. TO DO LATER (his word): A HAND-OFF.**
+- **Cause, read on the machine 08:4x:** a companion app on the same Mac takes the SpacePilot EXCLUSIVELY by design (the cap
+  belongs to one app at a time; a button on the SpacePilot gives it back to the Mac). While it holds the cap no other
+  program can read it; Chimera's open is refused (0xe00002c5). Google Chrome also opens it, shared.
 - **Fixed in Chimera (d9faf5a):** every reopen builds a fresh HID manager (a toggle or a replug no longer kills it); when the
   grab is refused the SpaceMouse panel names who holds it (ioreg IOUserClientCreator on "SpacePilot HP") and says how to
   free it; it retries every 3 s and takes the cap the moment it is free. Still NOT seen: values reaching Chimera on his desk.
-- **TO DO, asked for 2026-12-05 10:00 ("make the note... handing off the space mouse between the two apps"; parked while he
-  ports Mina to the iPad): THE CAP FOLLOWS THE APP IN FRONT.** Chimera and Mina Home both want it; neither should need a
-  key press. Needs a small change in Mina Home's cap-helper (another project: his OK first). Also: while Chimera runs with
-  the grab on it takes the cap whenever Mina lets go, so Config ("give it to the Mac") hands it to Chimera instead.
+- **TO DO, asked for 2026-12-05 10:00 ("make the note... handing off the space mouse between the two apps"; parked for
+  now): THE CAP FOLLOWS THE APP IN FRONT.** Chimera and the other app both want it; neither should need a key press. Needs
+  a small change in the other app (another project: his OK first). Also: while Chimera runs with the grab on it takes the
+  cap whenever the other app lets go, so "give it to the Mac" hands it to Chimera instead.
 
 **2026-12-05 08:30: LIGHTS (core) + an undo bug that was there all along.**
 - **Lights** (Model.swift Light/appendLights, LightsUI.swift, Shaders.metal lightAt/lightFrom/sampleLights/emitterHit/

@@ -228,7 +228,8 @@ enum Headless {
             lo -= 0.03; hi += 0.03
             let t0 = Date()
             let k = i + 4 < args.count ? Double(args[i + 4]) ?? 0.003 : 0.003
-            let rep = BlobFit.fit(probe: { r.sdfProbe($0) }, box: (lo, hi), count: count, k: k) { print($0); fflush(stdout) }
+            let detail = i + 5 < args.count ? Int(args[i + 5]) ?? 1 : 1
+            let rep = BlobFit.fit(probe: { r.sdfProbe($0) }, box: (lo, hi), count: count, k: k, detail: detail) { print($0); fflush(stdout) }
             // the scene: the original's settings, camera and everything but the scan; David as an object of anatomy groups
             var d = src
             d.name = "Blob David"
@@ -244,8 +245,11 @@ enum Headless {
             for (j, b) in rep.blobs.enumerated() {
                 var p = Part(type: "ellipsoid")
                 p.name = "\(rep.labels[j]) \(j + 1)"
-                p.pos = [r4(b.c.x), r4(b.c.y), r4(b.c.z)]
-                p.size = [max(r4(b.r.x), 0.002), max(r4(b.r.y), 0.002), max(r4(b.r.z), 0.002)]
+                // to a hundredth of a millimetre, and no smaller than the fit allowed (it once clamped to 2 mm here whatever
+                // the fit had: a silent difference between what was fitted and what renders)
+                func r5(_ v: Double) -> Double { (v * 100_000).rounded() / 100_000 }
+                p.pos = [r5(b.c.x), r5(b.c.y), r5(b.c.z)]
+                p.size = [max(r5(b.r.x), rep.minR), max(r5(b.r.y), rep.minR), max(r5(b.r.z), rep.minR)]
                 p.rot = [b.rot.x, b.rot.y, b.rot.z]
                 p.style = "goop"; p.blend = k; p.round = 0
                 p.color = scan.color; p.mat = scan.mat
@@ -256,8 +260,27 @@ enum Headless {
             d.normalizeTree()
             let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
             try? enc.encode(d).write(to: URL(fileURLWithPath: args[i + 2]))
+            // THE STAGE CHECK: the scene as written, read back and drawn by the renderer (David alone), must be the model the
+            // fit made: its distance at the fit's 20,000 surface points against the fit's own
+            var roundTrip = "round trip: not checked"
+            if let back = try? JSONDecoder().decode(SceneDoc.self, from: Data(contentsOf: URL(fileURLWithPath: args[i + 2]))) {
+                var only2 = back
+                only2.parts = back.parts.filter { $0.type == "ellipsoid" }
+                only2.settings.floor = false
+                let st2 = AppState(fresh: true)
+                st2.load(only2, url: nil)
+                if let r2 = makeRenderer(st2) {
+                    let got = r2.sdfProbe(rep.check.map { SIMD3<Float>($0.0) })
+                    let diffs = zip(got, rep.check).map { abs(Double($0) - $1.1) }.sorted()
+                    if !diffs.isEmpty {
+                        roundTrip = String(format: "round trip (the written scene, drawn by the renderer, against the fit at %d surface points): mean %.4f mm, 99%% under %.4f mm, worst %.3f mm",
+                                           diffs.count, diffs.reduce(0, +) / Double(diffs.count) * 1000, diffs[Int(Double(diffs.count) * 0.99)] * 1000, diffs.last! * 1000)
+                    }
+                }
+            }
+            print(roundTrip)
             let tally = Dictionary(grouping: rep.labels, by: { $0 }).map { "\($0.key) \($0.value.count)" }.sorted().joined(separator: ", ")
-            let summary = rep.log + [String(format: "time %.0f s", Date().timeIntervalSince(t0)), "groups: " + tally]
+            let summary = rep.log + [roundTrip, String(format: "time %.0f s", Date().timeIntervalSince(t0)), "groups: " + tally]
             try? summary.joined(separator: "\n").write(toFile: (args[i + 2] as NSString).deletingPathExtension + "-report.txt", atomically: true, encoding: .utf8)
             print(summary.suffix(2).joined(separator: "\n"))
             return true

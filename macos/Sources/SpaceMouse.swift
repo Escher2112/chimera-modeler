@@ -110,8 +110,8 @@ final class SpaceMouse: ObservableObject {
             guard let self else { return }
             raw = [Double](repeating: 0, count: 6); publish()
         }
-        // keep trying while we don't have it the way we want it: another program may be holding it (Mina Home's cap-helper takes
-        // the SpacePilot for itself, by design, 2026-11-30); the moment it lets go, Chimera has it
+        // keep trying while we don't have it the way we want it: another program may be holding it (some take the SpacePilot
+        // for themselves, by design); the moment it lets go, Chimera has it
         retry = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             guard let self, hid != nil, !openOK || (grab && !exclusive) else { return }
             reopen()
@@ -174,7 +174,7 @@ final class SpaceMouse: ObservableObject {
         if !openOK || (seize && !exclusive) {
             let who = holders()
             lastOpen = who.isEmpty ? String(format: "%@ (0x%08x)", openOK ? "shared: macOS would not let it go" : "could not open it", UInt32(bitPattern: openOK ? rs : r))
-                                   : "another program is holding it for itself (open in: \(who)). Quit it or have it let go (Mina Home: the Config key on the SpacePilot), and Chimera takes it within 3 seconds"
+                                   : "another program is holding it for itself (open in: \(who)). Quit it or have it let go (some apps give it back with a button on the SpacePilot), and Chimera takes it within 3 seconds"
         } else {
             lastOpen = seize ? "held by Chimera" : "shared with macOS"
         }

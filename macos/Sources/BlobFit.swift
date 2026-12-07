@@ -63,17 +63,31 @@ enum BlobFit {
         }
     }
 
-    struct Report { var blobs: [Blob]; var labels: [String]; var meanIn: Double; var p95In: Double; var meanOut: Double; var p95Out: Double; var maxIn: Double; var log: [String] }
+    struct Report {
+        var blobs: [Blob]; var labels: [String]; var meanIn: Double; var p95In: Double; var meanOut: Double; var p95Out: Double; var maxIn: Double; var log: [String]
+        var minR = 0.002                                      // the smallest radius the fit allowed: the scene must keep it
+        var check: [(SIMD3<Double>, Double)] = []             // scan surface points and the fit's own model distance there
+    }
 
     // ---------------------------------------------------------------- the fit
     // scan: a renderer whose scene holds only the scan. box: the region to sample (min, max). k: the blend.
-    static func fit(probe: ([SIMD3<Float>]) -> [Float], box: (SIMD3<Double>, SIMD3<Double>), count: Int, k: Double, log say: (String) -> Void) -> Report {
+    // detail: 1 = the first fits (2026-12-06 afternoon); 2 = finer (asked for 19:00, "up the resolution a bit so we can carve
+    // him a little bit tighter"): a thin shell of extra samples at the surface (twice as thick where the eye goes: the head,
+    // the hands and the base), twice the surface points, blobs down to half the size (1 mm), and none pruned for being small
+    // above that.
+    static func fit(probe: ([SIMD3<Float>]) -> [Float], box: (SIMD3<Double>, SIMD3<Double>), count: Int, k: Double, detail: Int = 1, log say: (String) -> Void) -> Report {
         var log: [String] = []
         func note(_ s: String) { log.append(s); say(s) }
         let T = 0.03                                          // the band round the surface where distances are matched (m)
+        let dl = Double(max(detail, 1))
+        let minR = 0.002 / dl, pruneR = 0.0025 / dl           // the smallest blob allowed, and the size below which one is a stray
         var rng = SplitMix(0xDA71D)
         let (lo, hi) = box, span = hi - lo
-        note(String(format: "blob fit: k %.4f m, band %.3f m, box %.3f x %.3f x %.3f m, target %d blobs", k, T, span.x, span.y, span.z, count))
+        let H = hi.y - lo.y, cx = (lo.x + hi.x) / 2
+        // where the eye goes: the head (top sixth), the hands (far out to either side), the base (bottom eighth)
+        func focus(_ p: SIMD3<Double>) -> Bool { let h = (p.y - lo.y) / H; return h > 0.84 || h < 0.12 || abs(p.x - cx) > 0.13 * H }
+        note(String(format: "blob fit: k %.4f m, band %.3f m, detail %d (smallest blob %.2f mm, strays under %.2f mm), box %.3f x %.3f x %.3f m, target %d blobs",
+                    k, T, Int(dl), minR * 1000, pruneR * 1000, span.x, span.y, span.z, count))
         // 1. samples: uniform, then a second helping near the surface
         var P: [SIMD3<Double>] = (0..<300_000).map { _ in lo + span * SIMD3(rng.uniform(), rng.uniform(), rng.uniform()) }
         var D = probe(P.map { SIMD3<Float>($0) }).map(Double.init)
@@ -81,9 +95,25 @@ enum BlobFit {
         for (p, d) in zip(P, D) where abs(d) < 0.05 { for _ in 0..<2 { extra.append(p + SIMD3(rng.uniform() - 0.5, rng.uniform() - 0.5, rng.uniform() - 0.5) * 0.02) } }
         if extra.count > 250_000 { extra = Array(extra.prefix(250_000)) }
         P += extra; D += probe(extra.map { SIMD3<Float>($0) }).map(Double.init)
+        if detail >= 2 {                                      // a thin shell right at the surface, doubled where the eye goes
+            var shell: [SIMD3<Double>] = []
+            for (p, d) in zip(P, D) where abs(d) < 0.012 {
+                let n = focus(p) ? 4 * (detail - 1) : 2 * (detail - 1)
+                for _ in 0..<n { shell.append(p + SIMD3(rng.uniform() - 0.5, rng.uniform() - 0.5, rng.uniform() - 0.5) * 0.008) }
+            }
+            if shell.count > 450_000 * (detail - 1) { shell = (0..<(450_000 * (detail - 1))).map { _ in shell[Int(rng.uniform() * Double(shell.count)) % shell.count] } }
+            P += shell; D += probe(shell.map { SIMD3<Float>($0) }).map(Double.init)
+            note("thin shell: \(shell.count) more samples within about 1 cm of the surface (\(shell.filter(focus).count) of them at the head, hands and base)")
+        }
         // surface points: near ones stepped onto the surface along the scan's gradient (twice)
         var S = P.enumerated().filter { abs(D[$0.offset]) < 0.02 }.map(\.element)
-        if S.count > 60_000 { S = (0..<60_000).map { _ in S[Int(rng.uniform() * Double(S.count)) % S.count] } }
+        let sCap = 60_000 * Int(dl)
+        if S.count > sCap {
+            // detail 2: the head, hands and base keep twice their share of the surface points
+            let f = detail >= 2 ? S.filter(focus) : [], rest = detail >= 2 ? S.filter { !focus($0) } : S
+            let nf = min(f.count, sCap / 3), nr = sCap - nf
+            S = (0..<nf).map { _ in f[Int(rng.uniform() * Double(f.count)) % f.count] } + (0..<nr).map { _ in rest[Int(rng.uniform() * Double(rest.count)) % rest.count] }
+        }
         for _ in 0..<2 {
             let h: Float = 0.0015
             var q: [SIMD3<Float>] = []
@@ -127,7 +157,8 @@ enum BlobFit {
             for a in 0..<3 { for j in 0..<3 { R[j][a] = vecs[a][j] } }
             if simd_determinant(simd_double3x3(rows: R.map { SIMD3($0[0], $0[1], $0[2]) })) < 0 { for j in 0..<3 { R[j][2] = -R[j][2] } }
             let e = eulerXYZ(R)
-            let r = SIMD3(vals.map { max(($0 * 5).squareRoot(), 0.004) }[0], max((vals[1] * 5).squareRoot(), 0.004), max((vals[2] * 5).squareRoot(), 0.004))
+            let r0 = 2 * minR                                  // a seed starts at least twice the smallest blob
+            let r = SIMD3(max((vals[0] * 5).squareRoot(), r0), max((vals[1] * 5).squareRoot(), r0), max((vals[2] * 5).squareRoot(), r0))
             var x = [m.x, m.y, m.z, r.x, r.y, r.z, e[0], e[1], e[2]]
             bound(&x)
             return Blob(c: SIMD3(x[0], x[1], x[2]), r: SIMD3(x[3], x[4], x[5]), rot: SIMD3(x[6], x[7], x[8]))
@@ -135,7 +166,7 @@ enum BlobFit {
         var blobs = kmeans(inside, max(count * 2 / 3, 8)).map(blobFrom)
         note("seeds: \(blobs.count) ellipsoids from the inside, clustered")
         // the model's blend, cached: S_i = sum 2^(-e_j / k) per sample point
-        let grid = Grid(P, cell: 0.03)
+        let grid = Grid(P, cell: detail >= 2 ? 0.02 : 0.03)
         var sum = [Double](repeating: 0, count: P.count)
         func term(_ e: Double) -> Double { exp2(max(min(-e / k, 60), -60)) }
         func reach(_ b: Blob) -> Double { b.r.max() + 8 * k + T }
@@ -157,7 +188,7 @@ enum BlobFit {
         // the camera.)
         func bound(_ x: inout [Double]) {
             for a in 0..<3 { x[a] = min(max(x[a], box.0[a]), box.1[a]) }
-            for a in 3..<6 { x[a] = min(max(x[a], 0.002), 0.25) }
+            for a in 3..<6 { x[a] = min(max(x[a], minR), 0.25) }
             let rmax = max(x[3], x[4], x[5])
             for a in 3..<6 { x[a] = max(x[a], rmax / 12) }
         }
@@ -170,7 +201,7 @@ enum BlobFit {
             let rest = ids.map { i in max(sum[i] - term(dist(b, R0, P[i])), 0) }
             let tgt = ids.map { D[$0] }
             func residuals(_ x: [Double]) -> [Double] {
-                let bb = Blob(c: SIMD3(x[0], x[1], x[2]), r: simd_max(SIMD3(x[3], x[4], x[5]), SIMD3(repeating: 0.002)), rot: SIMD3(x[6], x[7], x[8]))
+                let bb = Blob(c: SIMD3(x[0], x[1], x[2]), r: simd_max(SIMD3(x[3], x[4], x[5]), SIMD3(repeating: minR)), rot: SIMD3(x[6], x[7], x[8]))
                 let R = rows(bb.rot)
                 var out = [Double](repeating: 0, count: ids.count)
                 let chunks = max(1, min(10, ids.count / 256))
@@ -234,8 +265,7 @@ enum BlobFit {
             var missing = inside.filter { model($0) > -0.0015 }          // inside the scan, outside the model
             if missing.count < 20 { break }
             // the head and the hands (the far reaches either side) matter most to the eye: their misses count four times
-            let H = box.1.y - box.0.y, cx = (box.0.x + box.1.x) / 2
-            missing += missing.filter { (P[$0].y - box.0.y) / H > 0.84 || abs(P[$0].x - cx) > 0.13 * H }.flatMap { [$0, $0, $0] }
+            missing += missing.filter { (P[$0].y - box.0.y) / H > 0.84 || abs(P[$0].x - cx) > 0.13 * H || (detail >= 2 && (P[$0].y - box.0.y) / H < 0.12) }.flatMap { [$0, $0, $0] }
             let add = kmeans(missing, min(count - blobs.count, max(missing.count / 50, 4), 90)).map(blobFrom)
             if add.isEmpty { break }
             blobs += add
@@ -247,8 +277,8 @@ enum BlobFit {
         // strays: a blob lying wholly outside the scan (its centre farther out than its size) or too small to see
         let centreD = probe(blobs.map { SIMD3<Float>($0.c) }).map(Double.init)
         let before = blobs.count
-        blobs = zip(blobs, centreD).filter { $0.1 < $0.0.r.max() * 0.8 && $0.0.r.max() > 0.0025 }.map(\.0)
-        if blobs.count != before { note("pruned \(before - blobs.count) strays (outside the scan, or under 2.5 mm)"); rebuildSums() }
+        blobs = zip(blobs, centreD).filter { $0.1 < $0.0.r.max() * 0.8 && $0.0.r.max() > pruneR }.map(\.0)
+        if blobs.count != before { note(String(format: "pruned %d strays (outside the scan, or under %.2f mm)", before - blobs.count, pruneR * 1000)); rebuildSums() }
         pass(3)
         // spikes: a slender blob whose tip pokes out of the scan (a needle covers too little to move the averages): its six
         // tips (0.9 of each radius along each axis) measured against the scan; any more than 4 mm outside goes, and the
@@ -275,7 +305,20 @@ enum BlobFit {
         let meanOut = out.reduce(0, +) / Double(max(out.count, 1)), p95Out = out.isEmpty ? 0 : out[min(Int(Double(out.count) * 0.95), out.count - 1)]
         note(String(format: "final: %d blobs; the scan's surface to the model: mean %.2f mm, 95%% under %.2f mm, worst %.1f mm; the model's to the scan: mean %.2f mm, 95%% under %.2f mm",
                     blobs.count, mean * 1000, p95 * 1000, mx * 1000, meanOut * 1000, p95Out * 1000))
-        return Report(blobs: blobs, labels: anatomy(blobs, box: box), meanIn: mean, p95In: p95, meanOut: meanOut, p95Out: p95Out, maxIn: mx, log: log)
+        // for the check at the next stage (the written scene, drawn by the renderer, must be this model): 20,000 surface
+        // points and the fit's model distance at each
+        var check: [(SIMD3<Double>, Double)] = []
+        do {
+            let pick = (0..<min(20_000, S.count)).map { _ in S[Int(rng.uniform() * Double(S.count)) % S.count] }
+            let Rs = blobs.map { rows($0.rot) }, g2 = Grid(pick, cell: 0.03)
+            var s2 = [Double](repeating: 0, count: pick.count)
+            for (j, b) in blobs.enumerated() { for i in g2.near(b.c, reach(b)) { s2[Int(i)] += term(dist(b, Rs[j], pick[Int(i)])) } }
+            check = pick.indices.map { (pick[$0], -k * log2(max(s2[$0], 1e-300))) }
+        }
+        var rep = Report(blobs: blobs, labels: anatomy(blobs, box: box), meanIn: mean, p95In: p95, meanOut: meanOut, p95Out: p95Out, maxIn: mx, log: log)
+        rep.minR = minR
+        rep.check = check
+        return rep
     }
 
     // ---------------------------------------------------------------- anatomy
