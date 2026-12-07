@@ -59,7 +59,7 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-07 morning: TUTORIAL V3, THE REAL WINDOW DRIVEN; A SKETCH SOLVER FIX.**
+**2026-12-07 morning (9749d9c, pushed, tree clean; installed 06:52, self-test 226/226 on the installed app): TUTORIAL V3, THE REAL WINDOW DRIVEN; A SKETCH SOLVER FIX.**
 - **Asked for** (05:15, after watching v2): don't speak every name in the thank-yous (keep them on screen); about 5
   minutes; "show the actual modeler in action... a 2D... with the dimensions... then a quick 3D... and then rendering it.
   The big thing is we need to see the interface."
