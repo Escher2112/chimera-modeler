@@ -59,6 +59,12 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-07 11:35: RIVEN'S ADAPTIVE-RESOLUTION PROPOSAL, REVIEWED (docs/ADAPTIVE-RESOLUTION-PLAN.md; nothing built).**
+He brought it in at 11:02. Read against the code: modelled parts are exact (no resolution), so adaptivity belongs only in
+bakes, scan reconstruction, export and the coming brushes; the bricks are already a sparse tree's leaves (add a finer level,
+don't start an octree); memory grows with the surface, so 10x finer = ~100x, not her 1,000x. FOUND: every renderer, the
+drawing's included, reads a baked group from its stored field (Renderer.swift:233), so a baked group is drawn from ~1 mm cells
+without saying so (stage A0). Stages A0 (measure: deviation overlay) to A5; three decisions for him at the end of the plan.
 **2026-12-07 11:20: DRAWINGS, STAGE 4 DONE: A DIMENSION DRIVES THE MODEL (self-test 231/231).** His 11:02 "stage 4 for
 sure!!". On the sheet with Dimensions on, a dimension that drives something shows a hand; click its value, a white box opens
 on it with the number selected, type, Return: the parts change (one undo step) and the sheet re-makes itself. Each Dim

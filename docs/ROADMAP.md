@@ -109,6 +109,7 @@ plant and architecture designers.
    film.
 9. **Sculpting.** Brushes that edit a mesh's field directly (add, carve, smooth, grab): "moving the little blobbies".
 10. **Speed for mesh-heavy scenes.** Mesh bricks in a 3D texture (one filtered read instead of eight) and adaptive sampling.
+    Adaptive resolution (Riven's proposal, 2026-12-07): docs/ADAPTIVE-RESOLUTION-PLAN.md, stages A0 to A5.
 11. **Agents in the native app.** The same commands as the web version's API, so an AI can build scenes in the app.
 12. **Assets and portability.** A browser for meshes, plants, architecture and materials; scenes that keep working when
     moved to another Mac (relative paths, relinking missing meshes).
