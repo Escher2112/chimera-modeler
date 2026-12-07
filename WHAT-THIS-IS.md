@@ -59,7 +59,21 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-06 (commit time below): THE FIRST TUTORIAL VIDEO, RECORDED BY THE APP.**
+**2026-12-06 (commit time below): THE STANFORD TEST MODELS, AND THE PRIOR ART.**
+- The standard scanned test models (Stanford 3D Scanning Repository: free for research with credit; not commercial, not
+  in a product; kept local, never in this repo) at 0.8 m, each through the same process: a quick BlobFit body (detail 1,
+  about 300 blobs), carving with flat pads (rounds 4, 2.8, 2 mm, tau 0.04 mm; parity reached by itself each time), the
+  clean-up, a 2048 bake, renders beside the scan, `--blob-compare --baked 2048`:
+  Dragon 35,459 blobs, mean 0.033 / 0.041 mm both ways, 0 inside/outside disagreements in 4.5 million points;
+  Happy Buddha 35,356, 0.045 / 0.056 mm, 5 in 4.3 million; Armadillo 35,513, 0.045 mm, 0 in 4.5 million. By eye, each
+  matches its scan (scales, teeth, claws, the Buddha's thin drapery and holes). The Armadillo PLY is big-endian, which
+  Chimera's PLY reader does not take; it was converted to OBJ (345,944 faces, every byte used). Bakes at 0.8 m have
+  0.4 mm cells and run to 700 MB at 2048 (the cache keeps itself under 4 GB).
+- docs/PRIOR-ART.md: the established building blocks (Muraki 1991 fitted blobs to range data; SIF summed Gaussians;
+  learned CSG with difference; log-sum-exp smooth booleans; Gaussian splatting) and what the search did not find (this
+  combination, subtractive groups fitted per primitive to a real scan, this accuracy, flat pad seeds). Not a novelty claim.
+
+**2026-12-06 21:52: THE FIRST TUTORIAL VIDEO, RECORDED BY THE APP.**
 - 3 min 14 s at 1920x1080, 30 fps, made with Tour.swift: 14 steps timed to a narration (ElevenLabs, a designed voice), two
   live segments (the demo scene orbiting; the baked 47,796-blob David), stills with a slow push-in, title and credit cards;
   subtitles drawn on and a switchable mov_text track. Narration muxed by ffmpeg, each line padded to its step's exact
