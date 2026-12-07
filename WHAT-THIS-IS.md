@@ -59,7 +59,27 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-06 (commit time below): THE STANFORD TEST MODELS, AND THE PRIOR ART.**
+**2026-12-06 (commit time below): EXPORT FOR PRINTING: SEALED MESHES FROM THE FIELD.**
+- **Asked for** (22:46-22:48): print organic things from this, not faceted; "a built-in slicer and all the build supports...
+  a whole module... from the get". This is its first piece.
+- `--export-print scene.json out.stl --height-mm H [--cell-mm c] [--hollow-mm t] [--baked N]` (PrintExport.swift): the field
+  measured on the GPU in 8x8x8 bricks near the surface (a coarse pass with an uncapped probe decides which), marching
+  tetrahedra (6 per cube round the main diagonal: every tet edge is a unit step, so a crossing vertex is keyed exactly by
+  its lower grid point and one of 7 directions, shared by every triangle on that edge), binary STL in millimetres, Z up,
+  scaled by the extracted surface's own height. Checks: in the app (edge uses) and tools/check_stl.py, which reads the
+  WRITTEN file, welds by exact position and counts edge uses, degenerate triangles, pieces and the Euler number.
+- **Found by the checks on the way:** dropping zero-area slivers opened 20 holes (never drop a triangle); slivers whose
+  corners welded into one point left 14 zero-length edges (a value within 1/1000 of a cell of zero is moved that far out);
+  heights came out 15% short (scaled by the parts' reach box, not the surface).
+- **Results:** the 35,459-blob Dragon at 60 mm, 0.2 mm cells: 2,010,520 triangles in 3.6 s, sealed, 1 piece, Euler -8 (a
+  closed surface with 5 handles: tail and legs loop into the body), 34.3 cm3. The 35,045-blob Bunny at 80 mm, 0.15 mm cells:
+  4,527,768 triangles, sealed, 1 piece, Euler 2 (a closed sphere-like surface) from a scan with 5 holes (223 open edges at
+  its base); seen from below, the scan's field shows ragged rims at the holes, the blobs a clean sealed base.
+- Next (the module): a Print workspace (plate, orientation, hollow with drain holes, supports as field shapes, a layer
+  preview sliced straight from the field: a resin printer's layers are images of the field, no triangles needed), then the
+  printer's own file format once a printer is chosen.
+
+**2026-12-06 22:37: THE STANFORD TEST MODELS, AND THE PRIOR ART.**
 - The standard scanned test models (Stanford 3D Scanning Repository: free for research with credit; not commercial, not
   in a product; kept local, never in this repo) at 0.8 m, each through the same process: a quick BlobFit body (detail 1,
   about 300 blobs), carving with flat pads (rounds 4, 2.8, 2 mm, tau 0.04 mm; parity reached by itself each time), the

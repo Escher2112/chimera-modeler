@@ -471,6 +471,29 @@ enum Headless {
             _ = keep
             return true
         }
+        // scene.json out.stl --height-mm H [--cell-mm c] [--hollow-mm t] [--baked N]: a sealed print mesh (PrintExport.swift)
+        if let i = args.firstIndex(of: "--export-print"), i + 2 < args.count,
+           let d = (try? Data(contentsOf: URL(fileURLWithPath: args[i + 1]))).flatMap({ try? JSONDecoder().decode(SceneDoc.self, from: $0) }) {
+            func num(_ f: String) -> Double? { args.firstIndex(of: f).flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil } }
+            var doc = d
+            doc.settings.floor = false; doc.settings.water = false; doc.lights = []
+            let baked = num("--baked").map(Int.init)
+            for g in doc.groups.indices { doc.groups[g].bake = (baked != nil && doc.groups[g].parent.isEmpty) ? (baked ?? 0) : 0 }
+            let st = AppState(fresh: true)
+            st.load(doc, url: nil)
+            st.meshes.syncNow(st.doc.meshes) { print($0) }
+            if baked != nil { st.bakes.bakeAllNow { print($0) } }
+            guard let r = makeRenderer(st) else { print("no GPU"); return true }
+            r.gridTargetCells = 262_144
+            let t0 = Date()
+            if let res = PrintExport.export(doc: doc, probeAt: { m in r.gridMargin = m; return { r.sdfProbe($0) } }, to: URL(fileURLWithPath: args[i + 2]),
+                                            heightMM: num("--height-mm") ?? 150, cellMM: num("--cell-mm") ?? 0.1, hollowMM: num("--hollow-mm"), log: { print($0) }) {
+                print(String(format: "wrote %@: %d triangles, %.1f MB; %d open edges, %d edges shared by 3+ triangles (sealed: %@); volume %.1f cm3, area %.1f cm2; %.1f s",
+                             args[i + 2], res.triangles, Double(res.bytes) / 1e6, res.open, res.nonManifold, (res.open == 0 && res.nonManifold == 0) ? "yes" : "NO",
+                             res.volumeMM3 / 1000, res.areaMM2 / 100, Date().timeIntervalSince(t0)))
+            }
+            return true
+        }
         // body.json scan.json out.json [blob budget]: BlobCarve's rounds on top of a BlobFit body (BlobCarve.swift)
         if let i = args.firstIndex(of: "--blob-carve"), i + 3 < args.count {
             func doc(_ p: String) -> SceneDoc? { (try? Data(contentsOf: URL(fileURLWithPath: p))).flatMap { try? JSONDecoder().decode(SceneDoc.self, from: $0) } }
