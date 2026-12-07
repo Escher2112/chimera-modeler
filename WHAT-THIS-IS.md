@@ -59,7 +59,7 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-07 morning (9749d9c, pushed, tree clean; installed 06:52, self-test 226/226 on the installed app): TUTORIAL V3, THE REAL WINDOW DRIVEN; A SKETCH SOLVER FIX.**
+**2026-12-07 morning (pushed, tree clean; installed 07:56, self-test 226/226 on the installed app): TUTORIAL V3, THE REAL WINDOW DRIVEN; A SKETCH SOLVER FIX.**
 - **Asked for** (05:15, after watching v2): don't speak every name in the thank-yous (keep them on screen); about 5
   minutes; "show the actual modeler in action... a 2D... with the dimensions... then a quick 3D... and then rendering it.
   The big thing is we need to see the interface."
@@ -75,7 +75,19 @@ version for any computer.
   Control positions are MEASURED from the tour's own window pictures (`{"snap": "file.png"}`) for a 1280x720 window.
   Also: zoom onto part of the window, tweens of a part's blend / position / size / extrude and the scene's light,
   scrolling a list, a corner badge ("render sped up": virtual time runs the path tracer faster than life).
-- **Tutorial v3** (4 min 34 s, 27 steps): the hands-on part builds a bracket in the real window: sketch on the floor, a
+- **Tutorial v3.1 = the second cut** (the video kept locally, not in this repo; its six showcase steps
+  re-recorded alone and spliced in frame-exactly, 4058-6061 of 9115, after a panel-scroll fix: a panel keeps its scroll
+  across selections, so tours scroll "to" exact positions, measured from the list's top, which under the toolbar sits at
+  -contentInsets.top, 52 pt, not 0).
+- **Tutorial v3, second cut (5 min 3 s, 30 steps; his 07:08: "give samples in the modeler of how you did... the pillars
+  and the waves and the sun... same thing with Michelangelo's David... rotating the scene around a little bit"):** the Sea
+  Gate in the window (the Wind and Foam sliders dragged, the sea following; the two columns and the beam selected in the
+  list; then the path-traced picture) and David in the window (turning live, ~30 ms a frame from his 2048 bake; an add
+  group and a carving group selected, their blobs outlined; the tree of groups; Bake 2048). Tours can now move the Scene
+  panel's light and sea sliders. ⚠ A scene's NAME shows in the window title: the Sea Gate's saved name carried his
+  monitor's nickname, so the tour opens a renamed copy (tour3/seagate.json). Check titles before recording a scene.
+  His drawing-views idea (fillets in standard views, edited both ways) is banked in docs/ROADMAP.md, parked for his level.
+- **Tutorial v3, first cut** (4 min 34 s, 27 steps): the hands-on part builds a bracket in the real window: sketch on the floor, a
   rough rectangle and circle, five dimensions typed (80 x 50, hole 20, centred by 40 and 25), a corner pinned ("Fully
   defined"), two dimensions changed (100 wide, hole at 50), corners filleted, extruded 10 mm, Finish; in 3D a cylinder
   boss blended in (0.003), a second cylinder set to Subtract bores the hole, the parts list walked, the light swept,

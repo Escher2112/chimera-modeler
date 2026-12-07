@@ -149,6 +149,30 @@ height field computed on the CPU, marched like the fabric's slab bound), materia
 (slope, altitude, moisture), Poisson-disk spacing, varied size and turn per plant; drawn as instances (one shape, many
 placements), not thousands of parts.
 
+## Drawings from the model, both ways (asked for 2026-12-07; parked until he sets the level)
+
+**His words, 07:08, after seeing the sketcher in the tutorial:** "after you add the fillets and... the blends, can that live
+update the drawing too? ... could it create multi views of the drawing? ... as you add the blobs, they actually end up
+creating a fillet between it in 3D as it smooths. So then in a side view, you would actually see that fillet in the side
+view. So could it populate the three standard views with those fillets and you could actually do them inside the drawing and
+modify it and it modifies the blobs accordingly to match what's in the drawing?"
+
+**The shape of it (an engineering drawing sheet, NX-style, tied to the model):**
+- Views generated from the model: front, top, side (and an iso), each re-made whenever the model changes.
+- SECTION views are the natural fit here: a section is one slice through the distance field, exact, fillets and blends
+  included, no mesh. Marching squares on the slice gives the outline (the GPU field probe already exists: PrintExport).
+- Outline views: silhouettes plus creases. A blend has no hard edge, so a fillet's start is a tangent edge: drafting draws
+  those thin or leaves them out (pick one, say so on the sheet).
+- Dimensions on views: measured from the slices (a fillet's radius by fitting a circle to its arc), and DRIVING: a radius
+  on a blend's fillet is tied to the part whose blend made it (the renderer already knows which part owns each point:
+  picking), so typing R5 over R3 sets that part's blend; a length on a view that comes from a sketch dimension edits that
+  sketch dimension (the sketch already drives the extrude).
+- The catch to prove first: the Smooth blend is not a circle. The Round style (circular blend, zone 1/(1-sqrt(1/2)))
+  should be an exact quarter circle of radius k where two faces meet square; check that with a section before building on
+  it. Where faces meet at other angles the arc's radius differs from k: the drawing must show the MEASURED radius and map an
+  edit back through the measured relation, not assume R = k.
+- Level (my recommendation, his call): x-high (radii measured off slices fail quietly), about 5-8% of his week.
+
 ## Sources
 - OpenPBR 1.1.2 (layer and mix, coat, fuzz): https://academysoftwarefoundation.github.io/OpenPBR/ and
   https://arxiv.org/abs/2512.23696

@@ -46,8 +46,8 @@
 //   {"move": ...} the same without the click · "double": true on an "sk" click makes it a double-click · {"keys": "80\r", "per": 0.12} typed · {"dim": 40} the pointer to the dimension label showing 40 (with "double":
 //   true, a double-click opens it to type) · {"viewTo": [x, y, w, h] | "all", "dur"}
 //   the video's view eases onto that part of the window (doesn't hold up the next action) · {"tween": "blend" | "pos" |
-//   "size" | "extrude" | "lightAz" | "lightEl", "to": value or [x, y, z], "dur", "from": [x, y], "drag": [x, y]} a value of the selected part eased,
-//   the pointer dragging from "from" to "drag" while it does · {"scroll": [x, y], "by": points} a scrolling list scrolled.
+//   "size" | "extrude" | a Scene slider (lightAz, lightEl, waterWind, waterFoam, waterChop, waterWaves, exposure), "to": value or [x, y, z], "dur", "from": [x, y], "drag": [x, y]} a value of the selected part eased,
+//   the pointer dragging from "from" to "drag" while it does · {"scroll": [x, y], "by": points} a scrolling list scrolled (or "to": an exact position).
 // calls: newSketch · tool <name> · fit · finish · extrude <metres> · add <type> · op <add|subtract|intersect|paint> ·
 //   size <a b c> · pos <x y z> · blend <v> · round <v> · name <text> · preset <key> · matlike <part> · frame ·
 //   render <on|off> · samples <n> · deselect · select <name> · show3D <on|off> · matgroup · constrain <kind> (the sketcher's
@@ -313,7 +313,9 @@ final class TourRecorder {
             while r.typed < want { type(chars[r.typed]); r.typed += 1 }
         }
         if let tw = r.a["tween"] as? String { setTween(tw, from: r.tweenFrom, to: r.a["to"], e) }
-        if let sv = r.scroll, let by = r.a["by"] as? Double {
+        // "to": an exact scroll position (the panels keep theirs across selections, so a relative "by" drifts)
+        // (measured from the list's top: under the toolbar a panel at rest sits at -contentInsets.top, not 0)
+        if let sv = r.scroll, let by = (r.a["to"] as? Double).map({ $0 - Double(sv.contentInsets.top) - Double(r.scrollFrom) }) ?? (r.a["by"] as? Double) {
             let y = r.scrollFrom + CGFloat(by * e)
             sv.contentView.scroll(to: NSPoint(x: sv.contentView.bounds.origin.x, y: y)); sv.reflectScrolledClipView(sv.contentView)
         }
@@ -457,9 +459,11 @@ final class TourRecorder {
         default: print("tour: ⚠ unknown call \(c)")
         }
     }
+    // the scene's own sliders a tween can move (the Scene panel)
+    private let sceneKeys: [String: WritableKeyPath<Settings, Double>] = ["lightAz": \.lightAz, "lightEl": \.lightEl, "waterWind": \.waterWind,
+        "waterFoam": \.waterFoam, "waterChop": \.waterChop, "waterWaves": \.waterWaves, "exposure": \.exposure]
     private func tweenValue(_ k: String) -> [Double] {
-        if k == "lightAz" { return [state.doc.settings.lightAz] }
-        if k == "lightEl" { return [state.doc.settings.lightEl] }
+        if let kp = sceneKeys[k] { return [state.doc.settings[keyPath: kp]] }
         guard let i = state.selectedIndex else { return [] }
         let p = state.doc.parts[i]
         switch k {
@@ -474,8 +478,8 @@ final class TourRecorder {
         let t: [Double] = (to as? [Double]) ?? ((to as? Double).map { [$0] } ?? [])
         guard t.count == from.count, !t.isEmpty else { return }
         let v = zip(from, t).map { $0 + ($1 - $0) * e }
-        if k == "lightAz" || k == "lightEl" {                 // the scene's key light (the Scene panel's sliders)
-            if k == "lightAz" { state.doc.settings.lightAz = v[0] } else { state.doc.settings.lightEl = v[0] }
+        if let kp = sceneKeys[k] {                            // a Scene panel slider: the light, the sea
+            state.doc.settings[keyPath: kp] = v[0]
             state.touch(); state.publishPanels(); if e >= 1 { state.commit() }
             return
         }
