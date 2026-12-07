@@ -856,6 +856,28 @@ enum Headless {
             _ = free.solve(drag: (c, SIMD2(0.1, 0.08)))
             line(abs(free.P(c).y - 0.08) < 2e-3 && abs(free.P(c).x - 0.1) < 1e-9 && abs(free.P(d).y - free.P(c).y) < 1e-9,
                  String(format: "sketch: dragging a corner stretches the rectangle and keeps it square (corner at %.4f, %.4f)", free.P(c).x, free.P(c).y))
+            // what a dimension doesn't hold stays where it was (2026-12-07, found recording the tutorial: a hole's distance from
+            // a plate's left edge flung the hole 22 mm down. The free coordinate's gradient is rounding noise, and it was
+            // divided by a damping of 1e-14: the solver's steps in directions nothing holds must be ~nothing)
+            do {
+                var h = Sketch()
+                let ls = h.addRectangle(SIMD2(-0.038, -0.022), SIMD2(0.041, 0.026))
+                let o = h.addPoint(0.001, 0.001), ci = h.addCircle(centre: o, r: 0.009)
+                func dimension(_ kind: String, _ refs: [String], _ v: Double) {        // as the Dimension tool: at its size, then typed
+                    let id = h.constrain(kind, refs, value: h.measure(kind, refs)); _ = h.solve()
+                    if let i = h.constraints.firstIndex(where: { $0.id == id }) { h.constraints[i].value = v }; _ = h.solve()
+                }
+                dimension("length", [ls[2]], 0.08); dimension("length", [ls[3]], 0.05); dimension("diameter", [ci], 0.02)
+                let y0 = h.P(o).y
+                dimension("distance", [o, ls[3]], 0.04)
+                let left = h.P(h.curve(ls[3])!.p[0]).x
+                line(abs(h.P(o).y - y0) < 1e-6 && abs(h.P(o).x - left - 0.04) < 1e-9,       // before the fix: 22 mm; after: 0.00009 mm
+                     String(format: "sketch: a hole dimensioned 40 mm from the left edge moves only across (it moved %.7f mm up or down)", (h.P(o).y - y0) * 1000))
+                let b0 = h.P(h.curve(ls[0])!.p[0]).y
+                dimension("distance", [o, ls[0]], 0.025)
+                line(abs(h.P(o).y - h.P(h.curve(ls[0])!.p[0]).y - 0.025) < 1e-9 && abs(h.P(h.curve(ls[0])!.p[0]).y - b0) < 5e-3,
+                     String(format: "sketch: then 25 mm from the bottom edge: the hole sits there (%.4f mm above it)", (h.P(o).y - h.P(h.curve(ls[0])!.p[0]).y) * 1000))
+            }
             // a slot: two lines tangent to two arcs, radius 10 mm, centres 60 mm apart
             var sl = Sketch()
             let o1 = sl.addPoint(0, 0, fixed: true), o2 = sl.addPoint(0.058, 0.002)

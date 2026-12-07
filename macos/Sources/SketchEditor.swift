@@ -307,6 +307,7 @@ final class SketchCanvasNSView: NSView, NSTextFieldDelegate {
             ppm = (ctl?.units == "m" || ctl?.units == "ft") ? 60 : 2500
         } else { fit() }
     }
+    func labelRect(_ id: String) -> CGRect? { dimRects[id] }   // where a dimension's value is drawn (Tour.swift aims at it)
     func loadUnderlay() { underlayImage = ctl?.sketch.underlay.flatMap { NSImage(contentsOfFile: $0) }; needsDisplay = true }
     func resetTool() { chainLast = nil; chainFirst = nil; clicks = []; clickSnaps = []; splinePts = []; dimPicks = []; dimPlace = nil; closeEntry(); needsDisplay = true }
     func fit() {
@@ -889,7 +890,9 @@ final class SketchCanvasNSView: NSView, NSTextFieldDelegate {
             newId = s.constrain(kind, refs, value: val)
             if let i = s.constraints.firstIndex(where: { $0.id == newId }) { s.constraints[i].label = [label.x, label.y] }
         }
-        if !newId.isEmpty { editDimension(newId) }
+        // drawn first, so the value box opens on the new dimension's own label (it opened mid-canvas: its label had no
+        // place yet; found recording the tutorial, 2026-12-07)
+        if !newId.isEmpty { display(); editDimension(newId) }
     }
     // ---------------------------------------------------------------- typing a value
     func editDimension(_ id: String) {

@@ -59,6 +59,40 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-07 morning: TUTORIAL V3, THE REAL WINDOW DRIVEN; A SKETCH SOLVER FIX.**
+- **Asked for** (05:15, after watching v2): don't speak every name in the thank-yous (keep them on screen); about 5
+  minutes; "show the actual modeler in action... a 2D... with the dimensions... then a quick 3D... and then rendering it.
+  The big thing is we need to see the interface."
+- **Tour recorder v2 (Tour.swift, rewritten; its header is the manual).** The window is now PHOTOGRAPHED by macOS's own
+  `screencapture -l <this window>` each frame (faithful: SwiftUI, toolbar, 3D view), so the binary must run from a shell
+  (the terminal's screen-recording access), never with `open`. The window hangs off the bottom-right corner of the
+  Retina screen, overlapping it by 3 pt of its own transparent rounded corner, no shadow, mouse-transparent, the app
+  never active: nothing shows, it still draws at 2x (v1's "parked" window had a 40 pt strip on his vertical monitor:
+  AppKit pulls titled windows back; the tour replaces constrainFrameRect for that window's class). A drawn pointer eases to
+  each control and ripples on the click. Sketch clicks are real mouse events into the sketcher's canvas, typing is real
+  key events (into the dimension box), "call"s do what a SwiftUI control does while the pointer clicks it (in-process
+  accessibility sees no SwiftUI controls: already in DON'T DO THIS AGAIN, relearned because this doc wasn't read first).
+  Control positions are MEASURED from the tour's own window pictures (`{"snap": "file.png"}`) for a 1280x720 window.
+  Also: zoom onto part of the window, tweens of a part's blend / position / size / extrude and the scene's light,
+  scrolling a list, a corner badge ("render sped up": virtual time runs the path tracer faster than life).
+- **Tutorial v3** (4 min 34 s, 27 steps): the hands-on part builds a bracket in the real window: sketch on the floor, a
+  rough rectangle and circle, five dimensions typed (80 x 50, hole 20, centred by 40 and 25), a corner pinned ("Fully
+  defined"), two dimensions changed (100 wide, hole at 50), corners filleted, extruded 10 mm, Finish; in 3D a cylinder
+  boss blended in (0.003), a second cylinder set to Subtract bores the hole, the parts list walked, the light swept,
+  glossy blue paint, Render to 96 samples. The thank-yous: one spoken line, the names on two cards. The desktops still has
+  the top monitor's nickname replaced by "Top". Narration NOVA, 1,639 new characters. Scripts: scratchpad tour3/
+  (handson.py the actions, build_v3.py the steps, mux_v3.py the sound).
+- **FIXED, found by the recording (Sketch.swift `jacobian` and the damping in `solve`):** dimensioning a hole 40 mm from a
+  plate's left edge flung the hole 22 mm DOWN, which no constraint asked for. The numeric Jacobian's rounding noise read
+  as a ~6e-10 slope for a coordinate nothing holds, and the damping it was divided by was 1e-14, so the free coordinate
+  took a 20 mm step. Now entries under 1e-7 of their row's largest are zero, and the damping has a floor of 1e-9 of the
+  stiffest coordinate's. Self-test `sketch: a hole dimensioned 40 mm from the left edge moves only across` (before:
+  22.18 mm; after: 0.00009 mm) and `then 25 mm from the bottom edge`. **Self-test 226/226**; the 50 Fusion 360 designs
+  still 0.9945 (the Fusion import doesn't use the solver).
+- **Also fixed, also found by the recording (SketchEditor.swift `dimensionClick`):** a new dimension's value box opened in
+  the middle of the canvas, because its label had not been drawn yet; the canvas draws first now, so the box opens on the
+  label. `labelRect(id)` tells a tour where a dimension's value sits (`{"dim": 40}`).
+
 **2026-12-06 overnight (commit time below): THE PRINT PLAN, A PRINT SELF-TEST, TUTORIAL V2.**
 - **His word, 23:03-23:06:** the print module waits ("we could just hand this off as an STL"); the printer will be
   FILAMENT; borrow slicing and supports from the big open slicers ("no reason to reinvent the wheel"); the goal is one app,
@@ -715,7 +749,17 @@ launch while the switch is on. Self-test 84/84 (two camera regression checks).
 
 ## DON'T DO THIS AGAIN
 - Recording the app's window in a tour (2026-12-06): cacheDisplay draws stale SwiftUI text over new; the layer tree misses
-  every pure-SwiftUI view. Use `full3d` steps and real screenshots as stills.
+  every pure-SwiftUI view. (Since 2026-12-07 the tour photographs the window with `screencapture -l`: see Tour.swift.)
+- "Parking" a tour's window off-screen by setting its origin (2026-12-06): AppKit pulled it back until 40 pt showed on his
+  monitor, unnoticed for whole recordings. And a window wholly off every screen can't be photographed at all, while an
+  alpha of 0 photographs empty. Check where a window really is with the window list, never by the origin you set.
+- A solver step divided by an absolute damping as small as 1e-14 (2026-12-07): a coordinate no constraint touches gets
+  only rounding noise for a gradient, and noise / 1e-14 flung a hole 22 mm. Damping floors are relative to the problem.
+- Giving a tour action a key another action already uses (2026-12-07): the window zoom was called "zoom", which every
+  still step carries ("image" + "zoom"), so the stills were queued as timed zooms and never shown. One namespace: the
+  window zoom is "viewTo" now.
+- Writing code in a project before reading its WHAT-THIS-IS.md (2026-12-07): the in-process accessibility dead end
+  below was already written here and was walked again.
 - Launching a tour with `open` while it reads ~/Documents (2026-12-06 23:30): a fresh build waits on macOS's privacy prompt
   and the recording freezes with nobody to answer. Keep tour inputs out of Documents, or run the binary from a shell.
 

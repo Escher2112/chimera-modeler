@@ -294,6 +294,14 @@ final class SketchSystem {
             w[j] = v[j]
             for i in 0..<m { J[i][j] = (rp[i].1 - rm[i].1) / (2 * h) }
         }
+        // Rounding noise is not a slope. A residual that doesn't involve a coordinate still changes in its last bits when that
+        // coordinate is nudged, and over 2h that read as a slope of ~6e-10; a coordinate nothing holds then stepped by
+        // noise / damping (2026-12-07: a hole dimensioned from a plate's left edge was flung 22 mm down). Anything under 1e-7
+        // of its row's largest slope is no slope at all (a real one that small moves nothing measurable).
+        for i in 0..<m {
+            let big = J[i].reduce(0) { max($0, abs($1)) }
+            if big > 0 { for j in 0..<n where abs(J[i][j]) < 1e-7 * big { J[i][j] = 0 } }
+        }
         return J
     }
     // solve (A + mu I) d = b, A symmetric; Gaussian elimination with partial pivoting
@@ -341,9 +349,12 @@ final class SketchSystem {
                 }
                 for a in 0..<n { for b in 0..<a { A[a][b] = A[b][a] } }
                 var improved = false
+                // a floor on the damping, relative to the stiffest coordinate: a coordinate nothing holds (its column all zero)
+                // takes no step, rather than one of whatever its gradient's last bits say over 1e-14
+                let floorD = max(1e-14, 1e-9 * (0..<n).reduce(0.0) { max($0, A[$1][$1]) })
                 for _ in 0..<12 {
                     var M = A
-                    for a in 0..<n { M[a][a] += lambda * (A[a][a] + 1e-9 * scale * scale) + 1e-14 }
+                    for a in 0..<n { M[a][a] += lambda * (A[a][a] + 1e-9 * scale * scale) + floorD }
                     guard let d = solveLinear(M, g.map { -$0 }) else { lambda *= 10; continue }
                     let vn = zip(v, d).map { $0 + $1 }
                     let rn = residuals(vn, drag: drag), cn = cost(rn)
