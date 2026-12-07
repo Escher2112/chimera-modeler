@@ -83,7 +83,22 @@ The five blend styles, for a blend value k (the Blend number in the inspector):
    parts from sketches, which is a much bigger step).
 6. **Export the sheet:** PDF, SVG and DXF.
 
-## 5. Questions for the owner (design is his call)
+## 5. His answers (2026-12-07 08:33)
+
+1. **Projection:** standard US practice (third-angle).
+2. **Sheet:** plain views first. The title block comes later as part of OUTPUT ("this isn't necessarily meant for
+   engineering drawings, but it can output them... when you're doing your output, you can actually add the title block").
+3. **Lines at fillets:** dotted, maybe thin, and toggleable; he calls them "construction lines for the fillets". Two kinds
+   exist and both get the same treatment: the extension lines to the theoretical sharp corner (the virtual sharp, which the
+   sketcher already keeps when it fillets) and the tangent edge where a fillet meets a flat face. Both drawn as thin dotted
+   construction lines, each with its own on/off.
+4. **A radius is always true:** "at the end of the day, the goal is that a machinist should be able to make this part." A
+   radius put on a blend in a drawing makes that blend Round. Where faces meet at other than a right angle, Round is not yet
+   a true circle: stage 0 measures how far off it is, and the drawing must flag it until a true blend exists for those.
+5. **Sections or outline views first:** explained to him; sections first unless he says otherwise.
+6. **Level:** x-high, he sets it.
+
+## 5a. The questions as asked (kept for the record)
 
 1. Projection: third-angle (US practice) by default, first-angle as an option?
 2. A sheet with a title block from the start (which size: ANSI B, 11 x 17?), or views on a plain page first?
