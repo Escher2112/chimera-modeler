@@ -59,6 +59,15 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-07 14:00: BAKES: FULL DETAIL IN THE SKIN ONLY + NO BAKE INSIDE A BAKE (self-test 233/233).** His idea ("you only
+need the fine mesh on the very surface... do you really need 360 cells deep?"). (1) A group bake keeps whole bricks only in
+the skin (~17 cells); its blend zone is read from the coarse grid (8 cells apart), measured uncapped out to the whole zone
+(farProbe), since a distance field is smooth away from its surface. Accuracy unchanged: the box + goop-blob check differs from
+live by 0.017 mm near the surface (99%), inside/outside 100%; that blob group 13 MB vs 27 MB the old way (at 256; the saving
+grows with resolution), and the governor's goop blobs at 1024 need 123 MB, not 1.81 GB. (2) A group inside a group that is
+itself baked is not baked (the outermost is what's drawn): the 20-group bunny bakes once. THE SAME BUNNY THAT HUNG THE MAC:
+one bake, Blob David at 2048, 483,346 bricks, 781 MB, 35.8 s; whole run peak 4.49 GB (time -l; was ~45 GB); the deviation
+picture complete in 0.3 s; numbers equal the live ones (mean |d| 0.1217 vs 0.1219 mm). Group cache key "group-bake-2".
 **2026-12-07 13:10: A0 THE DEVIATION OVERLAY + THE MEMORY GOVERNOR (self-test 233/233).**
 - Deviation overlay (Deviation.swift; File > Deviation from the Selected Part, opt-cmd-D): the reference part is packed alone
   after the scene's rows (Renderer.repackIfNeeded; U.dev = on, full scale, its row); the studio shader snaps each hit onto the

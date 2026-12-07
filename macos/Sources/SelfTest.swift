@@ -1649,9 +1649,20 @@ enum Headless {
                     let p99 = near.isEmpty ? 1 : near[Int(Double(near.count) * 0.99)]
                     // the stand-ins really are drawn: the baked scene packs 1 box + 2 stand-ins, the live one 37 parts
                     let drawn = GroupBaker.renderParts(sB.doc, volumes: sB.meshes.volumes, keys: sB.bakes.keys).parts.count
-                    let ok = p99 < 0.6 * cell && Double(agree) / Double(max(far, 1)) > 0.999 && drawn == 3 && near.count > 500
-                    lines.append(String(format: "%@ baked groups: a blob group and a cut group baked at 256 (cell %.2f mm); at %d points near the surface the baked field differs from the live one by %.3f mm (99%%, want under 0.6 cell); inside/outside agree at %.2f%% of %d points over 2 cells away; %d parts drawn (want 3)",
-                                        ok ? "ok  " : "FAIL", cell * 1000, near.count, p99 * 1000, 100 * Double(agree) / Double(max(far, 1)), far, drawn))
+                    // full detail in the skin only, the blend zone from the coarse grid (12-07): the same blob group the old
+                    // way (every brick of its blend zone kept whole) for the memory it saves
+                    var oldBytes = 0
+                    let sO = AppState(fresh: true); sO.load(GroupBaker.subtree(d, blobs.id), url: nil)
+                    if let rO = makeRenderer(sO), let dev = sO.meshes.device {
+                        rO.gridTargetCells = 262_144
+                        oldBytes = GroupBaker.bake(GroupBaker.subtree(d, blobs.id), resolution: 256, key: "old-rule", device: dev,
+                                                   probeAt: { m in rO.gridMargin = m; return { rO.sdfProbe($0) } }, joinZone: GroupBaker.joinZone(blobs),
+                                                   fullZone: true, progress: { _ in })?.bytes ?? 0
+                    }
+                    let ok = p99 < 0.6 * cell && Double(agree) / Double(max(far, 1)) > 0.999 && drawn == 3 && near.count > 500 && vb.bytes < oldBytes
+                    lines.append(String(format: "%@ baked groups: a blob group and a cut group baked at 256 (cell %.2f mm); at %d points near the surface the baked field differs from the live one by %.3f mm (99%%, want under 0.6 cell); inside/outside agree at %.2f%% of %d points over 2 cells away; %d parts drawn (want 3); the blob group stored in %@ (its whole blend zone at full detail: %@)",
+                                        ok ? "ok  " : "FAIL", cell * 1000, near.count, p99 * 1000, 100 * Double(agree) / Double(max(far, 1)), far, drawn,
+                                        MemoryGovernor.gb(Int64(vb.bytes)), MemoryGovernor.gb(Int64(oldBytes))))
                     allOK = allOK && ok
                 } else { lines.append("FAIL baked groups: the bake did not happen"); allOK = false }
             }

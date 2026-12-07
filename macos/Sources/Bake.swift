@@ -60,7 +60,7 @@ enum GroupBaker {
     private static let enc: JSONEncoder = { let e = JSONEncoder(); e.outputFormatting = [.sortedKeys]; return e }()
     static func key(_ doc: SceneDoc, _ gid: String, resolution: Int) -> String {
         var f = FNV()
-        f.add(Double(resolution)); f.add(Double(bakeFormatVersion)); f.add("group-bake-1")
+        f.add(Double(resolution)); f.add(Double(bakeFormatVersion)); f.add("group-bake-2")   // 2: the skin-only rule (12-07)
         for i in doc.partsInside(gid) {
             let p = doc.parts[i]
             f.add(p.id); f.add(p.type); f.add(p.op); f.add(p.style); f.add(p.parent)
@@ -116,7 +116,8 @@ enum GroupBaker {
     // blended 1 cm into a box (its field read 4 cm out), came out up to 6.7 mm wrong where the box meets it.
     // budget (bytes, Memory.swift): over it, nothing big is made: refused(why) and nil (bakeWithin then halves the resolution)
     static func bake(_ sub: SceneDoc, resolution: Int, key: String, device: MTLDevice, probeAt: (Double) -> ([SIMD3<Float>]) -> [Float],
-                     joinZone: Double = 0, budget: Int64 = .max, refused: ((String) -> Void)? = nil, progress: (Double) -> Void) -> MeshVolume? {
+                     joinZone: Double = 0, budget: Int64 = .max, refused: ((String) -> Void)? = nil, fullZone: Bool = false,
+                     progress: (Double) -> Void) -> MeshVolume? {
         guard let (lo, hi) = contentBox(sub) else { return nil }
         let grid = MeshGrid(lo: lo, hi: hi, resolution: resolution)
         let B = grid.bricks, cell = grid.cell
@@ -126,7 +127,13 @@ enum GroupBaker {
         if coarseNeed > budget { refused?("needs " + MemoryGovernor.gb(coarseNeed) + " for its coarse grid alone, over the " + MemoryGovernor.gb(budget) + " budget"); return nil }
         // bricks kept whole: within the mesh bake's reach of the surface (x1.5, the field is not an exact distance) and
         // anywhere the group's blend with its surroundings reads the field
-        let reachCells = (4 * Float(3).squareRoot() + MeshBaker.band + 0.5) * 1.5 + Float(joinZone) / cell
+        // Full detail only in the thin skin (2026-12-07, his "you only need the fine mesh on the very surface"): the field
+        // a few cells out is smooth (a distance's interpolation error falls off with the distance), so the blend zone is
+        // read from the coarse grid (8 cells apart), measured uncapped out to the whole zone (farProbe's margin). Before,
+        // every brick within the blend zone was kept whole: goop's zone (12 x blend) is 120-360 cells deep at 2048, 7-22 GB
+        // per group. fullZone: the old rule, kept for the self-test's comparison only.
+        let skinCells = (4 * Float(3).squareRoot() + MeshBaker.band + 0.5) * 1.5
+        let reachCells = skinCells + Float(joinZone) / cell                            // how far out the field must be right
         let probe = probeAt(max(0.01, joinZone + 2 * Double(cell)))
         let farProbe = probeAt(Double(reachCells * cell) * 1.5 + 0.005)
         let bx = Int(B.x), by = Int(B.y), bz = Int(B.z)
@@ -144,7 +151,7 @@ enum GroupBaker {
         for z in 0..<bz { for y in 0..<by { for x in 0..<bx { pts.append(grid.gridMin + (SIMD3(Float(x), Float(y), Float(z)) + 0.5) * (8 * cell)) } } }
         let centreD = farProbe(pts)
         guard centreD.count == nB else { return nil }
-        let reach = reachCells                                                         // cells
+        let reach = fullZone ? reachCells : skinCells                                  // cells: bricks kept whole
         var list: [UInt32] = []
         for b in 0..<nB {
             let x = b % bx, y = (b / bx) % by, z = b / (bx * by)
@@ -163,8 +170,8 @@ enum GroupBaker {
         // the kept bricks are known now, before anything big is made: 729 Float16 each, plus a chunk of points in flight
         let need = Int64(list.count) * 1458 + nBr * 4 + nCo * 2 + 2048 * 729 * 20
         if need > budget {
-            refused?(String(format: "needs %@ (%d full bricks: the blend zone is %.0f cells deep at this resolution), over the %@ budget",
-                            MemoryGovernor.gb(need), list.count, Float(joinZone) / cell, MemoryGovernor.gb(budget)))
+            refused?(String(format: "needs %@ (%d full bricks, kept %.0f cells deep at this resolution), over the %@ budget",
+                            MemoryGovernor.gb(need), list.count, Float(fullZone ? joinZone : 0) / cell + skinCells, MemoryGovernor.gb(budget)))
             return nil
         }
         guard list.count * 729 < Int(Int32.max),
@@ -270,9 +277,21 @@ final class GroupBakes {
     private let queue = DispatchQueue(label: "chimera.group-bake", qos: .userInitiated)
     init(_ state: AppState) { self.state = state }
 
+    // every group set to bake, except one inside a group that is itself baked: the outermost is what is drawn
+    // (renderParts), so an inner bake is the same surface stored twice (2026-12-07: twenty groups of one statue, each set to
+    // bake, would have stored its skin about seven times over)
     private func wanted(_ doc: SceneDoc) -> [String: String] {
+        let baking = Set(doc.groups.filter { $0.bake > 0 && !$0.hidden }.map(\.id))
+        func underBaked(_ g: CSGGroup) -> Bool {
+            var p = g.parent, seen = 0
+            while !p.isEmpty, seen < 64 {
+                if baking.contains(p) { return true }
+                p = doc.groups.first { $0.id == p }?.parent ?? ""; seen += 1
+            }
+            return false
+        }
         var w: [String: String] = [:]
-        for g in doc.groups where g.bake > 0 && !g.hidden && !doc.partsInside(g.id).isEmpty { w[g.id] = GroupBaker.key(doc, g.id, resolution: g.bake) }
+        for g in doc.groups where g.bake > 0 && !g.hidden && !doc.partsInside(g.id).isEmpty && !underBaked(g) { w[g.id] = GroupBaker.key(doc, g.id, resolution: g.bake) }
         return w
     }
     private func fromDisk(_ gid: String, _ key: String) -> Bool {
