@@ -75,6 +75,15 @@ struct ContentView: View {
             if CommandLine.arguments.contains("--show-architecture") { state.showArchitecture = true }
             if CommandLine.arguments.contains("--show-spacemouse") { state.showSpaceMouse = true }
             if CommandLine.arguments.contains("--show-desktops") { openWindow(id: "desktops") }
+            // Tour.swift. Every value follows its own flag: AppKit takes a loose word on the command line for a file to open,
+            // and then SwiftUI opens no window at all (2026-12-06: "--tour a.json b.mp4" never got a window)
+            if let i = CommandLine.arguments.firstIndex(of: "--tour"), i + 1 < CommandLine.arguments.count,
+               let o = CommandLine.arguments.firstIndex(of: "--tour-out"), o + 1 < CommandLine.arguments.count {
+                let a = CommandLine.arguments
+                setvbuf(stdout, nil, _IOLBF, 0)              // a log file sees each line as it comes
+                if let t = TourRecorder(state: state, script: URL(fileURLWithPath: a[i + 1]), out: URL(fileURLWithPath: a[o + 1])) { print("tour: starting"); t.start() }
+                else { print("tour: couldn't read \(a[i + 1])"); NSApp.terminate(nil) }
+            }
             let args = CommandLine.arguments            // the UI monkey (UIMonkey.swift): works N real controls at random
             if let i = args.firstIndex(of: "--ui-monkey") { UIMonkey.start(state: state, actions: i + 1 < args.count ? Int(args[i + 1]) ?? 300 : 300) }
             // --open scene.json (autosave off: the user's own scene is never touched), --select NAME (a group, or a part, by

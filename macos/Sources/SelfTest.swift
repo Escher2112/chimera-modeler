@@ -285,6 +285,210 @@ enum Headless {
             print(summary.suffix(2).joined(separator: "\n"))
             return true
         }
+        // diagnostic: the self-test's blob group, probed by a default renderer and by a measuring one (margin, cells)
+        if let i = args.firstIndex(of: "--debug-margin"), i + 2 < args.count {
+            let margin = Double(args[i + 1]) ?? 0.01, cells = Double(args[i + 2]) ?? 262_144
+            var rng = SplitMix(4242)
+            func u() -> Double { rng.uniform() }
+            var d = SceneDoc(); d.settings.floor = false
+            var g = CSGGroup(name: "Blobs"); g.id = "Gdbg"
+            for _ in 0..<30 {
+                var e = Part(type: "ellipsoid"); e.pos = [-0.12 + 0.24 * u(), 0.3 + 0.15 * u(), -0.12 + 0.24 * u()]
+                e.size = [0.02 + 0.05 * u(), 0.02 + 0.05 * u(), 0.02 + 0.05 * u()]; e.rot = [360 * u(), 360 * u(), 360 * u()]
+                e.style = "goop"; e.blend = 0.01; e.round = 0; e.parent = g.id; d.parts.append(e)
+            }
+            d.groups = [g]; d.normalizeTree()
+            let a1 = AppState(fresh: true); a1.load(d, url: nil)
+            let a2 = AppState(fresh: true); a2.load(d, url: nil)
+            guard let r1 = makeRenderer(a1), let r2 = makeRenderer(a2) else { return true }
+            r2.gridMargin = margin; r2.gridTargetCells = cells
+            let pts = (0..<200_000).map { _ in SIMD3<Float>(Float(-0.3 + 0.6 * u()), Float(0.1 + 0.6 * u()), Float(-0.3 + 0.6 * u())) }
+            let v1 = r1.sdfProbe(pts), v2 = r2.sdfProbe(pts)
+            var worst = (0.0, 0)
+            var n = 0
+            for k in pts.indices where abs(v1[k]) < 0.004 { n += 1; let dd = abs(Double(v1[k] - v2[k])); if dd > worst.0 { worst = (dd, k) } }
+            let p = pts[worst.1]
+            print(String(format: "margin %.3f, cells %.0f: %d points near the surface, worst difference %.3f mm at (%.4f %.4f %.4f): default %.4f, measuring %.4f",
+                         margin, cells, n, worst.0 * 1000, p.x, p.y, p.z, v1[worst.1], v2[worst.1]))
+            return true
+        }
+        // model.json scan.json: a blob statue against its scan, BOTH ways, measured by the GPU on each as drawn. The scan's
+        // surface to the model (points stepped onto the scan), the model's surface to the scan (points stepped onto the
+        // model: this is what finds a bump or a loose blob the other way cannot see), and inside/outside disagreements.
+        if let i = args.firstIndex(of: "--blob-compare"), i + 2 < args.count {
+            func doc(_ p: String) -> SceneDoc? { (try? Data(contentsOf: URL(fileURLWithPath: p))).flatMap { try? JSONDecoder().decode(SceneDoc.self, from: $0) } }
+            guard let model = doc(args[i + 1]), let src = doc(args[i + 2]), let scan = src.parts.first(where: { $0.type == "mesh" }) else { print("usage: --blob-compare model.json scan.json"); return true }
+            var keep: [AppState] = []                         // a renderer holds its state unowned: the states live here
+            func renderer(_ d: SceneDoc) -> Renderer? {
+                let st = AppState(fresh: true); st.load(d, url: nil); st.meshes.syncNow(st.doc.meshes)
+                keep.append(st)
+                let r = makeRenderer(st); r?.gridMargin = 0.01; r?.gridTargetCells = 262_144
+                return r
+            }
+            var sd = src; sd.parts = [scan]; sd.groups = []; sd.settings.floor = false; sd.settings.water = false; sd.normalizeTree()
+            var md = model; md.parts = model.parts.filter { $0.type == "ellipsoid" }; md.settings.floor = false; md.settings.water = false; md.lights = []; md.normalizeTree()
+            for g in md.groups.indices { md.groups[g].bake = 0 }
+            guard let rS = renderer(sd), let rM = renderer(md) else { print("no GPU"); return true }
+            let R = rotationXYZ(scan.rot)
+            var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
+            for sx in [-1.0, 1.0] { for sy in [-1.0, 1.0] { for sz in [-1.0, 1.0] {
+                let v = SIMD3(sx * scan.size[0], sy * scan.size[1], sz * scan.size[2])
+                lo = simd_min(lo, SIMD3(R[0][0] * v.x + R[0][1] * v.y + R[0][2] * v.z, R[1][0] * v.x + R[1][1] * v.y + R[1][2] * v.z, R[2][0] * v.x + R[2][1] * v.y + R[2][2] * v.z) + SIMD3(scan.pos[0], scan.pos[1], scan.pos[2]))
+                hi = simd_max(hi, SIMD3(R[0][0] * v.x + R[0][1] * v.y + R[0][2] * v.z, R[1][0] * v.x + R[1][1] * v.y + R[1][2] * v.z, R[2][0] * v.x + R[2][1] * v.y + R[2][2] * v.z) + SIMD3(scan.pos[0], scan.pos[1], scan.pos[2]))
+            } } }
+            lo -= 0.03; hi += 0.03
+            var rng = SplitMix(0xC0FFEE)
+            let span = SIMD3<Float>(hi - lo), l0 = SIMD3<Float>(lo)
+            var P = (0..<1_000_000).map { _ in l0 + span * SIMD3(Float(rng.uniform()), Float(rng.uniform()), Float(rng.uniform())) }
+            let dS0 = rS.sdfProbe(P), dM0 = rM.sdfProbe(P)
+            // more near either surface
+            var near: [SIMD3<Float>] = []
+            for k in P.indices where abs(dS0[k]) < 0.02 || abs(dM0[k]) < 0.02 { for _ in 0..<4 { near.append(P[k] + SIMD3(Float(rng.uniform() - 0.5), Float(rng.uniform() - 0.5), Float(rng.uniform() - 0.5)) * 0.01) } }
+            P += near
+            let dS = dS0 + rS.sdfProbe(near), dM = dM0 + rM.sdfProbe(near)
+            var wrong = 0, counted = 0, wrongIn = 0
+            for k in P.indices where abs(dS[k]) > 0.0005 { counted += 1; if (dS[k] < 0) != (dM[k] < 0) { wrong += 1; if dM[k] < 0 { wrongIn += 1 } } }
+            // points stepped onto a surface (three Newton steps along that field's gradient), measured in the other field
+            func onto(_ r: Renderer, _ pts: [SIMD3<Float>]) -> [SIMD3<Float>] {
+                var x = pts
+                let h: Float = 0.0003
+                for _ in 0..<3 {
+                    var b: [SIMD3<Float>] = []; b.reserveCapacity(x.count * 7)
+                    for p in x { b += [p, p + SIMD3(h, 0, 0), p - SIMD3(h, 0, 0), p + SIMD3(0, h, 0), p - SIMD3(0, h, 0), p + SIMD3(0, 0, h), p - SIMD3(0, 0, h)] }
+                    let v = r.sdfProbe(b)
+                    for i in x.indices { let o = 7 * i; let g = SIMD3(v[o + 1] - v[o + 2], v[o + 3] - v[o + 4], v[o + 5] - v[o + 6]) / (2 * h); let L = simd_length(g); if L > 0.3 { x[i] -= g / L * v[o] } }
+                }
+                let f = r.sdfProbe(x)
+                return x.indices.filter { abs(f[$0]) < 0.00005 }.map { x[$0] }
+            }
+            func summary(_ e: [Float]) -> String {
+                let s = e.map { abs(Double($0)) }.sorted()
+                guard !s.isEmpty else { return "none" }
+                return String(format: "mean %.3f mm, 95%% under %.3f mm, 99%% under %.3f mm, worst %.2f mm (%d points)", s.reduce(0, +) / Double(s.count) * 1000,
+                              s[Int(Double(s.count) * 0.95)] * 1000, s[Int(Double(s.count) * 0.99)] * 1000, s.last! * 1000, s.count)
+            }
+            let onScan = onto(rS, P.indices.filter { abs(dS[$0]) < 0.004 }.prefix(400_000).map { P[$0] })
+            let onModel = onto(rM, P.indices.filter { abs(dM[$0]) < 0.004 }.prefix(400_000).map { P[$0] })
+            print("the scan's surface to the model: " + summary(rM.sdfProbe(onScan)))
+            print("the model's surface to the scan: " + summary(rS.sdfProbe(onModel)))
+            print(String(format: "inside/outside: %d of %d points over 0.5 mm from the scan's surface disagree (%.4f%%): %d where the model has material the scan doesn't, %d the other way",
+                         wrong, counted, 100 * Double(wrong) / Double(max(counted, 1)), wrongIn, wrong - wrongIn))
+            _ = keep
+            return true
+        }
+        // body.json scan.json out.json [blob budget]: BlobCarve's rounds on top of a BlobFit body (BlobCarve.swift)
+        if let i = args.firstIndex(of: "--blob-carve"), i + 3 < args.count {
+            func doc(_ p: String) -> SceneDoc? { (try? Data(contentsOf: URL(fileURLWithPath: p))).flatMap { try? JSONDecoder().decode(SceneDoc.self, from: $0) } }
+            guard let body = doc(args[i + 1]), let src = doc(args[i + 2]), let scan = src.parts.first(where: { $0.type == "mesh" }) else { print("usage: --blob-carve body.json scan.json out.json [budget]"); return true }
+            let out = args[i + 3], budget = i + 4 < args.count ? Int(args[i + 4]) ?? 40000 : 40000
+            var log: [String] = []
+            func say(_ s: String) { log.append(s); print(s); fflush(stdout) }
+            let t0 = Date()
+            // the scan alone, measured by the GPU (as --blob-david)
+            let ss = AppState(fresh: true)
+            var only = src; only.parts = [scan]; only.settings.floor = false; only.settings.water = false; only.groups = []; only.normalizeTree()
+            ss.load(only, url: nil)
+            ss.meshes.syncNow(ss.doc.meshes) { print($0) }
+            guard let rScan = makeRenderer(ss) else { print("no GPU"); return true }
+            let R = rotationXYZ(scan.rot)
+            var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
+            for sx in [-1.0, 1.0] { for sy in [-1.0, 1.0] { for sz in [-1.0, 1.0] {
+                let v = SIMD3(sx * scan.size[0], sy * scan.size[1], sz * scan.size[2])
+                let w = SIMD3(R[0][0] * v.x + R[0][1] * v.y + R[0][2] * v.z, R[1][0] * v.x + R[1][1] * v.y + R[1][2] * v.z, R[2][0] * v.x + R[2][1] * v.y + R[2][2] * v.z) + SIMD3(scan.pos[0], scan.pos[1], scan.pos[2])
+                lo = simd_min(lo, w); hi = simd_max(hi, w)
+            } } }
+            lo -= 0.03; hi += 0.03
+            let H = Float(hi.y - lo.y), cx = Float((lo.x + hi.x) / 2), ly = Float(lo.y)
+            let focus: (SIMD3<Float>) -> Bool = { p in let h = (p.y - ly) / H; return h > 0.84 || h < 0.12 || abs(p.x - cx) > 0.13 * H }
+            let band = BlobCarve.skin(probe: { rScan.sdfProbe($0) }, box: (lo, hi), spacing: 0.0018, fine: 0.0009, focus: focus, cap: 2_400_000) { say($0) }
+            say("band: \(band.surf.count) surface points, \(band.p.count) points in all (offsets \(BlobCarve.offsets.map { $0 * 1000 }) mm)")
+            let grid = BlobCarve.PGrid(band.p, cell: 0.005)
+            // the statue: the body's blobs and groups; each round two groups under its top group
+            let blobParts = body.parts.filter { $0.type == "ellipsoid" }
+            guard let first = blobParts.first, let g1 = body.groups.first(where: { $0.id == first.parent }) else { print("the body has no blobs"); return true }
+            let top = g1.parent.isEmpty ? g1.id : g1.parent
+            let done = body.groups.filter { $0.name.hasPrefix("Detail ") }.count      // resuming: the new rounds number after these
+            func r6(_ v: Double) -> Double { (v * 1_000_000).rounded() / 1_000_000 }
+            func statue(_ layers: [BlobCarve.Layer], blobsOnly: Bool) -> SceneDoc {
+                var d = body
+                if blobsOnly { d.parts = blobParts; d.settings.floor = false; d.settings.water = false; d.lights = [] }
+                for (r0, L) in layers.enumerated() {
+                    let r = r0 + done
+                    var gd = CSGGroup(name: "Detail \(r + 1)", parent: top); gd.id = "Gdetail\(r + 1)"; gd.style = "goop"; gd.blend = L.kd
+                    var gc = CSGGroup(name: "Carving \(r + 1)", parent: top); gc.id = "Gcarve\(r + 1)"; gc.style = "goop"; gc.blend = L.kc; gc.op = "subtract"
+                    d.groups += [gd, gc]
+                    for (kind, list, g, k) in [("Detail", L.detail, gd.id, L.kd), ("Carve", L.carve, gc.id, L.kc)] {
+                        for (j, b) in list.enumerated() {
+                            var p = first
+                            p.id = "\(kind.lowercased())\(r + 1)-\(j + 1)"; p.name = "\(kind) \(r + 1).\(j + 1)"
+                            p.pos = [r6(b.c.x), r6(b.c.y), r6(b.c.z)]; p.size = [r6(b.r.x), r6(b.r.y), r6(b.r.z)]; p.rot = [b.rot.x, b.rot.y, b.rot.z]
+                            p.style = "goop"; p.blend = k; p.round = 0; p.op = "add"; p.parent = g
+                            d.parts.append(p)
+                        }
+                    }
+                }
+                d.normalizeTree()
+                return d
+            }
+            func measure(_ d: SceneDoc) -> [Double] {
+                let st = AppState(fresh: true)
+                st.load(d, url: nil)
+                guard let r = makeRenderer(st) else { return [] }
+                r.gridMargin = 0.01; r.gridTargetCells = 262_144
+                return r.sdfProbe(band.p).map(Double.init)
+            }
+            func stats(_ B: [Double], _ label: String) -> (Double, Double) {
+                var e = band.surf.map { abs(B[$0]) }.sorted()
+                let m = e.reduce(0, +) / Double(max(e.count, 1)), p95 = e[min(Int(Double(e.count) * 0.95), e.count - 1)]
+                var head: [Double] = []
+                for j in band.surf { let h = (band.p[j].y - ly) / H; if h > 0.84 { head.append(abs(B[j])) } }
+                head.sort()
+                e = []
+                say(String(format: "%@: surface error mean %.3f mm, 95%% under %.3f mm; the head: mean %.3f mm, 95%% under %.3f mm",
+                           label, m * 1000, p95 * 1000, head.reduce(0, +) / Double(max(head.count, 1)) * 1000, head.isEmpty ? 0 : head[Int(Double(head.count) * 0.95)] * 1000))
+                return (m, p95)
+            }
+            var layers: [BlobCarve.Layer] = []
+            var B = measure(statue([], blobsOnly: true))
+            guard B.count == band.p.count else { print("no GPU"); return true }
+            var (mean, _) = stats(B, "the body (\(blobParts.count) blobs)")
+            var total = blobParts.count
+            // the schedule: CHIMERA_CARVE="4,2.8" (mm, the first rounds' scale) and "/0.05" for a fixed tau (mm) on all of them
+            let env = ProcessInfo.processInfo.environment["CHIMERA_CARVE"] ?? "4,2.8,2,1.5,1.1,0.8"
+            let tauFixed = env.split(separator: "/").dropFirst().first.flatMap { Double($0) }.map { $0 / 1000 }
+            let sched = (env.split(separator: "/").first ?? "").split(separator: ",").compactMap { Double($0) }.map { $0 / 1000 }
+            say("schedule: \(sched.map { $0 * 1000 }) mm" + (tauFixed.map { String(format: ", every round where off by over %.2f mm", $0 * 1000) } ?? ""))
+            for s in sched {
+                let L = BlobCarve.round(band: band, grid: grid, B: B, s: s, cap: min(12000, max(budget - total, 0)), tau: tauFixed,
+                                        scanProbe: { rScan.sdfProbe($0) }) { say($0) }
+                if total >= budget { break }
+                if L.detail.isEmpty && L.carve.isEmpty { continue }
+                let cpu = BlobCarve.cpuModel(band: band, grid: grid, B: B, layer: L)
+                layers.append(L)
+                let gpu = measure(statue(layers, blobsOnly: true))
+                guard gpu.count == band.p.count else { say("no GPU"); break }
+                // THE STAGE CHECK: the fitter's statue against the renderer's, within 3 mm of the surface
+                var diffs: [Double] = []
+                for j in band.p.indices where abs(band.d[j]) < 0.003 { diffs.append(abs(cpu[j] - gpu[j])) }
+                diffs.sort()
+                say(String(format: "  stage check (fitter vs renderer at %d points near the surface): mean %.4f mm, 99%% under %.4f mm, worst %.3f mm",
+                           diffs.count, diffs.reduce(0, +) / Double(max(diffs.count, 1)) * 1000, diffs.isEmpty ? 0 : diffs[Int(Double(diffs.count) * 0.99)] * 1000, (diffs.last ?? 0) * 1000))
+                B = gpu
+                total += L.detail.count + L.carve.count
+                let (m, p95) = stats(B, String(format: "after round s %.2f mm, %d blobs", s * 1000, total))
+                if m > mean * 0.98 && s < 0.0011 { say("  (no longer improving)") }
+                mean = m
+                if total >= budget { say("blob budget reached"); break }
+                if m < 0.00004 && p95 < 0.00012 { say("parity reached"); break }
+            }
+            let final = statue(layers, blobsOnly: false)
+            let enc = JSONEncoder(); enc.outputFormatting = [.sortedKeys]
+            try? enc.encode(final).write(to: URL(fileURLWithPath: out))
+            say(String(format: "wrote %@: %d blobs (%d body, %d detail, %d carving) in %d rounds, %.0f s", out, total, blobParts.count,
+                       layers.reduce(0) { $0 + $1.detail.count }, layers.reduce(0) { $0 + $1.carve.count }, layers.count, Date().timeIntervalSince(t0)))
+            try? log.joined(separator: "\n").write(toFile: (out as NSString).deletingPathExtension + "-report.txt", atomically: true, encoding: .utf8)
+            return true
+        }
         if let i = args.firstIndex(of: "--sketch-demo") {   // a scene with a sketched, fully defined plate, extruded 8 mm
             let out = i + 1 < args.count ? args[i + 1] : "sketch-demo.json"
             var d = SceneDoc()

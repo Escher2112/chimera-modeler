@@ -89,6 +89,9 @@ enum GroupBaker {
         }
     }
 
+    // how far out from its surface the group's field is read by its blend with what is around it (as the packer's zone)
+    static func joinZone(_ g: CSGGroup) -> Double { max(g.blend, 0) * (styleZone[g.style] ?? 4) }
+
     // the box that holds every surface the group can have: each adding part's sphere grown by its blend zone (as
     // sceneBound), and by the largest blend of any inner group
     static func contentBox(_ sub: SceneDoc) -> (SIMD3<Float>, SIMD3<Float>)? {
@@ -102,28 +105,38 @@ enum GroupBaker {
         return (SIMD3<Float>(lo), SIMD3<Float>(hi))
     }
 
-    // probe: world points -> the group's field there (metres). progress: 0...1, on this thread.
-    static func bake(_ sub: SceneDoc, resolution: Int, key: String, device: MTLDevice, probe: ([SIMD3<Float>]) -> [Float],
-                     progress: (Double) -> Void) -> MeshVolume? {
+    // probeAt(margin): a probe of the group alone whose part grid caps no distance below `margin` (a measuring renderer's
+    // grid caps far distances at the way out of its cell + the margin, which is right for marching and wrong for a field
+    // that is READ out there). joinZone: how far out the group's own field matters: its blend with what is around it
+    // (blend x the style's zone; 0 for a top-level group). Two things went wrong on 2026-12-06 before this: a 1 cm cap
+    // made every brick look near the surface (an 18,778-blob David baked to 1.7 GB), and the self-test's blob group,
+    // blended 1 cm into a box (its field read 4 cm out), came out up to 6.7 mm wrong where the box meets it.
+    static func bake(_ sub: SceneDoc, resolution: Int, key: String, device: MTLDevice, probeAt: (Double) -> ([SIMD3<Float>]) -> [Float],
+                     joinZone: Double = 0, progress: (Double) -> Void) -> MeshVolume? {
         guard let (lo, hi) = contentBox(sub) else { return nil }
         let grid = MeshGrid(lo: lo, hi: hi, resolution: resolution)
         let B = grid.bricks, cell = grid.cell
+        // bricks kept whole: within the mesh bake's reach of the surface (x1.5, the field is not an exact distance) and
+        // anywhere the group's blend with its surroundings reads the field
+        let reachCells = (4 * Float(3).squareRoot() + MeshBaker.band + 0.5) * 1.5 + Float(joinZone) / cell
+        let probe = probeAt(max(0.01, joinZone + 2 * Double(cell)))
+        let farProbe = probeAt(Double(reachCells * cell) * 1.5 + 0.005)
         let bx = Int(B.x), by = Int(B.y), bz = Int(B.z)
         let nx = bx + 1, ny = by + 1, nz = bz + 1
         // 1. the coarse grid: every brick corner, x fastest (Shaders.metal meshDist: o = z * sz + y * sy + x)
         var pts: [SIMD3<Float>] = []
         pts.reserveCapacity(nx * ny * nz)
         for z in 0..<nz { for y in 0..<ny { for x in 0..<nx { pts.append(grid.gridMin + SIMD3(Float(x), Float(y), Float(z)) * (8 * cell)) } } }
-        let coarseD = probe(pts)
+        let coarseD = farProbe(pts)
         guard coarseD.count == pts.count else { return nil }
         progress(0.08)
         // 2. which bricks are near the surface (brick b = x + bx * (y + by * z), as the index buffer is read)
         let nB = bx * by * bz
         pts.removeAll(keepingCapacity: true)
         for z in 0..<bz { for y in 0..<by { for x in 0..<bx { pts.append(grid.gridMin + (SIMD3(Float(x), Float(y), Float(z)) + 0.5) * (8 * cell)) } } }
-        let centreD = probe(pts)
+        let centreD = farProbe(pts)
         guard centreD.count == nB else { return nil }
-        let reach = (4 * Float(3).squareRoot() + MeshBaker.band + 0.5) * 1.5            // cells
+        let reach = reachCells                                                         // cells
         var list: [UInt32] = []
         for b in 0..<nB {
             let x = b % bx, y = (b / bx) % by, z = b / (bx * by)
@@ -256,18 +269,21 @@ final class GroupBakes {
         st.load(sub, url: nil)
         st.meshes.syncNow(st.doc.meshes)
         guard let r = Headless.makeRenderer(st) else { return }
+        r.gridTargetCells = 262_144                                // small cells, short lists; the margin is the bake's to set
+        let zone = GroupBaker.joinZone(g)
         running.insert(key)
         progress[gid] = 0
         let res = g.bake
         queue.async { [weak self] in
             var last = 0.0
-            let v = GroupBaker.bake(sub, resolution: res, key: key, device: device, probe: { r.sdfProbe($0) }) { f in
+            let v = GroupBaker.bake(sub, resolution: res, key: key, device: device, probeAt: { m in r.gridMargin = m; return { r.sdfProbe($0) } },
+                                    joinZone: zone) { f in
                 guard f - last > 0.02 else { return }
                 last = f
                 DispatchQueue.main.async { if self?.running.contains(key) == true { self?.progress[gid] = f; self?.state.publishPanels() } }
             }
             let url = GroupBaker.cacheURL(gid, key: key)
-            if let v { try? v.write(to: url); GroupBaker.dropOlder(gid, keep: url) }
+            if let v { try? v.write(to: url); GroupBaker.dropOlder(gid, keep: url); MeshVolume.tidyCache(keep: [url.deletingPathExtension().lastPathComponent]) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 _ = st                                     // the measuring scene lives until the bake is done (the renderer holds it unowned)
@@ -290,13 +306,17 @@ final class GroupBakes {
             let st = AppState(fresh: true)
             st.load(sub, url: nil)
             st.meshes.syncNow(st.doc.meshes)
-            guard let r = Headless.makeRenderer(st),
-                  let v = GroupBaker.bake(sub, resolution: g.bake, key: key, device: device, probe: { r.sdfProbe($0) }, progress: { _ in }) else {
+            let r0 = Headless.makeRenderer(st)
+            r0?.gridTargetCells = 262_144
+            guard let r = r0,
+                  let v = GroupBaker.bake(sub, resolution: g.bake, key: key, device: device, probeAt: { m in r.gridMargin = m; return { r.sdfProbe($0) } },
+                                          joinZone: GroupBaker.joinZone(g), progress: { _ in }) else {
                 log?("couldn't bake \(g.name)"); continue
             }
             let url = GroupBaker.cacheURL(gid, key: key)
             try? v.write(to: url)
             GroupBaker.dropOlder(gid, keep: url)
+            MeshVolume.tidyCache(keep: [url.deletingPathExtension().lastPathComponent])
             state.meshes.insert(v, for: GroupBaker.meshId(gid))
             log?(String(format: "baked group %@ at %d: %d parts, %d of %d bricks kept, cell %.2f mm, %.0f MB, %.1f s", g.name, g.bake, sub.parts.count,
                         v.brickCount, Int(v.grid.bricks.x * v.grid.bricks.y * v.grid.bricks.z), Double(v.grid.cell) * 1000, Double(v.bytes) / 1e6,

@@ -80,6 +80,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var oceanSpec: OceanSpec?
     private(set) var ocean: OceanField?
     var partGridEnabled = true                            // the self-test turns it off to compare
+    var gridMargin: Double? = nil { didSet { packedVersion = -1 } }      // a measuring renderer: a small margin, many cells
+    var gridTargetCells: Double = 32768 { didSet { packedVersion = -1 } }
+    private(set) var droppedRows = 0                      // rows past maxProgramRows (Model.swift): shown, never silent
     private var packed: [SIMD4<Float>] = []
     private var lightInfo = (first: 0, count: 0)
     private(set) var rows: [Int] = []
@@ -231,7 +234,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                            waterLevel: state.doc.settings.water && state.doc.settings.floor ? state.doc.settings.floorY : nil, into: &packed)
         rows = pp.rows.map { $0 >= 0 ? toDoc[$0] : -1 }   // per program row: the scene part it is, or -1 for a group's row
         lightInfo = appendLights(state.doc.lights, parts: state.doc.parts, to: &packed)
-        grid = partGridEnabled ? buildPartGrid(drawn, program: pp) : PartGrid()
+        grid = partGridEnabled ? buildPartGrid(drawn, program: pp, targetCells: gridTargetCells, margin: gridMargin) : PartGrid()
+        droppedRows = pp.dropped
+        if pp.dropped > 0 { print("Chimera: the scene has more than \(maxProgramRows) rows; \(pp.dropped) left off") }
         if grid.on {
             if let b = device.makeBuffer(bytes: grid.cells, length: grid.cells.count * 8, options: .storageModeShared) { gridCells = b }
             if !grid.list.isEmpty, let b = device.makeBuffer(bytes: grid.list, length: grid.list.count * 4, options: .storageModeShared) { gridList = b }

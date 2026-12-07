@@ -18,6 +18,8 @@ struct ChimeraModelerApp: App {
 
     init() {
         if Headless.run(CommandLine.arguments) { exit(0) }    // --selftest / --capture: no window
+        if CommandLine.arguments.contains("--tour") { setvbuf(stdout, nil, _IOLBF, 0); print("tour: launching") }
+
     }
 
     var body: some Scene {

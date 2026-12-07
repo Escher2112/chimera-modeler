@@ -454,11 +454,43 @@ final class MeshVolume {
     }
 
     // ---------------------------------------------------------------- on disk
-    private static let magic = Array("CHIMSDF1".utf8)
+    static let magic = Array("CHIMSDF1".utf8)
     static func cacheFolder() -> URL {
         let u = AppState.folder.appendingPathComponent("mesh-cache")
         try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
         return u
+    }
+    // Keeping the cache in bounds (2026-12-06: it had grown to 7.5 GB on a nearly full disk: 341 bakes of meshes the tests
+    // write to temporary folders, each run a new file, and 8 in an old format that could never be read again):
+    // a mesh in a temporary folder is never cached; at launch, files of another format version go; after every write the
+    // folder is kept under `cap`, the least recently used files going first (never `keep`).
+    static func cacheable(_ file: String) -> Bool {
+        let tmp = [NSTemporaryDirectory(), "/tmp/", "/private/tmp/", "/private/var/folders/", "/var/folders/"]
+        return !tmp.contains { !$0.isEmpty && file.hasPrefix($0) }
+    }
+    static func tidyCache(cap: Int64 = 4_000_000_000, keep: Set<String> = []) {
+        let dir = cacheFolder()
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
+        var files: [(url: URL, size: Int64, used: Date)] = []
+        for n in names where n.hasSuffix(".sdf") || n.hasSuffix(".sdf.part") {
+            let u = dir.appendingPathComponent(n)
+            if n.hasSuffix(".part") { try? fm.removeItem(at: u); continue }               // a write that never finished
+            if let fh = try? FileHandle(forReadingFrom: u), let head = try? fh.read(upToCount: 12) {
+                try? fh.close()
+                let ok = head.count == 12 && Array(head.prefix(8)) == magic
+                    && head.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 8, as: Int32.self) } == Int32(bakeFormatVersion)
+                if !ok { try? fm.removeItem(at: u); continue }
+            }
+            let v = try? u.resourceValues(forKeys: [.fileSizeKey, .contentAccessDateKey, .contentModificationDateKey])
+            files.append((u, Int64(v?.fileSize ?? 0), v?.contentAccessDate ?? v?.contentModificationDate ?? .distantPast))
+        }
+        var total = files.reduce(Int64(0)) { $0 + $1.size }
+        for f in files.sorted(by: { $0.used < $1.used }) where total > cap {
+            if keep.contains(f.url.deletingPathExtension().lastPathComponent) { continue }
+            try? fm.removeItem(at: f.url)
+            total -= f.size
+        }
     }
     // the same file (path, size, date) at the same resolution and bake version gives the same key
     static func cacheKey(file: String, resolution: Int) -> String {
@@ -748,6 +780,8 @@ final class MeshLibrary {
     var onChange: (() -> Void)?
 
     init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) { self.device = device }
+    private static var tidied = false
+    static func tidyOnce() { if !tidied { tidied = true; DispatchQueue.global(qos: .utility).async { MeshVolume.tidyCache() } } }   // once a launch
 
     func remember(_ parts: [[SIMD3<Float>]], for file: String) { preread[file] = parts }
 
@@ -786,7 +820,7 @@ final class MeshLibrary {
                         lastShown = f
                         DispatchQueue.main.async { if self?.pending[r.id] == key { self?.progress[r.id] = (f, what); self?.onChange?() } }
                     }
-                    try? v.write(to: url)
+                    if MeshVolume.cacheable(r.file) { try? v.write(to: url); MeshVolume.tidyCache(keep: [key]) }
                     return v
                 }
                 DispatchQueue.main.async {
@@ -819,7 +853,7 @@ final class MeshLibrary {
                 let v = try MeshBaker.bake(parts: t, resolution: r.resolution, key: key, device: device) { _, _ in }
                 log?(String(format: "baked %@ at %d: %d triangles, %d of %d bricks kept, %.0f MB, %.1f s", r.name, r.resolution, v.triangles,
                             v.brickCount, Int(v.grid.bricks.x * v.grid.bricks.y * v.grid.bricks.z), Double(v.bytes) / 1e6, Date().timeIntervalSince(t0)))
-                try? v.write(to: url)
+                if MeshVolume.cacheable(r.file) { try? v.write(to: url); MeshVolume.tidyCache(keep: [key]) }
                 volumes[r.id] = v
             } catch { errors[r.id] = error.localizedDescription; log?("\(r.name): \(error.localizedDescription)") }
         }

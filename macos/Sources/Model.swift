@@ -922,11 +922,17 @@ struct PartGrid {
     var on: Bool { dims.x > 0 }
 }
 // What packing produced: per program row, the part it is (or -1 for a group's row), the steps, and the tree they came from.
-struct PackedProgram { var rows: [Int] = []; var steps: [CSGStep] = []; var tree = CSGTree() }
-func buildPartGrid(_ parts: [Part], program pp: PackedProgram, minParts: Int = 12, targetCells: Double = 32768) -> PartGrid {
+struct PackedProgram { var rows: [Int] = []; var steps: [CSGStep] = []; var tree = CSGTree(); var dropped = 0 }
+// The most rows the GPU program holds (each part one row, each group two). Was 8192, and a longer program was cut short
+// silently (parts past it simply vanished, also from a bake): a 10,000-blob statue needs more. Past this, whole top-level
+// groups are left off the end (never half a group) and `dropped` says how many rows went.
+let maxProgramRows = 262_144
+// margin: nil = the view's (0.3 m, so contact shading and soft shadows read true; 3 cm past 8,192 rows, where 0.3 m would
+// list thousands of parts in every cell); a bake's measuring renderer passes its own (only the surface needs to be true)
+func buildPartGrid(_ parts: [Part], program pp: PackedProgram, minParts: Int = 12, targetCells: Double = 32768, margin wanted: Double? = nil) -> PartGrid {
     var g = PartGrid()
     let partRows = pp.rows.indices.filter { pp.rows[$0] >= 0 }
-    guard partRows.count >= minParts, pp.rows.count <= 8192 else { return g }
+    guard partRows.count >= minParts, pp.rows.count <= maxProgramRows else { return g }
     let t = pp.tree
     var beginRow: [Int: Int] = [:], endRow: [Int: Int] = [:]
     for (k, s) in pp.steps.enumerated() {
@@ -955,7 +961,7 @@ func buildPartGrid(_ parts: [Part], program pp: PackedProgram, minParts: Int = 1
     var dims = SIMD3<Int32>(1, 1, 1)
     for a in 0..<3 { dims[a] = Int32(min(128, max(1, Int((ext[a] / cell).rounded(.up))))) }
     // the margin keeps the cap well above what contact shading and soft shadows probe (0.15-0.25 out from a surface)
-    let margin = max(cell, 0.3)
+    let margin = wanted.map { max(cell, $0) } ?? max(cell, partRows.count > 8192 ? 0.03 : 0.3)
     let n = Int(dims.x) * Int(dims.y) * Int(dims.z)
     var listed = [[Int]](repeating: [], count: n)
     func idx(_ x: Int, _ y: Int, _ z: Int) -> Int { (z * Int(dims.y) + y) * Int(dims.x) + x }
@@ -1088,7 +1094,16 @@ func packParts(_ parts: [Part], groups: [CSGGroup] = [], meshSlots: [String: Int
     var pp = PackedProgram()
     out.removeAll(keepingCapacity: true)
     pp.tree = csgTree(parts, groups)
-    pp.steps = Array(csgProgram(parts, pp.tree) { i in parts[i].type != "mesh" || meshSlots[parts[i].mesh] != nil }.prefix(8192))
+    pp.steps = csgProgram(parts, pp.tree) { i in parts[i].type != "mesh" || meshSlots[parts[i].mesh] != nil }
+    if pp.steps.count > maxProgramRows {               // whole top-level groups off the end, never half of one
+        var depth = 0, cut = 0
+        for (k, s) in pp.steps.enumerated() where k < maxProgramRows {
+            if case .begin = s { depth += 1 }
+            if case .end = s { depth -= 1; if depth == 0 { cut = k + 1 } }
+        }
+        pp.dropped = pp.steps.count - cut
+        pp.steps = Array(pp.steps.prefix(cut))
+    }
     // each group's sphere, from its parts and inner groups (a grow of 1.5 blends, 3 for goop, as sceneBound)
     var spheres: [Int: [(SIMD3<Double>, Double)]] = [:]
     var stack: [Int] = []

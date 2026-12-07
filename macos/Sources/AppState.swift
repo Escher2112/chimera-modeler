@@ -154,6 +154,9 @@ final class AppState: ObservableObject {
         terrains.synchronous = !autoBake || Headless.active
         // the headless checks never touch the autosave: off outright (it used to rely on the run exiting before the 1.5 s timer)
         if fresh { autoBake = false; autosaveOff = true; load(demoScene(), url: nil); return }
+        // a tour (Tour.swift) never reads or writes the user's autosave: it opens its own scenes
+        if CommandLine.arguments.contains("--tour") { autosaveOff = true; load(emptyScene(), url: nil); return }
+        MeshLibrary.tidyOnce()                           // the bake cache kept in bounds (Mesh.swift tidyCache)
         startSpaceMouse()
         if let d = try? Data(contentsOf: Self.autosaveURL), let s = try? JSONDecoder().decode(SceneDoc.self, from: d) {
             load(s, url: nil, dirtyAfter: true)

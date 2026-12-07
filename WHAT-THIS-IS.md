@@ -59,6 +59,39 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 (commit time below): CARVING TO PARITY, THE TOUR RECORDER, A HOUSEKEPT CACHE.**
+- **Asked for** (19:39, 19:51): "much smaller blobs... like 10,000"; "keep evaluating and keep subdividing... until we're at
+  parity almost with the actual original". Don't stop to ask.
+- **Carving** (BlobCarve.swift; `--blob-carve body.json scan.json out.json [budget]`, schedule in CHIMERA_CARVE="4,2.8" or
+  "2,1.5,1.1/0.05" for a fixed tau in mm; resumes on its own output): rounds at a falling scale s on top of a BlobFit body;
+  each adds a "Detail r" group (goop blobs where the model is too thin) and a "Carving r" group (goop blobs SUBTRACTED where
+  it is too fat). Exact: U = -kd log2(2^(-B/kd) + SD), M = kc log2(2^(U/kc) + SC), B measured by the GPU on the scene as
+  written; after every round the GPU re-measures and the stage check compares (David: mean 0.0000-0.0009 mm). Samples: a
+  skin of 2.09 million points stepped onto the scan (1.8 mm, 0.9 mm at head/hands/base) with 9 offsets along each normal.
+  Seeds: one per 2s cube off by more than tau, the worst first (capped per round); blobs bounded (move s, radius 0.25-1.5 s,
+  8:1), blend s/4; refined in parallel (cells wider than twice the reach, 8 colours, disjoint points); speck removal (an
+  adding blob outside the scan). First try placed 47,000 blobs in round one with a 3 cm reach: hours; now 1-2 min a round.
+- **David** (from the 778-blob body, mean 0.62 mm): 18,778 blobs (4 + 2.8 mm) mean 0.097 mm; 54,768 blobs (+ 2, 1.5,
+  1.1 mm at tau 0.05 mm) mean 0.049 mm, 95% under 0.165, the head 0.039 mm. Measured the other way too
+  (`--blob-compare model.json scan.json`: the model's own surface to the scan, and inside/outside disagreements):
+  0.082 mm mean, 6 of 4.5 million points disagree. Baked at 2048: 278 MB, 24 s, renders the 540x960 shot in 5.1 s.
+  Seen: the face and curls match the scan; left: one speck at the shoulder (from before speck removal) and faint dimples.
+- **Bake fixes:** (1) the measuring renderer's part grid caps far distances (exit + margin): with a 1 cm margin every brick
+  looked near the surface (1.7 GB); (2) a group blended into its surroundings has its field READ out to its blend zone, and
+  the cap clipped it there (the self-test's blob group came out 6.7 mm wrong where it meets the box). Now the bake measures
+  the surface with margin max(1 cm, zone + 2 cells), the corners and the near test with a margin past the reach, and keeps
+  whole bricks out to the blend zone (GroupBaker.joinZone). Self-test 222/222 (baked vs live 0.015 mm).
+- **Program limit:** 8,192 rows silently cut the scene (parts past it vanished, from bakes too); now 262,144, and past it
+  whole top-level groups are left off and the renderer says so (droppedRows). The part grid's margin is 3 cm past 8,192 rows.
+- **The tour recorder** (Tour.swift; `open -n -g -a "Chimera Modeler.app" --args --tour tour.json --tour-out out.mp4`):
+  the app plays a script of itself into an H.264 file (its own window with the 3D view rendered in, title cards, stills
+  with a slow zoom, subtitles drawn on, an .srt beside it); virtual time; the window parked beyond every display, no Dock
+  icon, never active; the user's autosave never read or written. Every value after its own flag: a loose word on the
+  command line is taken by AppKit for a file to open, and then SwiftUI opens no window (cost an hour on 2026-12-06).
+- **Cache housekeeping** (Mesh.swift tidyCache): meshes in temporary folders are never cached; files of another format go
+  at launch; the folder stays under 4 GB, least recently used first. It had grown to 7.5 GB: 341 bakes of test meshes and 8
+  of an old format (6.8 GB deleted at his word, 19:51).
+
 **2026-12-06 19:31: BAKED GROUPS, AND A FINER BLOB DAVID.**
 - **Why** (measured 19:0x, 540x960, 96 samples, denoised, M1 Max, against Blender 5.1 Cycles on the same GPU with the same
   scan, camera and lights): Cycles 3.5 s (127 s on its first run, compiling its GPU code); Chimera drawing the scan (a baked
