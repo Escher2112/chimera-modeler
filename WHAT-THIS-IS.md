@@ -59,6 +59,16 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-07 11:20: DRAWINGS, STAGE 4 DONE: A DIMENSION DRIVES THE MODEL (self-test 231/231).** His 11:02 "stage 4 for
+sure!!". On the sheet with Dimensions on, a dimension that drives something shows a hand; click its value, a white box opens
+on it with the number selected, type, Return: the parts change (one undo step) and the sheet re-makes itself. Each Dim
+carries a Driver (DrawingDims.swift): diameter (every cylinder in the callout's group), fromLeft / fromFront (the parts
+centred on that line move together), filletR (k = R (1 - sqrt 1/2), style set to Round), round (R TYP), boxWidth / Depth /
+Height (the datum face stays put; a thicker plate lifts what stands on it), topOf (the topmost part's top; its bottom
+stays). The base box's sizes are now its own exact numbers, measured ones only where no part owns the edge. Self-test drives
+the bracket through Ø8 -> 10, 100 -> 120, 14 -> 20, 10 -> 12, 24 -> 30, R3.41 -> 5 and an undo, checking every part's numbers.
+Tour: clickDim (a real click into the canvas), setDim, snapSheet (the sheet drawn to a picture by itself: works with the
+screen locked). Not yet: sketched parts' own dimensions, tilted features, mirrored copies (refused), the second-family review.
 **2026-12-07 10:45: DRAWINGS, STAGE 3 DONE: "DIMENSIONS ON" WITH GD&T (DrawingDims.swift; self-test 230/230).** His 09:18
 ask. Chimera dimensions from how the part was BUILT: every cylinder is a round feature (subtracted: a hole, THRU when its
 cutter passes clean through the material, probed along the axis; added: a boss); a Round blend's fillet R = k/(1-sqrt 1/2)

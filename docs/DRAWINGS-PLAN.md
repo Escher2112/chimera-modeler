@@ -140,6 +140,14 @@ Blob (free-form) surfaces: overall sizes and a profile-of-a-surface note, no rad
    (the plate's 100) edits that sketch dimension; a fillet's R edits the blend of the part that made it (the owner probe;
    Round style: k = R (1 - sqrt(1/2))); a cylinder's diameter or height edits the part. Change it on the drawing, the model
    changes, the views re-make themselves. A second-family review here (silent maths).
+   **BUILT 2026-12-07 11:20 (his "stage 4 for sure!!", 11:02), self-test 231/231:** click a dimension's value on the
+   sheet, type, Return: the model follows, one undo step. The datums stay where they are (the way a machinist reads it):
+   width keeps the left face (B), depth the front face (C), thickness the bottom (A), and parts standing on a thickened
+   plate ride up with it; the overall height moves the topmost part's top; a hole callout sets every hole in its group;
+   a basic location moves the parts centred on that line (a boss and its bore together); a fillet R sets the Round blend
+   (k = R (1 - sqrt 1/2)); R TYP sets the box's round. Base-box sizes are now its exact numbers, not measured ones. NOT YET:
+   sketched parts' own dimensions (the plate's 100 when the plate is a sketch extrude), tilted features, a mirrored copy's
+   location (refused: moving the part would move its mirror image the other way), the second-family review of the maths.
 5. **The ultimate: back to sketches.** Each view's outline becomes a real sketch: lines and arcs fitted, joined with
    coincident and tangent constraints, horizontal and vertical where they are, auto-dimensioned by rules (overall sizes,
    holes located from edges, radii), editable in the sketcher. Blob and organic outlines become splines with overall sizes.

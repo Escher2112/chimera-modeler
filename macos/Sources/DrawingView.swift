@@ -42,6 +42,7 @@ final class DrawingController: ObservableObject {
     var datums: [Datum] = []
     var notes: [String] = []
     var margins: [String: (top: Double, bottom: Double, left: Double, right: Double)] = [:]   // per view, sheet mm, for the dimensions
+    var hits: [(Int, CGRect)] = []                     // where each driving dimension's value was drawn (canvas points): click to change it
     weak var canvas: DrawingCanvasNSView?
     private(set) var probe: Renderer?
     private var seen = -1, seenSel = "", timer: Timer?
@@ -212,8 +213,9 @@ final class DrawingController: ObservableObject {
 }
 
 // ------------------------------------------------------------------------------------------------ the sheet
-final class DrawingCanvasNSView: NSView {
+final class DrawingCanvasNSView: NSView, NSTextFieldDelegate {
     weak var ctl: DrawingController?
+    private var editor: NSTextField?, editing: Int?
     var centre = CGPoint(x: 0, y: 0)                      // sheet mm at the view's middle
     var ppmm: CGFloat = 4                                  // points per sheet millimetre
     private var fitted = false
@@ -302,6 +304,7 @@ final class DrawingCanvasNSView: NSView {
             }
         }
         drawDimensions(ctl, g)                                // DrawingDims.swift, when Dimensions is on
+        window?.invalidateCursorRects(for: self)              // the hands follow the dimensions just drawn
         // the scale bar: 10 mm of model, bottom right (the notes take the bottom left)
         let x0 = paper.maxX - 14 - 10 * ppmm, y0 = paper.minY + 12
         g.setStrokeColor(NSColor.black.cgColor); g.setLineWidth(1.2); g.setLineDash(phase: 0, lengths: [])
@@ -316,13 +319,18 @@ final class DrawingCanvasNSView: NSView {
         a.draw(at: CGPoint(x: p.x - sz.width / 2, y: p.y - sz.height / 2))
     }
     // pan and zoom, as in the sketcher: two fingers pan, the wheel and a pinch zoom at the pointer, drag pans, F fits
+    // the hand over a dimension that can be changed (the places were noted as they were drawn)
+    override func resetCursorRects() {
+        for (_, r) in ctl?.hits ?? [] { addCursorRect(r.insetBy(dx: -3, dy: -3), cursor: .pointingHand) }
+    }
     override func scrollWheel(with e: NSEvent) {
+        closeEditor()
         if e.hasPreciseScrollingDeltas && !e.modifierFlags.contains(.command) {
             centre.x -= -e.scrollingDeltaX / ppmm; centre.y -= e.scrollingDeltaY / ppmm
         } else { zoom(by: pow(1.0015, e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 12)), at: convert(e.locationInWindow, from: nil)) }
         needsDisplay = true
     }
-    override func magnify(with e: NSEvent) { zoom(by: 1 + e.magnification, at: convert(e.locationInWindow, from: nil)) }
+    override func magnify(with e: NSEvent) { closeEditor(); zoom(by: 1 + e.magnification, at: convert(e.locationInWindow, from: nil)) }
     private func zoom(by f: CGFloat, at p: CGPoint) {
         let before = CGPoint(x: centre.x + (p.x - bounds.midX) / ppmm, y: centre.y + (p.y - bounds.midY) / ppmm)
         ppmm = min(max(ppmm * f, 0.05), 400)
@@ -330,7 +338,40 @@ final class DrawingCanvasNSView: NSView {
         centre.x += before.x - after.x; centre.y += before.y - after.y
         needsDisplay = true
     }
-    override func mouseDown(with e: NSEvent) { window?.makeFirstResponder(self) }
+    // a click on a driving dimension's value opens a box over it, the number selected; Return makes the model follow
+    override func mouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        if let ctl, let (i, r) = ctl.hits.first(where: { $0.1.insetBy(dx: -3, dy: -3).contains(p) }) { openEditor(i, at: r); return }
+        closeEditor()
+        window?.makeFirstResponder(self)
+    }
+    func openEditor(_ i: Int, at r: CGRect) {
+        guard let ctl, ctl.dims.indices.contains(i), let v = DrawingController.value(of: ctl.dims[i].text) else { return }
+        closeEditor()
+        let f = NSTextField(frame: CGRect(x: r.midX - 45, y: r.midY - 11, width: 90, height: 22))
+        f.stringValue = DrawingController.mm(v / 1000)
+        f.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        f.alignment = .center
+        f.appearance = NSAppearance(named: .aqua)              // a white box with black figures, like the sheet, in dark mode too
+        f.backgroundColor = .white; f.textColor = .black; f.drawsBackground = true
+        f.delegate = self
+        addSubview(f)
+        window?.makeFirstResponder(f)
+        f.currentEditor()?.selectAll(nil)
+        editor = f; editing = i
+    }
+    func closeEditor() { editor?.removeFromSuperview(); editor = nil; editing = nil }
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        if sel == #selector(NSResponder.insertNewline(_:)) {
+            let t = editor?.stringValue ?? "", i = editing
+            closeEditor(); window?.makeFirstResponder(self)
+            if let i, let v = Double(t.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")) { ctl?.setDimension(i, mm: v) }
+            needsDisplay = true
+            return true
+        }
+        if sel == #selector(NSResponder.cancelOperation(_:)) { closeEditor(); window?.makeFirstResponder(self); return true }
+        return false
+    }
     override func mouseDragged(with e: NSEvent) { centre.x -= e.deltaX / ppmm; centre.y += e.deltaY / ppmm; needsDisplay = true }
     override func keyDown(with e: NSEvent) { if e.charactersIgnoringModifiers?.lowercased() == "f" { fit() } else { super.keyDown(with: e) } }
 }
@@ -366,7 +407,8 @@ struct DrawingWorkspace: View {
             DrawingCanvas(ctl: ctl)
             Divider()
             HStack {
-                Text("Third-angle (US): the top view above the front, the right side to its right; SECTION A-A beside the top. Change the model and the drawing follows.")
+                Text(ctl.dimensionsOn ? "Click a dimension to change it: the model follows (the datums stay put). Third-angle (US)."
+                                      : "Third-angle (US): the top view above the front, the right side to its right; SECTION A-A beside the top. Change the model and the drawing follows.")
                     .foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 Text(ctl.status).monospacedDigit().foregroundStyle(.secondary)

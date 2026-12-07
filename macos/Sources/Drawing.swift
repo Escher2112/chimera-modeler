@@ -323,16 +323,18 @@ enum Drawing {
 
     // The round features the model was built from: every cylinder part (an added one a boss, a subtracted one a hole), its
     // axis and radius, mirrored copies included. A drawing puts centre lines on these (exact: from the model, not the picture).
-    struct RoundFeature { var centre: SIMD3<Double>; var axis: SIMD3<Double>; var radius: Double; var halfLength: Double; var hole: Bool; var name: String }
+    // id: the part it came from; mirrored: a mirrored copy (its centre is the part's, mirrored, so moving it moves both)
+    struct RoundFeature { var centre: SIMD3<Double>; var axis: SIMD3<Double>; var radius: Double; var halfLength: Double; var hole: Bool; var name: String
+                          var id = ""; var mirrored = false }
     static func roundFeatures(_ doc: SceneDoc) -> [RoundFeature] {
         var out: [RoundFeature] = []
         for p in doc.parts where p.type == "cylinder" && !p.hidden && (p.op == "add" || p.op == "subtract") {
             let R = rotationXYZ(p.rot)
             let axis = simd_normalize(SIMD3(R[0][1], R[1][1], R[2][1]))           // the cylinder's own y, turned
             // mirrored copies as the renderer places them (Part.mirrorCentres: across the world's planes), their axes mirrored too
-            var copies = [(SIMD3(p.pos[0], p.pos[1], p.pos[2]), axis)]
-            for a in 0..<3 where p.mirror[a] { copies += copies.map { var c = $0; c.0[a] = -c.0[a]; c.1[a] = -c.1[a]; return c } }
-            for (c, ax) in copies { out.append(RoundFeature(centre: c, axis: ax, radius: p.size[0], halfLength: p.size[1], hole: p.op == "subtract", name: p.name)) }
+            var copies = [(SIMD3(p.pos[0], p.pos[1], p.pos[2]), axis, false)]
+            for a in 0..<3 where p.mirror[a] { copies += copies.map { var c = $0; c.0[a] = -c.0[a]; c.1[a] = -c.1[a]; c.2 = true; return c } }
+            for (c, ax, m) in copies { out.append(RoundFeature(centre: c, axis: ax, radius: p.size[0], halfLength: p.size[1], hole: p.op == "subtract", name: p.name, id: p.id, mirrored: m)) }
         }
         return out
     }

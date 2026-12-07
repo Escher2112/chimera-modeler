@@ -1790,6 +1790,41 @@ enum Headless {
                 lines.append(String(format: "%@ drawing, Dimensions on: %@ (want 10 100 22 50, 2X Ø8 THRU, Ø16 THRU, Ø30, basic [14] [25] [50] [86]); %d position frames to A B C (want 2); datums %@; %d notes",
                                     ok2 ? "ok  " : "FAIL", texts.joined(separator: " "), frames.count, dc.datums.map(\.letter).joined(separator: " "), dc.notes.count))
                 allOK = allOK && ok2
+                // Stage 4: a dimension drives the model (DrawingDims.swift setDimension), the datums staying put. On the
+                // same bracket: the holes 8 -> 10, the width 100 -> 120 (its left face stays), the left hole 14 -> 20 from
+                // the left, the plate 10 -> 12 thick (the boss rides up on it), the height 24 -> 30 (the boss's top), the
+                // boss given a Round fillet and its R typed in; then one undo takes back exactly the last one.
+                func setD(_ text: String, _ v: Double) -> Bool {
+                    guard let i = dc.dims.firstIndex(where: { $0.text == text }) else { return false }
+                    return dc.setDimension(i, mm: v)
+                }
+                func part(_ n: String) -> Part? { st.doc.parts.first { $0.name == n } }
+                func eq(_ a: Double?, _ b: Double) -> Bool { a.map { abs($0 - b) < 1e-9 } ?? false }
+                var steps: [String] = []
+                func check(_ what: String, _ c: Bool) { steps.append((c ? "" : "✗ ") + what) }
+                check("Ø8 -> 10", setD("2X Ø8 THRU", 10) && eq(part("Hole left")?.size[0], 0.005) && eq(part("Hole right")?.size[2], 0.005)
+                      && dc.dims.contains { $0.text == "2X Ø10 THRU" })
+                check("100 -> 120", setD("100", 120) && eq(part("Plate")?.size[0], 0.06) && eq(part("Plate")?.pos[0], 0.01)
+                      && dc.dims.contains { $0.text == "120" })
+                check("14 -> 20", setD("14", 20) && eq(part("Hole left")?.pos[0], -0.03) && eq(part("Hole right")?.pos[0], 0.036)
+                      && dc.dims.contains { $0.text == "20" && $0.basic })
+                check("10 -> 12", setD("10", 12) && eq(part("Plate")?.size[1], 0.006) && eq(part("Plate")?.pos[1], 0.006)
+                      && eq(part("Boss")?.pos[1], 0.018) && eq(part("Bore")?.pos[1], 0.012) && dc.dims.contains { $0.text == "24" })
+                check("24 -> 30", setD("24", 30) && eq(part("Boss").map { $0.pos[1] + $0.size[1] }, 0.030) && eq(part("Boss").map { $0.pos[1] - $0.size[1] }, 0.012)
+                      && dc.dims.contains { $0.text == "30" })
+                if let k = st.doc.parts.firstIndex(where: { $0.name == "Boss" }) {
+                    var d2 = st.doc; d2.parts[k].blend = 0.001; d2.parts[k].style = "round"; st.doc = d2; st.commit(); dc.recut()
+                }
+                let rText = dc.dims.first { $0.text.hasPrefix("R") && !$0.text.contains("TYP") }?.text ?? "none"
+                check("\(rText) -> 5", setD(rText, 5) && eq(part("Boss")?.blend, 0.005 * (1 - 0.5.squareRoot())) && dc.dims.contains { $0.text == "R5" })
+                st.undo(); dc.recut()
+                check("undo", eq(part("Boss")?.blend, 0.001) && eq(part("Boss")?.size[1], 0.009))
+                // a reference is refused: nothing drives the SECTION or a measured size that isn't one part's
+                let refused = dc.dims.filter { $0.driver == nil }.count
+                let ok3 = !steps.contains { $0.hasPrefix("✗") }
+                lines.append(String(format: "%@ drawing, stage 4 (a dimension drives the model, the datums stay): %@; %d of %d dimensions drive",
+                                    ok3 ? "ok  " : "FAIL", steps.joined(separator: ", "), dc.dims.count - refused, dc.dims.count))
+                allOK = allOK && ok3
                 dc.close()
             }
             // ------------------------------------------------------------ desktop backgrounds (Desktops.swift)

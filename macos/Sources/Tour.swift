@@ -37,7 +37,8 @@
 //   "sub": "smaller lines"} (a title card) · {"guides": "thirds" | "off"} · {"full3d": true} (the 3D view alone, full
 //   frame) · {"call": "..."} · {"pointer": [x, y]} (place it) · {"pointer": false} (hide it) · {"badge": "text"} (a small
 //   label in the top corner for the step, e.g. "sped up") · {"snap": "file.png"} (the window as it is now, saved: for
-//   measuring where controls are; window points are half its pixels on a Retina screen) · {"dumpAX": true} (print what
+//   measuring where controls are; window points are half its pixels on a Retina screen) · {"snapSheet": "file.png"} (the
+//   drawing sheet drawn by itself, any open box on it included: works with the screen locked) · {"dumpAX": true} (print what
 //   accessibility sees; in-process it sees only the window, as SwiftUI builds its tree for assistive apps alone (tested
 //   2026-12-07), so controls are clicked "at" measured points, with "call" doing their effect)
 // TIMED actions (one after another through the step; "dur" seconds, default 0.7): {"wait": s} ·
@@ -51,7 +52,9 @@
 // calls: newSketch · tool <name> · fit · finish · extrude <metres> · add <type> · op <add|subtract|intersect|paint> ·
 //   size <a b c> · pos <x y z> · blend <v> · round <v> · name <text> · preset <key> · matlike <part> · frame ·
 //   render <on|off> · samples <n> · deselect · select <name> · show3D <on|off> · matgroup · constrain <kind> (the sketcher's
-//   Constrain buttons: fix, horizontal, ...) · color <#hex> · onhole <y> (stood on the first sketched circle's middle).
+//   Constrain buttons: fix, horizontal, ...) · color <#hex> · onhole <y> (stood on the first sketched circle's middle) ·
+//   drawing on|off · drawingFit · dimensions on|off · gdt on|off · clickDim <its text, no spaces> (a real click on a
+//   dimension's value: its box opens to type in) · setDim <its text, no spaces> <mm> (the same change, without the box).
 //   "call" may be a list of calls, made in order.
 import AppKit
 import AVFoundation
@@ -230,6 +233,12 @@ final class TourRecorder {
             if a["dumpAX"] != nil { dumpAX() }
             if let f = a["snap"] as? String, let img = grabWindow(), let d = CGImageDestinationCreateWithURL(resolve(f) as CFURL, "public.png" as CFString, 1, nil) {
                 CGImageDestinationAddImage(d, img, nil); CGImageDestinationFinalize(d)       // the window as it is now, for measuring
+            }
+            // the drawing sheet drawn by itself into a picture, the boxes open on it included: needs no screen (works with
+            // the screen locked, where the window can't be photographed)
+            if let f = a["snapSheet"] as? String, let cv = state.drawing?.canvas, let rep = cv.bitmapImageRepForCachingDisplay(in: cv.bounds) {
+                cv.cacheDisplay(in: cv.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: resolve(f))
             }
         }
         // the subtitle file: this step's line, from its start to its end
@@ -433,6 +442,20 @@ final class TourRecorder {
         case "drawingFit": state.drawing?.canvas?.fit()
         case "dimensions": state.drawing?.dimensionsOn = !(w.count > 1 && w[1] == "off")     // dimensions on / off
         case "gdt": state.drawing?.gdtOn = !(w.count > 1 && w[1] == "off")
+        case "clickDim":                                   // clickDim <text it shows, no spaces>: a real click on its value
+            if w.count > 1, let dc = state.drawing, let cv = dc.canvas, let win = window,
+               let i = dc.dims.firstIndex(where: { $0.text.replacingOccurrences(of: " ", with: "") == w[1] }),
+               let (_, r) = dc.hits.first(where: { $0.0 == i }),
+               let e = NSEvent.mouseEvent(with: .leftMouseDown, location: cv.convert(CGPoint(x: r.midX, y: r.midY), to: nil), modifierFlags: [],
+                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                                          eventNumber: 0, clickCount: 1, pressure: 1) {
+                pointer = cv.convert(CGPoint(x: r.midX, y: r.midY), to: nil)
+                cv.mouseDown(with: e)
+            } else { print("tour: ⚠ no clickable dimension \(w.dropFirst().joined(separator: " "))") }
+        case "setDim":                                     // setDim <text it shows, no spaces> <new value, mm>
+            if w.count > 2, let dc = state.drawing, let v = Double(w[2]), let i = dc.dims.firstIndex(where: { $0.text.replacingOccurrences(of: " ", with: "") == w[1] }) {
+                dc.setDimension(i, mm: v)
+            } else { print("tour: ⚠ no dimension \(w.dropFirst().joined(separator: " "))") }
         case "constrain": if w.count > 1 { state.sketcher?.constrainSelection(w[1]) }
         case "dumpSketch":                                 // for writing tours: what the sketch holds now
             if let c = state.sketcher {
