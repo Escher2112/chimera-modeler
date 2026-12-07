@@ -59,7 +59,7 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-06 (commit time below): BAKED GROUPS, AND A FINER BLOB DAVID.**
+**2026-12-06 19:31: BAKED GROUPS, AND A FINER BLOB DAVID.**
 - **Why** (measured 19:0x, 540x960, 96 samples, denoised, M1 Max, against Blender 5.1 Cycles on the same GPU with the same
   scan, camera and lights): Cycles 3.5 s (127 s on its first run, compiling its GPU code); Chimera drawing the scan (a baked
   field) 5.7 s; Chimera drawing 309 live goop blobs 174 s. Every step of every ray blends every blob near it.
