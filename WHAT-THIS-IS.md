@@ -74,7 +74,10 @@ Self-test, a 250 mm sphere of 60,000 points with 0.3 mm noise + 1,200 strays: 1,
 surface within 0.340 mm (95%) where noise alone leaves 0.326 (smoothed: 0.176 vs 0.163), mean offset -0.001 mm; a 20 mm
 sphere within +0.0013 mm on average. THE BUNNY AS A BARE CLOUD (its 35,947 points), baked at 1024 (167 MB, 65 s: the CPU
 IMLS is the slow part, a GPU kernel is the next speed-up) against its own mesh scan: mean |d| 0.225 mm, 95% within 0.44 mm
-(world units; before the bias fix 0.45 / 1.11). Blobs fitted straight to the cloud with --blob-david: running.
+(world units; before the bias fix 0.45 / 1.11). Blobs fitted straight to the cloud (--blob-david, 800 asked): 327 kept after pruning, 18 min, peak 0.96 GB; against the
+cloud mean 0.68 mm / 95% 1.88 mm; against the ORIGINAL mesh scan mean |d| 0.76 mm, 95% within 1.93 mm (a first pass, body
+blobs only: the carving rounds that took scan fits to ~0.04 mm are next to run on a cloud). The fit is slow on a cloud
+because every round re-probes the field; nothing new needed for it.
 **2026-12-07 14:30: LEVER 3, ADAPTIVE BRICKS (Adaptive.swift; bake format 3; self-test 234/234).** His "pull every lever".
 After a bake, each kept brick is stored as coarsely as its own values allow: level 0 = 9^3 points (1,458 B), 1 = 5^3 every 2nd
 cell (270 B), 2 = 3^3 every 4th (54 B), only if ALL 729 fine values come back within 0.02 cells + 0.01 x |value| (far out the
