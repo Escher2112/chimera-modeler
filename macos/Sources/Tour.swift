@@ -3,6 +3,8 @@
 //
 //   open -n -g -a "Chimera Modeler.app" --stdout log.txt --args --tour tour.json --tour-out out.mp4
 // (each value after its own flag: AppKit takes a loose word for a file to open, and then no window opens)
+// ⚠ Launched with `open` it is its own app to macOS privacy: a fresh build reading ~/Documents waits on a permission prompt
+// (froze a recording at night, 2026-12-06). Keep its inputs out of Documents, or run the binary itself from a shell.
 //
 // The app plays a scripted tour of itself and writes every frame straight into an H.264 file (AVAssetWriter): the app's
 // own window, drawn by the app itself (its views, plus the 3D view rendered at the viewport's size and laid in), with the
@@ -11,11 +13,17 @@
 // advances the clock by 1/fps however long it took to make, so the video is smooth whatever the Mac is doing.
 // Narration is muxed in afterwards (tools/tour/make.py: ffmpeg places each step's audio at the step's start).
 //
-// tour.json: { "size": [1920, 1080], "fps": 30, "steps": [ { "seconds": 6, "say": "subtitle text", "do": [ actions ] } ] }
+// tour.json: { "size": [1920, 1080], "window": [1280, 720], "fps": 30, "steps": [ { "seconds": 6, "say": "subtitle text", "do": [ actions ] } ] }
+// "size" is the video's; "window" the app window's (default: the video's). A smaller window drawn up to the video's size
+// makes the panels and their text larger in the video (1280x720 into 1920x1080: one and a half times).
 // actions: {"open": "scene.json"} · {"camera": {"pos": [...], "target": [...], "fov": 40}} (eased over the step) ·
 //   {"orbit": degrees} (around the target over the step) · {"select": "part or group name"} · {"deselect": true} ·
 //   {"mode": "studio" | "path"} · {"image": "still.png", "zoom": [1, 1.08]} (a full-frame still instead of the window) ·
-//   {"title": "big line", "sub": "smaller lines"} (a title card) · {"guides": "thirds" | "off"} · {"panel": "desktops"}
+//   {"title": "big line", "sub": "smaller lines"} (a title card) · {"guides": "thirds" | "off"} · {"panel": "desktops"} ·
+//   {"full3d": true} (the 3D view alone, rendered at the video's full size: no window around it)
+// ⚠ The window's own capture is not faithful (2026-12-06): drawing the views (cacheDisplay) laid old text over new; the
+// layer tree (used now) is clean for AppKit views (the parts list) but every pure-SwiftUI view (tools, inspector) comes
+// out black, since SwiftUI draws those on the GPU. Use full3d for live steps, and real screenshots as stills.
 import AppKit
 import AVFoundation
 import SwiftUI
@@ -25,7 +33,7 @@ final class TourRecorder {
     static var running: TourRecorder?
     let state: AppState
     let steps: [Step]
-    let size: CGSize, fps: Double
+    let size: CGSize, windowSize: CGSize, fps: Double
     let base: URL
     let out: URL
     private var writer: AVAssetWriter!
@@ -35,6 +43,7 @@ final class TourRecorder {
     private var camFrom: OrbitCamera?, camTo: OrbitCamera?, orbitDeg = 0.0, orbitBase: OrbitCamera?
     private var still: (CGImage, Double, Double)?            // a full-frame still: the image, zoom from, zoom to
     private var card: (String, String)?                      // a title card
+    private var full3d = false                               // the 3D view alone, full frame
     private var srt: [String] = []                           // the subtitle file's entries
     private var waits = 0
 
@@ -43,6 +52,8 @@ final class TourRecorder {
         self.state = state; self.out = out; base = script.deletingLastPathComponent()
         let s = (j["size"] as? [NSNumber])?.map { CGFloat($0.doubleValue) } ?? [1920, 1080]
         size = CGSize(width: s[0], height: s[1]); fps = (j["fps"] as? NSNumber)?.doubleValue ?? 30
+        let ws = (j["window"] as? [NSNumber])?.map { CGFloat($0.doubleValue) } ?? s
+        windowSize = CGSize(width: ws[0], height: ws[1])
         steps = ((j["steps"] as? [[String: Any]]) ?? []).map {
             Step(seconds: ($0["seconds"] as? NSNumber)?.doubleValue ?? 4, say: $0["say"] as? String ?? "", actions: $0["do"] as? [[String: Any]] ?? [])
         }
@@ -59,7 +70,7 @@ final class TourRecorder {
         NSApp.setActivationPolicy(.accessory)
         NSApp.deactivate()
         let far = NSScreen.screens.reduce(CGFloat(0)) { max($0, $1.frame.maxX) } + 4000
-        w.setContentSize(size)
+        w.setContentSize(windowSize)
         w.setFrameOrigin(NSPoint(x: far, y: 0))
         state.autosaveOff = true
         try? FileManager.default.removeItem(at: out)
@@ -112,7 +123,7 @@ final class TourRecorder {
     }
 
     private func begin(_ st: Step, startFrame: Int) {
-        camFrom = nil; camTo = nil; orbitDeg = 0; orbitBase = nil; still = nil; card = nil
+        camFrom = nil; camTo = nil; orbitDeg = 0; orbitBase = nil; still = nil; card = nil; full3d = false
         for a in st.actions {
             if let p = a["open"] as? String, let d = try? Data(contentsOf: resolve(p)), let doc = try? JSONDecoder().decode(SceneDoc.self, from: d) {
                 state.load(doc, url: nil); state.bakes.bakeAllNow()
@@ -134,6 +145,7 @@ final class TourRecorder {
                 still = (img, z[0], z.count > 1 ? z[1] : z[0])
             }
             if let t = a["title"] as? String { card = (t, a["sub"] as? String ?? "") }
+            if a["full3d"] as? Bool == true { full3d = true }
         }
         // the subtitle file: this step's line, from its start to its end
         if !st.say.isEmpty {
@@ -176,10 +188,20 @@ final class TourRecorder {
             drawText(ctx, title, size: 84, weight: .semibold, rect: CGRect(x: 120, y: CGFloat(H) * 0.48, width: CGFloat(W) - 240, height: 200), centred: true)
             drawText(ctx, sub, size: 36, weight: .regular, rect: CGRect(x: 160, y: CGFloat(H) * 0.18, width: CGFloat(W) - 320, height: CGFloat(H) * 0.3), centred: true, alpha: 0.8)
         } else {
+            if full3d, let r = state.renderer {                    // the 3D view alone, at the video's size
+                let img = state.renderMode == .path ? (r.capturePathNow() ?? r.capture(width: W, height: H)) : r.capture(width: W, height: H)
+                if let img { ctx.draw(img, in: CGRect(x: 0, y: 0, width: W, height: H)) }
+                return finishFrame(ctx, t: t, step: step)
+            }
+            // the window through its layer tree (see the warning at the top: SwiftUI's own views come out black)
             v.layoutSubtreeIfNeeded()
-            if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
-                v.cacheDisplay(in: v.bounds, to: rep)
-                if let img = rep.cgImage { ctx.draw(img, in: CGRect(x: 0, y: 0, width: W, height: H)) }
+            if let layer = v.layer {
+                ctx.saveGState()
+                ctx.setFillColor(CGColor(red: 0.08, green: 0.085, blue: 0.1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: W, height: H))
+                ctx.scaleBy(x: CGFloat(W) / v.bounds.width, y: CGFloat(H) / v.bounds.height)
+                if layer.isGeometryFlipped { ctx.translateBy(x: 0, y: v.bounds.height); ctx.scaleBy(x: 1, y: -1) }
+                layer.render(in: ctx)
+                ctx.restoreGState()
             }
             // the 3D view, rendered by the renderer at its own size and laid where it sits in the window
             if let r = state.renderer, let mv = r.view, mv.window === w, !mv.isHidden, mv.bounds.width > 10 {
@@ -190,6 +212,11 @@ final class TourRecorder {
                 if let img { ctx.draw(img, in: CGRect(x: rr.minX * sx, y: rr.minY * sy, width: rr.width * sx, height: rr.height * sy)) }
             }
         }
+        finishFrame(ctx, t: t, step: step)
+    }
+    // the subtitle over the frame, then the frame into the video
+    private func finishFrame(_ ctx: CGContext, t: Double, step: Step) {
+        let W = Int(size.width), H = Int(size.height)
         // the subtitle: the current piece of the step's words, in a dark band
         let parts = chunks(step.say)
         if !parts.isEmpty {

@@ -59,7 +59,27 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-06 (commit time below): EXPORT FOR PRINTING: SEALED MESHES FROM THE FIELD.**
+**2026-12-06 overnight (commit time below): THE PRINT PLAN, A PRINT SELF-TEST, TUTORIAL V2.**
+- **His word, 23:03-23:06:** the print module waits ("we could just hand this off as an STL"); the printer will be
+  FILAMENT; borrow slicing and supports from the big open slicers ("no reason to reinvent the wheel"); the goal is one app,
+  model to print. docs/PRINT-PLAN.md: the research (sources linked, UNVERIFIED marked): every major slicer is AGPL-3.0, so
+  Chimera (MIT) RUNS one as a separate program and never links or copies it; OrcaSlicer first (headless CLI, supports
+  by setting keys, printer profiles for Bambu / Creality / Prusa / QIDI, universal macOS build); sending: Klipper's
+  Moonraker is one HTTP call, PrusaLink one PUT, Bambu only in Developer Mode (LAN only) and in dispute. Stages and a spike
+  before stage 2. Nothing downloaded or built.
+- **Self-test 224/224** (8969167): a sphere and a bored sphere (a napkin ring) exported at 1 mm: sealed, Euler 2 and 0,
+  volumes 0.01% and 0.07% off the closed forms. The export reports the Euler number. Installed in /Applications 23:11
+  (the old copy kept aside; Chimera was not open, only a leftover test copy of mine, stopped).
+- **Tutorial v2** (3 min 33 s, 16 steps; the desktops still has its folder path covered): two new narrated
+  lines (Stanford models; sealed meshes ready to print, the Bunny from below), and the two live steps as the 3D view alone,
+  full frame (`{"full3d": true}` in Tour.swift). **Why not the window:** drawing the views (cacheDisplay) laid the last
+  scene's text over this one's; the layer tree is clean only for AppKit views, every pure-SwiftUI view (tools, inspector)
+  comes out black (SwiftUI draws them on the GPU). A tour can now size its window apart from the video (`"window"`).
+- **Found:** a tour launched with `open` is its own app to macOS privacy, so a fresh build reading ~/Documents waits on a
+  permission prompt; at 23:30, with nobody to answer, the recording froze opening a picture there (the main thread in
+  open()). Tour inputs now live outside Documents and the tour ran from a shell (which carries the terminal's access).
+
+**2026-12-06 23:00: EXPORT FOR PRINTING: SEALED MESHES FROM THE FIELD.**
 - **Asked for** (22:46-22:48): print organic things from this, not faceted; "a built-in slicer and all the build supports...
   a whole module... from the get". This is its first piece.
 - `--export-print scene.json out.stl --height-mm H [--cell-mm c] [--hollow-mm t] [--baked N]` (PrintExport.swift): the field
@@ -75,9 +95,7 @@ version for any computer.
   closed surface with 5 handles: tail and legs loop into the body), 34.3 cm3. The 35,045-blob Bunny at 80 mm, 0.15 mm cells:
   4,527,768 triangles, sealed, 1 piece, Euler 2 (a closed sphere-like surface) from a scan with 5 holes (223 open edges at
   its base); seen from below, the scan's field shows ragged rims at the holes, the blobs a clean sealed base.
-- Next (the module): a Print workspace (plate, orientation, hollow with drain holes, supports as field shapes, a layer
-  preview sliced straight from the field: a resin printer's layers are images of the field, no triangles needed), then the
-  printer's own file format once a printer is chosen.
+- Next (the module): superseded at 23:06 by his word (filament, borrow the slicers): see docs/PRINT-PLAN.md.
 
 **2026-12-06 22:37: THE STANFORD TEST MODELS, AND THE PRIOR ART.**
 - The standard scanned test models (Stanford 3D Scanning Repository: free for research with credit; not commercial, not
@@ -696,6 +714,10 @@ launch while the switch is on. Self-test 84/84 (two camera regression checks).
 - A path whose last diffuse bounce read a photon map must not also count the sun through the same glass (`covered`).
 
 ## DON'T DO THIS AGAIN
+- Recording the app's window in a tour (2026-12-06): cacheDisplay draws stale SwiftUI text over new; the layer tree misses
+  every pure-SwiftUI view. Use `full3d` steps and real screenshots as stills.
+- Launching a tour with `open` while it reads ~/Documents (2026-12-06 23:30): a fresh build waits on macOS's privacy prompt
+  and the recording freezes with nobody to answer. Keep tour inputs out of Documents, or run the binary from a shell.
 
 - **Walking SwiftUI through the accessibility tree in-process (2026-12-05):** NSWindow.accessibilityChildren() gave no usable
   SwiftUI controls and got slower each step. Removed. And `sendAction` on a SwiftUI pop-up never reaches its binding: choose
