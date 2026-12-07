@@ -19,7 +19,8 @@ import Foundation
 import simd
 
 enum PrintExport {
-    struct Result { var triangles: Int; var open: Int; var nonManifold: Int; var volumeMM3: Double; var areaMM2: Double; var bytes: Int; var cellMM: Double }
+    // euler: vertices - edges + triangles; 2 for one closed surface with no handles, 2 - 2g with g handles (a torus 0)
+    struct Result { var triangles: Int; var open: Int; var nonManifold: Int; var volumeMM3: Double; var areaMM2: Double; var bytes: Int; var cellMM: Double; var euler: Int }
 
     // probeAt(margin): the scene's field from a renderer whose part grid caps no distance below `margin` (as the bake:
     // the coarse pass decides where the surface is and must not be capped; the fine pass only needs the surface true)
@@ -183,6 +184,7 @@ enum PrintExport {
             }
         }
         do { try data.write(to: url) } catch { log("couldn't write \(url.path): \(error.localizedDescription)"); return nil }
-        return Result(triangles: tris.count, open: open, nonManifold: over, volumeMM3: vol, areaMM2: area, bytes: data.count, cellMM: h * k)
+        return Result(triangles: tris.count, open: open, nonManifold: over, volumeMM3: vol, areaMM2: area, bytes: data.count, cellMM: h * k,
+                      euler: verts.count - edgeUse.count + tris.count)
     }
 }

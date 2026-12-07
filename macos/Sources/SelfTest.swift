@@ -488,9 +488,9 @@ enum Headless {
             let t0 = Date()
             if let res = PrintExport.export(doc: doc, probeAt: { m in r.gridMargin = m; return { r.sdfProbe($0) } }, to: URL(fileURLWithPath: args[i + 2]),
                                             heightMM: num("--height-mm") ?? 150, cellMM: num("--cell-mm") ?? 0.1, hollowMM: num("--hollow-mm"), log: { print($0) }) {
-                print(String(format: "wrote %@: %d triangles, %.1f MB; %d open edges, %d edges shared by 3+ triangles (sealed: %@); volume %.1f cm3, area %.1f cm2; %.1f s",
+                print(String(format: "wrote %@: %d triangles, %.1f MB; %d open edges, %d edges shared by 3+ triangles (sealed: %@); Euler %d; volume %.1f cm3, area %.1f cm2; %.1f s",
                              args[i + 2], res.triangles, Double(res.bytes) / 1e6, res.open, res.nonManifold, (res.open == 0 && res.nonManifold == 0) ? "yes" : "NO",
-                             res.volumeMM3 / 1000, res.areaMM2 / 100, Date().timeIntervalSince(t0)))
+                             res.euler, res.volumeMM3 / 1000, res.areaMM2 / 100, Date().timeIntervalSince(t0)))
             }
             return true
         }
@@ -1569,6 +1569,40 @@ enum Headless {
                 }
                 let ok = worst < 0.05
                 lines.append(String(format: "%@ carving pads: the short axis along the normal over 1,000 normals, worst %.4f degrees (and the surface where it should be)", ok ? "ok  " : "FAIL", worst))
+                allOK = allOK && ok
+            }
+            // ------------------------------------------------------------ export for printing (PrintExport.swift)
+            do {
+                // Two solids with volumes known in closed form, exported at 1 mm cells, millimetres = model millimetres
+                // (the print height asked for is the solid's own height):
+                //  a sphere, radius 100 mm: 200 mm tall, volume 4/3 pi R^3, one closed surface (Euler 2);
+                //  the same sphere bored through along y by a 30 mm radius cylinder (a napkin ring): L = 2 sqrt(R^2 - a^2) tall,
+                //  volume pi L^3 / 6 whatever R is, one handle (Euler 0).
+                // Sealed means every edge shared by exactly two triangles. Volumes within 0.5%.
+                let R = 0.1, a = 0.03, L = 2 * (R * R - a * a).squareRoot()
+                func solid(_ bore: Bool) -> SceneDoc {
+                    var d = SceneDoc(); d.settings.floor = false; d.settings.water = false; d.lights = []
+                    var s = Part(type: "sphere"); s.size = [R, R, R]; s.pos = [0, 0, 0]; s.blend = 0; s.round = 0
+                    d.parts = [s]
+                    if bore { var c = Part(type: "cylinder"); c.size = [a, 0.5, a]; c.pos = [0, 0, 0]; c.op = "subtract"; c.blend = 0; c.round = 0; d.parts.append(c) }
+                    return d
+                }
+                var notes: [String] = [], ok = true
+                for (bore, want, wantEuler, height) in [(false, 4.0 / 3 * Double.pi * pow(R * 1000, 3), 2, 2 * R * 1000), (true, Double.pi * pow(L * 1000, 3) / 6, 0, L * 1000)] {
+                    let doc = solid(bore)
+                    let st = AppState(fresh: true); st.load(doc, url: nil)
+                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("chimera-selftest-print-\(bore ? "ring" : "sphere").stl")
+                    if let r = makeRenderer(st),
+                       let res = PrintExport.export(doc: doc, probeAt: { m in r.gridMargin = m; return { r.sdfProbe($0) } }, to: url, heightMM: height, cellMM: 1, hollowMM: nil, log: { _ in }) {
+                        let err = abs(res.volumeMM3 - want) / want
+                        let good = res.open == 0 && res.nonManifold == 0 && res.euler == wantEuler && err < 0.005
+                        ok = ok && good
+                        notes.append(String(format: "%@ %d triangles, %d open edges, %d edges on 3+, Euler %d (want %d), volume %.1f cm3 (want %.1f, %.2f%% off)",
+                                            bore ? "the ring:" : "the sphere:", res.triangles, res.open, res.nonManifold, res.euler, wantEuler, res.volumeMM3 / 1000, want / 1000, 100 * err))
+                    } else { ok = false; notes.append("\(bore ? "the ring" : "the sphere"): no export") }
+                    try? FileManager.default.removeItem(at: url)
+                }
+                lines.append("\(ok ? "ok  " : "FAIL") print export: sealed meshes with the right volume and shape; " + notes.joined(separator: "; "))
                 allOK = allOK && ok
             }
             // ------------------------------------------------------------ desktop backgrounds (Desktops.swift)
