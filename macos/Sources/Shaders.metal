@@ -34,6 +34,7 @@ struct Uniforms {
   float4 waterCol;    // rgb: the water body's colour (linear)
   float4 ocean;       // x how far out the true wave surface is traced (metres; the flat sea beyond), y the fold (Jacobian)
                       // under which whitecaps lie (measured coverage for the wind, Ocean.swift), z the same for foam trails
+  float4 dev;         // the deviation overlay (Deviation.swift): x 1 = on, y the legend's full scale (metres), z the reference's row
 };
 
 constant float PI = 3.14159265358979;
@@ -696,6 +697,27 @@ float mapDAll(Ctx c, float3 p) {
     partStep(c, i, p, t1, code, d);
   }
   return d;
+}
+
+// ---------- the deviation overlay (Deviation.swift; docs/ADAPTIVE-RESOLUTION-PLAN.md stage A0) ----------
+// The reference (a scan, say) is packed alone after everything else; its row is U.dev.z. Its signed distance at a point of
+// the model's surface IS the deviation there: positive, the model stands outside the reference (too full); negative, inside
+// (too thin). Drawn as a contour plot: 11 bands over -full..+full, the middle band (within full/11 of zero) white, blue
+// below, orange above (a red-green-safe pair), darker still past the scale. MUST MATCH DeviationMap in Deviation.swift.
+float devDist(Ctx c, float3 p) {
+  int i = int(c.U.dev.z + 0.5);
+  float4 t0 = T(c, i, 0);
+  float3 v = mirrorP(p, t0.xyz, int(t0.w + 0.5)) - t0.xyz;
+  return partDist(c, i, v, int(T(c, i, 1).x + 0.5));
+}
+float3 devColour(float d, float full) {
+  float t = d / max(full, 1e-9);
+  if (t < -1.0) return float3(0.06, 0.12, 0.40);
+  if (t > 1.0) return float3(0.50, 0.20, 0.02);
+  float b = clamp(floor((t + 1.0) * 5.5), 0.0, 10.0);       // band 0..10; band 5 holds zero
+  float s = (b - 5.0) / 5.0;
+  float3 white = float3(0.97, 0.97, 0.97);
+  return s < 0.0 ? mix(white, float3(0.15, 0.42, 0.85), -s) : mix(white, float3(0.93, 0.50, 0.10), s);
 }
 
 struct Mat { float3 col; float rough; float metal; float glass; float ior; float glow; float coat; float waves; float wsize; };
@@ -1560,6 +1582,14 @@ fragment float4 studioFragment(VOut in [[stage_in]], constant Uniforms& U [[buff
     Mat m; int idx;
     mapM(c, p, m, idx);
     float3 n = waveNormal(calcNormal(c, p, clamp(0.5 * U.res.z * h.tHit, 2e-4, 5e-3)), p, m);
+    if (U.dev.x > 0.5) {                                  // the deviation overlay: the band's colour, lit from the eye
+      // the march stops up to half a pixel short of the surface (a few mm on a small picture): onto it first, two
+      // Newton steps along the normal, or the stop itself would read as deviation
+      float3 q = p;
+      q -= n * mapD(c, q); q -= n * mapD(c, q);
+      float3 k = devColour(devDist(c, q), U.dev.y);
+      return float4(k * (0.45 + 0.55 * abs(dot(n, rd))), 1.0);
+    }
     surfaceDetail(c, p, n, idx, m);
     col = shadePart(c, p, n, rd, m);
     if (P.hash.y > 0.0) {                                 // caustics on the part: four taps across the surface
@@ -1588,6 +1618,17 @@ kernel void sdfProbeKernel(constant Uniforms& U [[buffer(0)]], device const floa
   if (gid >= n) return;
   Ctx c{U, parts, meshes, gcells, glist, ocean};
   out[gid] = mapD(c, pts[gid].xyz);
+}
+
+// the deviation reference's signed distance at many points (Deviation.swift deviationStats)
+kernel void devProbeKernel(constant Uniforms& U [[buffer(0)]], device const float4* parts [[buffer(1)]],
+                           device const MeshInfo* meshes [[buffer(4)]], device const uint2* gcells [[buffer(7)]],
+                           device const uint* glist [[buffer(8)]], device const float4* ocean [[buffer(9)]],
+                           device const float4* pts [[buffer(10)]], device float* out [[buffer(11)]], constant uint& n [[buffer(12)]],
+                           uint gid [[thread_position_in_grid]]) {
+  if (gid >= n) return;
+  Ctx c{U, parts, meshes, gcells, glist, ocean};
+  out[gid] = U.dev.x > 0.5 ? devDist(c, pts[gid].xyz) : 1e9;
 }
 
 // Orthographic views for drawings (Drawing.swift outlineView): one ray per point of a view's grid, all along one direction

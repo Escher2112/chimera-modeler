@@ -100,7 +100,9 @@ today, but any finer level needs an explicit rule for its borders (stage A1).
 
 Rough costs in his terms (share of a week, xhigh). These are estimates, not measured.
 
-**A0. Measure first, and close the honesty gap (about 1-2%).**
+**A0. Measure first, and close the honesty gap (about 1-2%).** BUILT 2026-12-07 13:10: the overlay, the numbers and their
+self-test; plus a memory governor (Memory.swift) after a bake hung the M32 (the blend zone measured in cells is what made
+small goop groups huge: the same lesson A1 must design for). Not yet: the drawing saying when it reads a bake.
 - A deviation overlay: colour the surface by how far a bake sits from the exact field, or a fit from its scan, as a
   contour plot with a legend in mm.
 - The same numbers as a table per bake: mean, 95th percentile and worst error, error by region, and the jump across

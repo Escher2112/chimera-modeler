@@ -742,6 +742,11 @@ enum Headless {
             }
             state.meshes.syncNow(state.doc.meshes) { print($0) }
             state.bakes.bakeAllNow { print($0) }               // baked groups (Bake.swift): from the cache, or baked now
+            // --deviation NAME [--deviation-mm 1]: the deviation overlay from that part (Deviation.swift), its numbers printed
+            if let j = args.firstIndex(of: "--deviation"), j + 1 < args.count, let p = state.doc.parts.first(where: { $0.name == args[j + 1] }) {
+                let mm = args.firstIndex(of: "--deviation-mm").flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil } ?? 1
+                state.deviation = AppState.Deviation(ref: p.id, rangeMM: mm)
+            }
             var w = 1200, h = 800
             if let j = args.firstIndex(of: "--size"), j + 1 < args.count {
                 let p = args[j + 1].split(separator: "x").compactMap { Int($0) }
@@ -757,6 +762,10 @@ enum Headless {
             let t0 = Date()
             guard let r = makeRenderer(state).map({ r -> Renderer in
                       if ProcessInfo.processInfo.environment["CHIMERA_NOGRID"] != nil { r.partGridEnabled = false }   // for timing comparisons
+                      if state.deviation != nil, let st = r.deviationStats() {
+                          print(String(format: "deviation: mean %+.4f mm, mean |d| %.4f, 95%% within %.4f, worst %+.4f / %+.4f mm, %d points",
+                                       st.mean * 1000, st.meanAbs * 1000, st.p95 * 1000, st.most * 1000, st.least * 1000, st.n))
+                      }
                       return r }),
                   let img = samples > 0 ? r.renderPath(width: w, height: h, samples: samples, budgetMs: budget, duty: duty, denoise: denoise, raw: { img in
                       if let data = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) {
@@ -1826,6 +1835,74 @@ enum Headless {
                                     ok3 ? "ok  " : "FAIL", steps.joined(separator: ", "), dc.dims.count - refused, dc.dims.count))
                 allOK = allOK && ok3
                 dc.close()
+            }
+            // ------------------------------------------------------------ the deviation overlay (Deviation.swift, stage A0)
+            // A reference sphere of 50 mm (hidden) and a model sphere: (1) 50.5 mm round the same centre, so the model stands
+            // +0.5 mm outside the reference everywhere; (2) 50 mm moved 1 mm along x, so it runs from -1 to +1 mm. Then the
+            // picture: the middle pixel of case 1 (seen face-on: lit 1.0) must be the legend's band 8 colour, Swift = Metal.
+            do {
+                var d = SceneDoc(); d.settings.floor = false; d.settings.water = false; d.lights = []
+                var ref = Part(type: "sphere"); ref.name = "Ref"; ref.pos = [0, 0, 0]; ref.size = [0.05, 0.05, 0.05]; ref.hidden = true; ref.blend = 0
+                var mod = Part(type: "sphere"); mod.name = "Model"; mod.pos = [0, 0, 0]; mod.size = [0.0505, 0.0505, 0.0505]; mod.blend = 0
+                d.parts = [ref, mod]
+                let st = AppState(fresh: true); st.load(d, url: nil)
+                st.deviation = AppState.Deviation(ref: st.doc.parts[0].id, rangeMM: 1)
+                st.camera.target = SIMD3(0, 0, 0); st.camera.yaw = 0; st.camera.pitch = 0; st.camera.distance = 0.4
+                if let r = makeRenderer(st), let s1 = r.deviationStats(perSide: 200) {
+                    let ok1 = abs(s1.mean - 0.0005) < 2e-6 && abs(s1.most - 0.0005) < 2e-6 && abs(s1.least - 0.0005) < 2e-6 && s1.n > 1000
+                    // the picture's middle pixel against the legend's colour for +0.5 mm on a 1 mm scale
+                    var pxOK = false, got = [0, 0, 0], want = [0, 0, 0]
+                    if let img = r.capture(width: 64, height: 64) {
+                        let rep = NSBitmapImageRep(cgImage: img)
+                        var px = [Int](repeating: 0, count: 4)
+                        rep.getPixel(&px, atX: 32, y: 32)
+                        let c = DeviationMap.colour(band: DeviationMap.band(0.0005, full: 0.001))
+                        got = Array(px.prefix(3)); want = [c.x, c.y, c.z].map { Int(($0 * 255).rounded()) }
+                        pxOK = zip(got, want).allSatisfy { abs($0 - $1) <= 3 }
+                    }
+                    var d2 = st.doc; d2.parts[1].size = [0.05, 0.05, 0.05]; d2.parts[1].pos = [0.001, 0, 0]; st.doc = d2
+                    let s2 = r.deviationStats(perSide: 200)
+                    let ok2 = s2.map { abs($0.most - 0.001) < 1e-5 && abs($0.least + 0.001) < 1e-5 && abs($0.mean) < 5e-5 } ?? false
+                    // band edges: 11 bands over -1..+1 mm, zero in the middle one; past the scale its own colours
+                    let bandsOK = DeviationMap.band(0, full: 1) == 5 && DeviationMap.band(0.0909, full: 1) == 5 && DeviationMap.band(0.0910, full: 1) == 6
+                        && DeviationMap.band(-1.01, full: 1) == -1 && DeviationMap.band(1.01, full: 1) == 11 && DeviationMap.band(-1, full: 1) == 0
+                    let ok = ok1 && ok2 && pxOK && bandsOK
+                    lines.append(String(format: "%@ deviation overlay: a 50.5 mm sphere against a 50 mm one reads mean %+.4f, worst %+.4f / %+.4f mm (want +0.5 everywhere, %d points); moved 1 mm: worst %+.4f / %+.4f, mean %+.4f (want +1, -1, 0); the picture's colour %@ (the legend's %@); bands %@",
+                                        ok ? "ok  " : "FAIL", s1.mean * 1000, s1.most * 1000, s1.least * 1000, s1.n, (s2?.most ?? 0) * 1000, (s2?.least ?? 0) * 1000, (s2?.mean ?? 0) * 1000,
+                                        got.map(String.init).joined(separator: ","), want.map(String.init).joined(separator: ","), bandsOK ? "ok" : "wrong"))
+                    allOK = allOK && ok
+                } else { lines.append("FAIL deviation overlay: no renderer or no numbers"); allOK = false }
+            }
+            // ------------------------------------------------------------ the memory governor (Memory.swift)
+            // Three goop-blended spheres (the blend zone that blew a demo up to 45 GB): asked for at 1024 under a 60 MB test
+            // budget, the bake must come down in resolution until it fits, and say so; asked for at 128 it must fit as is.
+            do {
+                let avail = MemoryGovernor.available(), phys = MemoryGovernor.physical
+                var d = SceneDoc(); d.settings.floor = false; d.settings.water = false; d.lights = []
+                var g = CSGGroup(); g.id = "Gmem"; g.name = "Goop"; g.style = "goop"; g.blend = 0.003
+                d.groups = [g]
+                d.parts = [[-0.012, 0.0, 0.0], [0.012, 0.0, 0.0], [0.0, 0.015, 0.0]].map { pos in
+                    var p = Part(type: "sphere"); p.pos = pos; p.size = [0.01, 0.01, 0.01]; p.style = "goop"; p.blend = 0.003; p.parent = "Gmem"; return p
+                }
+                var said: [String] = []
+                MemoryGovernor.testBudget = 60_000_000
+                func bakeAt(_ res: Int) -> MeshVolume? {
+                    let st = AppState(fresh: true); st.load(GroupBaker.subtree(d, "Gmem"), url: nil)
+                    guard let r = makeRenderer(st), let dev = st.meshes.device else { return nil }
+                    r.gridTargetCells = 262_144
+                    return GroupBaker.bakeWithin(GroupBaker.subtree(d, "Gmem"), resolution: res, key: "memtest", device: dev,
+                                                 probeAt: { m in r.gridMargin = m; return { r.sdfProbe($0) } }, joinZone: GroupBaker.joinZone(g),
+                                                 name: "Goop", log: { said.append($0) }, progress: { _ in })
+                }
+                let big = bakeAt(1024), small = bakeAt(128)
+                MemoryGovernor.testBudget = nil
+                let ok = avail > 0 && avail <= phys
+                    && (big.map { $0.resolution < 1024 && $0.bytes <= 60_000_000 } ?? false) && said.contains { $0.contains("instead of 1024") }
+                    && (small.map { $0.resolution == 128 } ?? false)
+                lines.append(String(format: "%@ memory governor: %@ free of %@ (budget now %@); goop blobs asked at 1024 under a 60 MB budget came out at %d, %@ (%@); at 128: %d",
+                                    ok ? "ok  " : "FAIL", MemoryGovernor.gb(avail), MemoryGovernor.gb(phys), MemoryGovernor.gb(MemoryGovernor.jobBudget()),
+                                    big?.resolution ?? 0, MemoryGovernor.gb(Int64(big?.bytes ?? 0)), said.first ?? "nothing said", small?.resolution ?? 0))
+                allOK = allOK && ok
             }
             // ------------------------------------------------------------ desktop backgrounds (Desktops.swift)
             do {

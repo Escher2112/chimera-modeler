@@ -29,6 +29,7 @@ struct ContentView: View {
                 else { Toolbox(state: state).frame(width: 82); Divider() }
                 ZStack(alignment: .bottomLeading) {
                     ViewportView(state: state)
+                    DeviationLegend(state: state).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     if state.sketcher == nil {
                         Text("drag a shape to move it · shift-click: select more · option-drag: along the floor · drag empty space or two fingers to orbit · shift: pan · pinch: zoom")
                             .font(.caption2).foregroundStyle(.secondary).padding(8).allowsHitTesting(false)

@@ -720,6 +720,11 @@ enum MeshBaker {
         // 1. the coarse grid: signed distance at every brick corner
         let cdim = SIMD3<Int>(Int(B.x) + 1, Int(B.y) + 1, Int(B.z) + 1)
         let nCoarse = cdim.x * cdim.y * cdim.z
+        // the memory governor (Memory.swift): the coarse pass's own buffers first, the kept bricks below
+        let budget = MemoryGovernor.jobBudget(), nBr0 = Int64(B.x) * Int64(B.y) * Int64(B.z)
+        if Int64(nCoarse) * 6 + nBr0 * 8 > budget {
+            throw MeshError.format("Too fine for the memory free now: its coarse grid alone needs \(MemoryGovernor.gb(Int64(nCoarse) * 6 + nBr0 * 8)), the budget is \(MemoryGovernor.gb(budget)). Pick a lower resolution.")
+        }
         guard let coarseF = device.makeBuffer(length: nCoarse * 4, options: .storageModeShared) else { throw MeshError.gpu("out of memory") }
         try run(mode: 0, count: nCoarse, outF: coarseF, outH: nil, list: nil, from: 0.03, to: 0.12, what: "coarse grid")
         // 2. which bricks are near the surface: unsigned distance at each brick's centre
@@ -738,6 +743,10 @@ enum MeshBaker {
         for (k, b) in list.enumerated() { ix[Int(b)] = UInt32(k + 1) }
         // 3. every point of every kept brick
         guard list.count * 729 < Int(Int32.max) else { throw MeshError.format("Too fine: \(list.count) bricks. Pick a lower resolution.") }
+        let need = Int64(list.count) * (1458 + 4) + Int64(nCoarse) * 2
+        if need > MemoryGovernor.jobBudget() {
+            throw MeshError.format("Too fine for the memory free now: \(list.count) bricks need \(MemoryGovernor.gb(need)), the budget is \(MemoryGovernor.gb(MemoryGovernor.jobBudget())). Pick a lower resolution.")
+        }
         guard let listBuf = device.makeBuffer(bytes: list.isEmpty ? [0] : list, length: max(list.count, 1) * 4, options: .storageModeShared),
               let brickBuf = device.makeBuffer(length: max(list.count, 1) * 729 * 2, options: .storageModeShared) else {
             throw MeshError.gpu("not enough memory for \(list.count) bricks")

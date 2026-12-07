@@ -43,6 +43,8 @@ struct ChimeraModelerApp: App {
                 }
                 Button("Architecture…") { state.showArchitecture = true }.keyboardShortcut("a", modifiers: [.command, .shift])
                 Button("Drawing") { state.toggleDrawing() }.keyboardShortcut("d", modifiers: [.command, .shift])
+                Button(state.deviation == nil ? "Deviation from the Selected Part" : "Deviation Overlay Off") { state.toggleDeviation() }
+                    .keyboardShortcut("d", modifiers: [.command, .option]).disabled(state.deviation == nil && state.selectedPart == nil)
                 Divider()
                 Button("SpaceMouse…") { state.showSpaceMouse = true }
                 OpenDesktopsButton()

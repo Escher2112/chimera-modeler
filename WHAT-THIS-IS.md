@@ -59,6 +59,39 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-07 13:10: A0 THE DEVIATION OVERLAY + THE MEMORY GOVERNOR (self-test 233/233).**
+- Deviation overlay (Deviation.swift; File > Deviation from the Selected Part, opt-cmd-D): the reference part is packed alone
+  after the scene's rows (Renderer.repackIfNeeded; U.dev = on, full scale, its row); the studio shader snaps each hit onto the
+  surface (two Newton steps: the march stops up to half a pixel short, a few mm on a small picture) and colours it by the
+  reference's signed distance: 11 bands over -full..+full, white in the middle, blue below, orange above (red-green safe),
+  darker past the scale. Legend top right: scale picker, bands with mm edges, Measure (rays along +-x/y/z over the model's
+  box, no minimum step: it overshot glancing surfaces by 0.13 mm; snapped onto the surface; devProbeKernel): mean, mean |d|,
+  95%, worst both ways. Tested exact: a 50.5 mm sphere against a 50 mm one reads +0.5000 everywhere, shifted 1 mm reads
+  +-1.0000, and the GPU's pixel equals the legend's colour (241,175,114). On the blob bunny vs its scan: mean |d| 0.12 mm,
+  95% within 0.14 mm. --capture --deviation NAME [--deviation-mm X] prints the numbers; tour: deviation NAME [mm] | off | measure.
+- **THE 45 GB HANG (12:2x).** A demo --capture of the 35,000-blob bunny with all 20 groups set to bake at 2048 hung the 32 GB
+  M32 at ~45 GB. Cause, worked out on paper (no re-run): a group's kept bricks reach out through its blend zone, and goop's
+  zone is 12 x blend (36 mm for 3 mm) = 120-360 cells at 2048 (0.1-0.4 mm cells): 7-22 GB per group (Neck, 2 blobs, up to
+  19 GB), each finished one held while the next was made; files over the 4 GB cache cap were deleted at once (luck).
+  Also every group's measuring scene loaded every mesh in the file (the 647 MB scan, per group): now only the meshes it uses.
+- **Memory governor (Memory.swift):** job budget = min(free+inactive+purgeable - 25% of the machine, half the machine). A
+  group bake checks its coarse arrays, then its kept bricks (known before anything big is made), against it; over it, it is
+  made at half the resolution until it fits (GroupBaker.bakeWithin, logged with both numbers); during the brick fill it
+  stops cleanly if free memory falls under the floor. A mesh bake over budget is refused with both numbers. A cache file
+  that would leave under 10 GB on the disk is not written. Self-test: goop blobs asked at 1024 under a 60 MB test budget
+  ("needs 1.81 GB: the blend zone is 524 cells deep") came out at 256, 29 MB.
+- NOT YET: stills of huge LIVE scenes in one GPU job run past the GPU's time limit (the 35k-blob bunny's plain still came out
+  black: there before today); fix = draw stills in 32-row bands (was being written when stopped). Streaming bricks to disk
+  (out-of-core) for truly huge fields. The drawing saying when it reads a bake.
+**2026-12-07 12:00: THE PATH, HIS YES ("start walking that path"; effort now high).** In order: (1) A0 the deviation overlay
+(colour by distance from the scan or from exact, a contour plot with a legend in mm); (2) point clouds in (PLY points, XYZ/TXT,
+then E57/LAS), cleaned (outliers, thinning, normals) and fitted STRAIGHT to blobs (the carve needs distances near the surface,
+which a cloud with normals gives; no mesh in between); (3) A3 adaptive blob sizing (each region refines to his tolerance, then
+stops); (4) IGES and STEP in (through OpenCASCADE to triangles, then baked); (5) the rest of the drawings (fillet construction
+lines, hidden lines, stage 5 back to sketches, stage 6 export) and A1/A2 adaptive stored grids. Formats today: in STL, OBJ,
+PLY (faces only: a points-only PLY comes in empty), GLB; sketches DXF, SVG; out STL (command line), JSON, PNG. His name for
+the blobs: "blobby blobbies". Also his 12:00: a letter to the artist he wants to give Chimera to first (see 2026-12-06), and a
+Patreon "like Blender" to offset AI costs, the tool staying free (MIT).
 **2026-12-07 11:35: RIVEN'S ADAPTIVE-RESOLUTION PROPOSAL, REVIEWED (docs/ADAPTIVE-RESOLUTION-PLAN.md; nothing built).**
 He brought it in at 11:02. Read against the code: modelled parts are exact (no resolution), so adaptivity belongs only in
 bakes, scan reconstruction, export and the coming brushes; the bricks are already a sparse tree's leaves (add a finer level,
@@ -820,6 +853,9 @@ launch while the switch is on. Self-test 84/84 (two camera regression checks).
 - A path whose last diffuse bounce read a photon map must not also count the sun through the same glass (`covered`).
 
 ## DON'T DO THIS AGAIN
+- **Never launch a heavy headless run without a memory estimate and the free RAM, both stated first** (2026-12-07: a demo
+  capture with 20 groups baking at 2048 hung the M32 at ~45 GB). Small groups with goop blends are the dangerous ones at high
+  resolution: the blend zone in cells, not the part count, sets the size. The governor now catches it; still estimate first.
 - Recording the app's window in a tour (2026-12-06): cacheDisplay draws stale SwiftUI text over new; the layer tree misses
   every pure-SwiftUI view. (Since 2026-12-07 the tour photographs the window with `screencapture -l`: see Tour.swift.)
 - "Parking" a tour's window off-screen by setting its origin (2026-12-06): AppKit pulled it back until 40 pt showed on his

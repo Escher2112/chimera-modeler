@@ -39,7 +39,10 @@ enum GroupBaker {
             return g
         }
         d.parts = doc.partsInside(gid).map { doc.parts[$0] }
-        d.meshes = doc.meshes
+        // only the meshes its parts use: every measuring scene used to load every mesh in the file (2026-12-07: the
+        // bunny's 647 MB scan, once per blob group, none of which used it)
+        let used = Set(d.parts.filter { $0.type == "mesh" }.map(\.mesh))
+        d.meshes = doc.meshes.filter { used.contains($0.id) }
         d.materials = doc.materials
         return d
     }
@@ -111,11 +114,16 @@ enum GroupBaker {
     // (blend x the style's zone; 0 for a top-level group). Two things went wrong on 2026-12-06 before this: a 1 cm cap
     // made every brick look near the surface (an 18,778-blob David baked to 1.7 GB), and the self-test's blob group,
     // blended 1 cm into a box (its field read 4 cm out), came out up to 6.7 mm wrong where the box meets it.
+    // budget (bytes, Memory.swift): over it, nothing big is made: refused(why) and nil (bakeWithin then halves the resolution)
     static func bake(_ sub: SceneDoc, resolution: Int, key: String, device: MTLDevice, probeAt: (Double) -> ([SIMD3<Float>]) -> [Float],
-                     joinZone: Double = 0, progress: (Double) -> Void) -> MeshVolume? {
+                     joinZone: Double = 0, budget: Int64 = .max, refused: ((String) -> Void)? = nil, progress: (Double) -> Void) -> MeshVolume? {
         guard let (lo, hi) = contentBox(sub) else { return nil }
         let grid = MeshGrid(lo: lo, hi: hi, resolution: resolution)
         let B = grid.bricks, cell = grid.cell
+        // the coarse pass's own arrays: a point (16 bytes) and a distance per brick corner and per brick, the index, Float16s
+        let nCo = Int64(B.x + 1) * Int64(B.y + 1) * Int64(B.z + 1), nBr = Int64(B.x) * Int64(B.y) * Int64(B.z)
+        let coarseNeed = max(nCo, nBr) * 16 + nCo * 6 + nBr * 8
+        if coarseNeed > budget { refused?("needs " + MemoryGovernor.gb(coarseNeed) + " for its coarse grid alone, over the " + MemoryGovernor.gb(budget) + " budget"); return nil }
         // bricks kept whole: within the mesh bake's reach of the surface (x1.5, the field is not an exact distance) and
         // anywhere the group's blend with its surroundings reads the field
         let reachCells = (4 * Float(3).squareRoot() + MeshBaker.band + 0.5) * 1.5 + Float(joinZone) / cell
@@ -152,6 +160,13 @@ enum GroupBaker {
             if near { list.append(UInt32(b)) }
         }
         progress(0.15)
+        // the kept bricks are known now, before anything big is made: 729 Float16 each, plus a chunk of points in flight
+        let need = Int64(list.count) * 1458 + nBr * 4 + nCo * 2 + 2048 * 729 * 20
+        if need > budget {
+            refused?(String(format: "needs %@ (%d full bricks: the blend zone is %.0f cells deep at this resolution), over the %@ budget",
+                            MemoryGovernor.gb(need), list.count, Float(joinZone) / cell, MemoryGovernor.gb(budget)))
+            return nil
+        }
         guard list.count * 729 < Int(Int32.max),
               let indexBuf = device.makeBuffer(length: nB * 4, options: .storageModeShared),
               let coarseH = device.makeBuffer(length: nx * ny * nz * 2, options: .storageModeShared),
@@ -165,6 +180,7 @@ enum GroupBaker {
         let bh = brickBuf.contents().bindMemory(to: Float16.self, capacity: max(list.count, 1) * 729)
         var k0 = 0
         while k0 < list.count {
+            if MemoryGovernor.low { refused?("stopped: the Mac is low on memory (" + MemoryGovernor.gb(MemoryGovernor.available()) + " free)"); return nil }
             let k1 = min(list.count, k0 + 2048)
             pts.removeAll(keepingCapacity: true)
             for k in k0..<k1 {
@@ -180,6 +196,35 @@ enum GroupBaker {
         }
         return MeshVolume(key: key, resolution: resolution, grid: grid, triangles: sub.parts.count, brickCount: list.count,
                           index: indexBuf, coarse: coarseH, bricks: brickBuf)
+    }
+
+    // The bake within the memory budget: the resolution asked for if it fits, else half of it, until it does (128 at the
+    // least). The stored field keeps the key it was asked for (so it is not made again and again) and its true resolution.
+    static func bakeWithin(_ sub: SceneDoc, resolution: Int, key: String, device: MTLDevice, probeAt: (Double) -> ([SIMD3<Float>]) -> [Float],
+                           joinZone: Double = 0, name: String, log: ((String) -> Void)? = nil, progress: @escaping (Double) -> Void) -> MeshVolume? {
+        var res = resolution
+        while res >= 128 {
+            var why: String? = nil
+            let budget = MemoryGovernor.jobBudget()
+            if let v = bake(sub, resolution: res, key: key, device: device, probeAt: probeAt, joinZone: joinZone, budget: budget, refused: { why = $0 }, progress: progress) {
+                if res != resolution { log?("\(name): baked at \(res) instead of \(resolution), to fit the memory budget (\(MemoryGovernor.gb(Int64(v.bytes))))") }
+                return v
+            }
+            guard let w = why else { return nil }
+            log?("\(name) at \(res) " + w)
+            if w.hasPrefix("stopped") { return nil }
+            res /= 2
+        }
+        log?("\(name): not baked; it does not fit even at 128")
+        return nil
+    }
+    // a bake's file, unless it would leave the disk nearly full (the field still draws, from memory)
+    static func store(_ v: MeshVolume, gid: String, key: String, log: ((String) -> Void)? = nil) {
+        let url = cacheURL(gid, key: key)
+        guard MemoryGovernor.canWrite(Int64(v.bytes), at: url) else {
+            log?("not cached on disk: " + MemoryGovernor.gb(Int64(v.bytes)) + " would leave less than 10 GB free"); return
+        }
+        try? v.write(to: url); dropOlder(gid, keep: url); MeshVolume.tidyCache(keep: [url.deletingPathExtension().lastPathComponent])
     }
 
     // The parts the renderer draws: each baked group whose stored field is current has its parts swapped for one stand-in
@@ -276,14 +321,13 @@ final class GroupBakes {
         let res = g.bake
         queue.async { [weak self] in
             var last = 0.0
-            let v = GroupBaker.bake(sub, resolution: res, key: key, device: device, probeAt: { m in r.gridMargin = m; return { r.sdfProbe($0) } },
-                                    joinZone: zone) { f in
+            let v = GroupBaker.bakeWithin(sub, resolution: res, key: key, device: device, probeAt: { m in r.gridMargin = m; return { r.sdfProbe($0) } },
+                                          joinZone: zone, name: g.name, log: { print("bake: " + $0) }) { f in
                 guard f - last > 0.02 else { return }
                 last = f
                 DispatchQueue.main.async { if self?.running.contains(key) == true { self?.progress[gid] = f; self?.state.publishPanels() } }
             }
-            let url = GroupBaker.cacheURL(gid, key: key)
-            if let v { try? v.write(to: url); GroupBaker.dropOlder(gid, keep: url); MeshVolume.tidyCache(keep: [url.deletingPathExtension().lastPathComponent]) }
+            if let v { GroupBaker.store(v, gid: gid, key: key, log: { print("bake: " + $0) }) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 _ = st                                     // the measuring scene lives until the bake is done (the renderer holds it unowned)
@@ -309,14 +353,11 @@ final class GroupBakes {
             let r0 = Headless.makeRenderer(st)
             r0?.gridTargetCells = 262_144
             guard let r = r0,
-                  let v = GroupBaker.bake(sub, resolution: g.bake, key: key, device: device, probeAt: { m in r.gridMargin = m; return { r.sdfProbe($0) } },
-                                          joinZone: GroupBaker.joinZone(g), progress: { _ in }) else {
+                  let v = GroupBaker.bakeWithin(sub, resolution: g.bake, key: key, device: device, probeAt: { m in r.gridMargin = m; return { r.sdfProbe($0) } },
+                                                joinZone: GroupBaker.joinZone(g), name: g.name, log: log, progress: { _ in }) else {
                 log?("couldn't bake \(g.name)"); continue
             }
-            let url = GroupBaker.cacheURL(gid, key: key)
-            try? v.write(to: url)
-            GroupBaker.dropOlder(gid, keep: url)
-            MeshVolume.tidyCache(keep: [url.deletingPathExtension().lastPathComponent])
+            GroupBaker.store(v, gid: gid, key: key, log: log)
             state.meshes.insert(v, for: GroupBaker.meshId(gid))
             log?(String(format: "baked group %@ at %d: %d parts, %d of %d bricks kept, cell %.2f mm, %.0f MB, %.1f s", g.name, g.bake, sub.parts.count,
                         v.brickCount, Int(v.grid.bricks.x * v.grid.bricks.y * v.grid.bricks.z), Double(v.grid.cell) * 1000, Double(v.bytes) / 1e6,

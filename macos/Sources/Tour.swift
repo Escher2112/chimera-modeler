@@ -442,6 +442,12 @@ final class TourRecorder {
         case "drawingFit": state.drawing?.canvas?.fit()
         case "dimensions": state.drawing?.dimensionsOn = !(w.count > 1 && w[1] == "off")     // dimensions on / off
         case "gdt": state.drawing?.gdtOn = !(w.count > 1 && w[1] == "off")
+        case "deviation":                                  // deviation <reference part's name> [full scale, mm] · deviation off · deviation measure
+            if w.count > 1 && w[1] == "off" { state.deviation = nil }
+            else if w.count > 1 && w[1] == "measure" { state.measureDeviation() }
+            else if w.count > 1, let p = state.doc.parts.first(where: { $0.name == w[1] }) {
+                state.deviation = AppState.Deviation(ref: p.id, rangeMM: w.count > 2 ? Double(w[2]) ?? 1 : 1)
+            } else { print("tour: ⚠ no part \(w.dropFirst().joined(separator: " "))") }
         case "clickDim":                                   // clickDim <text it shows, no spaces>: a real click on its value
             if w.count > 1, let dc = state.drawing, let cv = dc.canvas, let win = window,
                let i = dc.dims.firstIndex(where: { $0.text.replacingOccurrences(of: " ", with: "") == w[1] }),

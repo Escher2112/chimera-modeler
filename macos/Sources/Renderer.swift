@@ -36,6 +36,7 @@ struct Uniforms {
     var water = SIMD4<Float>.zero          // x 1 = the floor is open water, y waves (amplitude), z choppiness, w foam
     var waterCol = SIMD4<Float>.zero       // rgb: the water body's colour (linear)
     var ocean = SIMD4<Float>.zero          // x how far out the true wave surface is traced (metres)
+    var dev = SIMD4<Float>.zero            // the deviation overlay: x 1 = on, y full scale (metres), z the reference's row (Deviation.swift)
 }
 // Must match `struct PTParams` in Shaders.metal (6 x 16 bytes).
 struct PTParams {
@@ -66,6 +67,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let studioPipe, presentPipe, linePipe, displayPipe, present8Pipe, display8Pipe: MTLRenderPipelineState
     private let pickPipe, ptPipe, photonPipe: MTLComputePipelineState
     private var probePipe: MTLComputePipelineState?
+    private var devPipe: MTLComputePipelineState?             // the deviation reference's distance (devProbeKernel)
+    private(set) var devRow: Int?                             // where the deviation reference was packed (its row), when it is on
     private var viewPipe: MTLComputePipelineState?            // drawings: orthographic views (viewKernel)
     private let dnPrep, dnStep, dnFinish: MTLComputePipelineState      // the denoiser (Shaders.metal, Dammertz/SVGF)
     private let dummyAux: MTLTexture                                      // bound when a pass keeps no denoiser sums
@@ -174,8 +177,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let dt = dev.makeTexture(descriptor: dd) else { return nil }
         dummyAux = dt
         probePipe = compute("sdfProbeKernel")
+        devPipe = compute("devProbeKernel")
         viewPipe = compute("viewKernel")
-        precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 23 * 16, "Uniforms layout changed: update Shaders.metal too")
+        precondition(MemoryLayout<Uniforms>.stride == 3 * 64 + 24 * 16, "Uniforms layout changed: update Shaders.metal too")   // 24: + dev (12-07)
         precondition(MemoryLayout<PTParams>.stride == 6 * 16, "PTParams layout changed: update Shaders.metal too")
         precondition(MemoryLayout<MeshInfoGPU>.stride == 112, "MeshInfoGPU layout changed: update MeshInfo in Shaders.metal too")
         super.init()
@@ -236,6 +240,21 @@ final class Renderer: NSObject, MTKViewDelegate {
                            waterLevel: state.doc.settings.water && state.doc.settings.floor ? state.doc.settings.floorY : nil, into: &packed)
         rows = pp.rows.map { $0 >= 0 ? toDoc[$0] : -1 }   // per program row: the scene part it is, or -1 for a group's row
         lightInfo = appendLights(state.doc.lights, parts: state.doc.parts, to: &packed)
+        // the deviation reference (Deviation.swift), packed alone after everything else, shown or not: the shader measures
+        // the model against it. Its program is an object group round it; its own row is the one that names part 0.
+        devRow = nil
+        if let dv = state.deviation, var ref = state.doc.parts.first(where: { $0.id == dv.ref }) {
+            ref.hidden = false; ref.op = "add"
+            var tmp: [SIMD4<Float>] = []
+            let rp = packScene([ref], library: [], meshSlots: meshSlots, terrains: state.terrains.fields(for: [ref]), into: &tmp)
+            if let k = rp.rows.firstIndex(of: 0) {
+                while packed.count % 8 != 0 { packed.append(.zero) }
+                let off = packed.count
+                if ["fabric", "extrude", "revolve", "terrain", "forest", "sweep", "loft"].contains(ref.type) { tmp[k * 8 + 7].x += Float(off) }
+                packed += tmp
+                devRow = off / 8 + k
+            }
+        }
         grid = partGridEnabled ? buildPartGrid(drawn, program: pp, targetCells: gridTargetCells, margin: gridMargin) : PartGrid()
         droppedRows = pp.dropped
         if pp.dropped > 0 { print("Chimera: the scene has more than \(maxProgramRows) rows; \(pp.dropped) left off") }
@@ -282,6 +301,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             u.gridN = SIMD4(grid.dims.x, grid.dims.y, grid.dims.z, 1)
         }
         u.lights = SIMD4(Float(lightInfo.first), Float(lightInfo.count), 0, 0)
+        if let dv = state.deviation, let row = devRow { u.dev = SIMD4(1, Float(dv.rangeMM / 1000), Float(row), 0) }
         let hc = hexToLinear(s.hazeColor)
         u.haze = SIMD4(Float(s.haze), Float(s.hazeHeight), 0, 0); u.hazeCol = SIMD4(hc.x, hc.y, hc.z, 0)
         let wc = hexToLinear(s.waterColor)
@@ -536,15 +556,17 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
-    private func encodeStudio(_ cmd: MTLCommandBuffer, _ tex: MTLTexture, _ u: Uniforms) {
+    // band: only these rows (the rest of tex kept), for a still drawn a band at a time
+    private func encodeStudio(_ cmd: MTLCommandBuffer, _ tex: MTLTexture, _ u: Uniforms, band: MTLScissorRect? = nil) {
         var uu = u
         var p = ptParams(rowStart: 0, rowCount: 0)
         let sp = MTLRenderPassDescriptor()
         sp.colorAttachments[0].texture = tex
-        sp.colorAttachments[0].loadAction = .dontCare
+        sp.colorAttachments[0].loadAction = band == nil ? .dontCare : .load
         sp.colorAttachments[0].storeAction = .store
         if let enc = cmd.makeRenderCommandEncoder(descriptor: sp) {
             enc.setRenderPipelineState(studioPipe)
+            if let band { enc.setScissorRect(band) }
             enc.setFragmentBytes(&uu, length: MemoryLayout<Uniforms>.stride, index: 0)
             enc.setFragmentBuffer(partsBuf, offset: 0, index: 1)
             enc.setFragmentBytes(&p, length: MemoryLayout<PTParams>.stride, index: 2)
@@ -678,8 +700,18 @@ final class Renderer: NSObject, MTKViewDelegate {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
         d.usage = [.renderTarget, .shaderRead]
         d.storageMode = .private
-        guard let tex = device.makeTexture(descriptor: d), let out = rgba8Target(width, height), let cmd = queue.makeCommandBuffer() else { return nil }
-        encodeStudio(cmd, tex, uniforms(width: width, height: height, quality: .final))
+        guard let tex = device.makeTexture(descriptor: d), let out = rgba8Target(width, height) else { return nil }
+        // a band of 32 rows per GPU job: one job for the whole picture ran past the GPU's time limit on a 35,000-blob scene
+        // (2026-12-07: the still came out black, or black in squares), as the path tracer's banded passes already avoid
+        let u = uniforms(width: width, height: height, quality: .final)
+        var y = 0
+        while y < height {
+            guard let c = queue.makeCommandBuffer() else { return nil }
+            encodeStudio(c, tex, u, band: MTLScissorRect(x: 0, y: y, width: width, height: min(32, height - y)))
+            c.commit(); c.waitUntilCompleted()
+            y += 32
+        }
+        guard let cmd = queue.makeCommandBuffer() else { return nil }
         fullscreen(cmd, present8Pipe, into: out) { $0.setFragmentTexture(tex, index: 0) }
         cmd.commit()
         cmd.waitUntilCompleted()
@@ -796,9 +828,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     // the scene's distance at each point (BlobFit.swift: the scan as a distance field), in batches
-    func sdfProbe(_ pts: [SIMD3<Float>]) -> [Float] {
+    func sdfProbe(_ pts: [SIMD3<Float>]) -> [Float] { probe(pts, probePipe) }
+    // the deviation reference's signed distance at each point (1e9 everywhere when the overlay is off)
+    func deviationProbe(_ pts: [SIMD3<Float>]) -> [Float] { probe(pts, devPipe) }
+    private func probe(_ pts: [SIMD3<Float>], _ pipe: MTLComputePipelineState?) -> [Float] {
         repackIfNeeded()
-        guard let pipe = probePipe, !pts.isEmpty else { return [] }
+        guard let pipe, !pts.isEmpty else { return [] }
         var out = [Float](repeating: 0, count: pts.count)
         let u0 = uniforms(width: 1000, height: 1000, quality: .final)
         let batch = 262_144

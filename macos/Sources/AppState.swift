@@ -118,6 +118,17 @@ final class AppState: ObservableObject {
     @Published var showFixtures = false                 // the light fixture designer (FixtureView.swift)
     @Published var sketcher: SketchController? = nil     // the sketcher, open on a part (SketchEditor.swift)
     @Published var drawing: DrawingController? = nil     // the drawing workspace (DrawingView.swift); never open with the sketcher
+    // the deviation overlay (Deviation.swift): the reference part's id and the legend's full scale; the renderer packs the
+    // reference whenever this changes (touch)
+    struct Deviation: Equatable { var ref: String; var rangeMM: Double = 1 }
+    @Published var deviation: Deviation? = nil { didSet { if deviation != oldValue { touch(); if deviation?.ref != oldValue?.ref { deviationStats = nil } } } }
+    @Published var deviationStats: DeviationStats? = nil
+    // on: from the selected part (the reference: a scan, say); off when it is on
+    func toggleDeviation() {
+        if deviation != nil { deviation = nil; return }
+        if let p = selectedPart { deviation = Deviation(ref: p.id) }
+    }
+    func measureDeviation() { deviationStats = renderer?.deviationStats() }
     func toggleDrawing() {
         if drawing != nil { drawing?.close(); return }
         sketcher = nil
