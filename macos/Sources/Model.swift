@@ -835,9 +835,10 @@ struct CSGGroup: Codable, Equatable, Identifiable {
     var style = "smooth"
     var hidden = false
     var closed = false             // one piece: a click on any part inside selects the whole group
+    var bake = 0                   // > 0: drawn from a stored distance field this many cells across (Bake.swift); 0 = live
     init() {}
     init(name: String, parent: String = "", closed: Bool = false) { self.name = name; self.parent = parent; self.closed = closed }
-    enum CodingKeys: String, CodingKey { case id, name, parent, op, blend, style, hidden, closed }
+    enum CodingKeys: String, CodingKey { case id, name, parent, op, blend, style, hidden, closed, bake }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         if let v = c.str(.id), !v.isEmpty { id = String(v.prefix(40)) }
@@ -846,6 +847,7 @@ struct CSGGroup: Codable, Equatable, Identifiable {
         blend = clampD(c.num(.blend) ?? 0, 0, 1000)
         if let v = c.str(.style), blendStyles.contains(v) { style = v }
         hidden = c.bool(.hidden) ?? false; closed = c.bool(.closed) ?? false
+        if let v = c.num(.bake), meshResolutions.contains(Int(v)) { bake = Int(v) }
     }
 }
 // The tree as the renderer sees it: the scene's groups, then a stand-in for each object named by parts with no parent.

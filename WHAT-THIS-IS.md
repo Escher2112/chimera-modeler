@@ -59,6 +59,30 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-06 (commit time below): BAKED GROUPS, AND A FINER BLOB DAVID.**
+- **Why** (measured 19:0x, 540x960, 96 samples, denoised, M1 Max, against Blender 5.1 Cycles on the same GPU with the same
+  scan, camera and lights): Cycles 3.5 s (127 s on its first run, compiling its GPU code); Chimera drawing the scan (a baked
+  field) 5.7 s; Chimera drawing 309 live goop blobs 174 s. Every step of every ray blends every blob near it.
+- **Bake** (Bake.swift; a group's "Bake" picker: Off, 512, 1024, 2048): the group alone is measured by the GPU (the
+  renderer's own mapD, through sdfProbe) at every point of the mesh bake's layout (8x8x8-cell bricks, 9x9x9 points kept
+  near the surface, one value per brick corner elsewhere, distances in cells, Float16; layouts read from Shaders.metal
+  meshDist and meshBakeKernel: coarse x fastest, brick b = x + Bx (y + By z), point l = x + 9 (y + 9 z)). A brick is kept
+  when its centre is within 1.5x the mesh reach or the field changes sign among its corners (a blob field is not an exact
+  distance). The renderer swaps the group's parts for one stand-in mesh part inside the group (sized to the field's box:
+  one unit is one metre), so the group keeps its op, blend, style and place; picking maps the stand-in back to the group's
+  first part. Only while the field's key matches the parts (FNV over every shape-making number, resolution, format): an
+  edit draws live at once and re-bakes 0.8 s after the editing stops. One cache file per baked group (older ones deleted:
+  the disk is nearly full). Headless captures bake first (`state.bakes.bakeAllNow`). The stand-in takes the first part's
+  colour and material; paint parts inside are not baked.
+- **Checks:** self-test 222/222, new "baked groups": a blob group and a cut group baked at 256 (cell 1.75 mm): the baked
+  field differs from the live one by 0.017 mm at 99% of 1,197 near-surface points; inside/outside agree at 100% of 38,952
+  points; 3 parts drawn instead of 37. Blob David (778 blobs) baked at 1024: 1.9 s to bake, 60 MB, cell 1.97 mm, 5.1 s to
+  render the same shot; at 2048: 21 s, 258 MB, cell 0.99 mm.
+- **Finer Blob David** (BlobFit detail 2: a thin shell of extra samples, doubled at the head, hands and base; blobs to 1 mm;
+  k 2 mm): 778 blobs, the scan's surface to the model mean 0.51 mm (95% under 1.83 mm), the model's to the scan 0.95 mm;
+  was 309 blobs, 1.11 mm. The new stage check: the written scene drawn back by the renderer matches the fit at 20,000
+  surface points to 0.002 mm mean (the writer used to clamp every blob to 2 mm whatever the fit allowed).
+
 **2026-12-06 18:06: DESKTOP BACKGROUNDS, ONE PER MONITOR.**
 - **Asked for** (17:31, three monitors now: a vertical 24" for code, a 24" above the Mac, the Mac): a different background
   for each, and a program to assign them; "one is a vertical and one is a different setup".

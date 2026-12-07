@@ -320,6 +320,7 @@ enum Headless {
                 else if let d = try? Data(contentsOf: URL(fileURLWithPath: s)), let doc = try? JSONDecoder().decode(SceneDoc.self, from: d) { state.load(doc, url: nil) }
             }
             state.meshes.syncNow(state.doc.meshes) { print($0) }
+            state.bakes.bakeAllNow { print($0) }               // baked groups (Bake.swift): from the cache, or baked now
             var w = 1200, h = 800
             if let j = args.firstIndex(of: "--size"), j + 1 < args.count {
                 let p = args[j + 1].split(separator: "x").compactMap { Int($0) }
@@ -1155,6 +1156,52 @@ enum Headless {
                 lines.append(String(format: "%@ tiles: a tile's middle %.3f (white), a grout line %.3f (black)", ok ? "ok  " : "FAIL", tile, grout))
                 allOK = allOK && ok
                 state.doc.materials = []
+            }
+            // ------------------------------------------------------------ baked groups (Bake.swift)
+            do {
+                // an object: a box, a group of 30 goop blobs added (blend 1 cm), and a group of 6 blobs cut out of it (blend
+                // 5 mm); both groups baked at 256. The baked scene's field against the live one's, point by point. (Fixed
+                // group ids: a rerun replaces its cache files instead of adding more.)
+                var rng = SplitMix(4242)
+                func u() -> Double { rng.uniform() }
+                var d = SceneDoc(); d.settings.floor = false
+                var thing = CSGGroup(name: "Thing"); thing.id = "Gselftestthing"
+                var blobs = CSGGroup(name: "Blobs", parent: thing.id); blobs.id = "Gselftestblobs"; blobs.blend = 0.01; blobs.bake = 256
+                var cut = CSGGroup(name: "Cut", parent: thing.id); cut.id = "Gselftestcut"; cut.op = "subtract"; cut.blend = 0.005; cut.bake = 256
+                var box = Part(type: "box"); box.pos = [0, 0.15, 0]; box.size = [0.2, 0.15, 0.2]; box.round = 0.02; box.blend = 0; box.parent = thing.id
+                d.parts = [box]
+                for _ in 0..<30 {
+                    var e = Part(type: "ellipsoid"); e.pos = [-0.12 + 0.24 * u(), 0.3 + 0.15 * u(), -0.12 + 0.24 * u()]
+                    e.size = [0.02 + 0.05 * u(), 0.02 + 0.05 * u(), 0.02 + 0.05 * u()]; e.rot = [360 * u(), 360 * u(), 360 * u()]
+                    e.style = "goop"; e.blend = 0.01; e.round = 0; e.parent = blobs.id; d.parts.append(e)
+                }
+                for _ in 0..<6 {
+                    var e = Part(type: "ellipsoid"); e.pos = [-0.15 + 0.3 * u(), 0.28 + 0.04 * u(), -0.15 + 0.3 * u()]
+                    e.size = [0.03 + 0.03 * u(), 0.03 + 0.03 * u(), 0.03 + 0.03 * u()]; e.style = "goop"; e.blend = 0.006; e.round = 0; e.parent = cut.id; d.parts.append(e)
+                }
+                d.groups = [thing, blobs, cut]
+                d.normalizeTree()
+                let sL = AppState(fresh: true); sL.load(d, url: nil)
+                let sB = AppState(fresh: true); sB.load(d, url: nil); sB.bakes.bakeAllNow()
+                if let rL = makeRenderer(sL), let rB = makeRenderer(sB), let vb = sB.bakes.ready(blobs.id), let vc = sB.bakes.ready(cut.id) {
+                    let pts = (0..<40_000).map { _ in SIMD3<Float>(Float(-0.35 + 0.7 * u()), Float(-0.02 + 0.6 * u()), Float(-0.35 + 0.7 * u())) }
+                    let dl = rL.sdfProbe(pts), db = rB.sdfProbe(pts)
+                    let cell = Double(max(vb.grid.cell, vc.grid.cell))
+                    var near: [Double] = [], agree = 0, far = 0
+                    for k in pts.indices {
+                        let a = Double(dl[k]), b = Double(db[k])
+                        if abs(a) < 0.004 { near.append(abs(a - b)) }
+                        if abs(a) > 2 * cell { far += 1; if (a < 0) == (b < 0) { agree += 1 } }
+                    }
+                    near.sort()
+                    let p99 = near.isEmpty ? 1 : near[Int(Double(near.count) * 0.99)]
+                    // the stand-ins really are drawn: the baked scene packs 1 box + 2 stand-ins, the live one 37 parts
+                    let drawn = GroupBaker.renderParts(sB.doc, volumes: sB.meshes.volumes, keys: sB.bakes.keys).parts.count
+                    let ok = p99 < 0.6 * cell && Double(agree) / Double(max(far, 1)) > 0.999 && drawn == 3 && near.count > 500
+                    lines.append(String(format: "%@ baked groups: a blob group and a cut group baked at 256 (cell %.2f mm); at %d points near the surface the baked field differs from the live one by %.3f mm (99%%, want under 0.6 cell); inside/outside agree at %.2f%% of %d points over 2 cells away; %d parts drawn (want 3)",
+                                        ok ? "ok  " : "FAIL", cell * 1000, near.count, p99 * 1000, 100 * Double(agree) / Double(max(far, 1)), far, drawn))
+                    allOK = allOK && ok
+                } else { lines.append("FAIL baked groups: the bake did not happen"); allOK = false }
             }
             // ------------------------------------------------------------ desktop backgrounds (Desktops.swift)
             do {

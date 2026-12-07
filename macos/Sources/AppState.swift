@@ -76,8 +76,10 @@ final class AppState: ObservableObject {
         didSet {
             docVersion &+= 1; touch(); docChanged()
             if autoBake && oldValue.meshes != doc.meshes { meshes.sync(doc.meshes) }
+            if autoBake && (doc.groups.contains { $0.bake > 0 } || !bakes.keys.isEmpty) { bakes.request() }   // baked groups (Bake.swift)
         }
     }
+    private(set) lazy var bakes = GroupBakes(self)
     let meshes = MeshLibrary()                         // the baked meshes the scene's mesh parts use (Mesh.swift)
     let terrains = TerrainLibrary()                    // the terrains' fields, made in the background (Terrain.swift)
     var autoBake = true                                // the headless runs load and bake meshes themselves, in order

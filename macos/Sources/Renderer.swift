@@ -191,6 +191,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             infos.append(MeshInfoGPU(v))
             meshResources += [v.index, v.coarse, v.bricks]
         }
+        for (id, v) in lib.volumes.sorted(by: { $0.key < $1.key }) where id.hasPrefix(GroupBaker.prefix) {   // baked groups (Bake.swift)
+            meshSlots[id] = infos.count
+            infos.append(MeshInfoGPU(v))
+            meshResources += [v.index, v.coarse, v.bricks]
+        }
         if infos.isEmpty { infos.append(MeshInfoGPU()) }
         if let b = device.makeBuffer(bytes: infos, length: infos.count * MemoryLayout<MeshInfoGPU>.stride, options: .storageModeShared) { meshTable = b }
         packedVersion = -1
@@ -218,19 +223,22 @@ final class Renderer: NSObject, MTKViewDelegate {
         refreshMeshes()
         refreshOcean()
         guard packedVersion != state.version else { return }
-        let pp = packScene(state.doc.parts, groups: state.doc.groups, library: state.doc.materials, meshSlots: meshSlots,
-                           terrains: state.terrains.fields(for: state.doc.parts),
+        // baked groups whose stored field is current are drawn as one stand-in part each (Bake.swift); rows still name the
+        // scene's own parts (a stand-in: its group's first part), so picking is unchanged
+        let (drawn, toDoc) = GroupBaker.renderParts(state.doc, volumes: state.meshes.volumes, keys: state.bakes.keys)
+        let pp = packScene(drawn, groups: state.doc.groups, library: state.doc.materials, meshSlots: meshSlots,
+                           terrains: state.terrains.fields(for: drawn),
                            waterLevel: state.doc.settings.water && state.doc.settings.floor ? state.doc.settings.floorY : nil, into: &packed)
-        rows = pp.rows                                    // per program row: the part it is, or -1 for a group's row
+        rows = pp.rows.map { $0 >= 0 ? toDoc[$0] : -1 }   // per program row: the scene part it is, or -1 for a group's row
         lightInfo = appendLights(state.doc.lights, parts: state.doc.parts, to: &packed)
-        grid = partGridEnabled ? buildPartGrid(state.doc.parts, program: pp) : PartGrid()
+        grid = partGridEnabled ? buildPartGrid(drawn, program: pp) : PartGrid()
         if grid.on {
             if let b = device.makeBuffer(bytes: grid.cells, length: grid.cells.count * 8, options: .storageModeShared) { gridCells = b }
             if !grid.list.isEmpty, let b = device.makeBuffer(bytes: grid.list, length: grid.list.count * 4, options: .storageModeShared) { gridList = b }
         }
         if packed.count * 16 > partsBuf.length, let b = device.makeBuffer(length: packed.count * 16 * 2, options: .storageModeShared) { partsBuf = b }
         packed.withUnsafeBytes { raw in partsBuf.contents().copyMemory(from: raw.baseAddress!, byteCount: min(raw.count, partsBuf.length)) }
-        bound = sceneBound(state.doc.parts)
+        bound = sceneBound(drawn)
         packedVersion = state.version
         if causticVersion != state.docVersion { causticSetup() }
     }

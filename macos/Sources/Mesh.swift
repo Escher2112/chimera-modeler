@@ -763,7 +763,7 @@ final class MeshLibrary {
         guard let device else { return }
         let ids = Set(refs.map(\.id))
         var changed = false
-        for id in volumes.keys where !ids.contains(id) { volumes[id] = nil; changed = true }
+        for id in volumes.keys where !ids.contains(id) && !id.hasPrefix(GroupBaker.prefix) { volumes[id] = nil; changed = true }   // baked groups are GroupBakes' own
         for r in refs {
             names[r.id] = r.name
             let key = MeshVolume.cacheKey(file: r.file, resolution: r.resolution)
@@ -827,7 +827,8 @@ final class MeshLibrary {
     }
 
     // put a volume in directly (the self-test bakes meshes made in memory)
-    func insert(_ v: MeshVolume, for id: String) { volumes[id] = v; version += 1 }
+    func insert(_ v: MeshVolume, for id: String) { volumes[id] = v; version += 1; onChange?() }
+    func remove(_ id: String) { guard volumes[id] != nil else { return }; volumes[id] = nil; version += 1; onChange?() }
 }
 
 // Must match `struct MeshInfo` in Shaders.metal: 5 x 16 bytes, then the three GPU addresses and padding.

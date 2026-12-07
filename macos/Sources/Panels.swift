@@ -701,6 +701,13 @@ struct GroupInspector: View {
             Picker("Blend style", selection: gb(\.style, "smooth", commit: true)) { ForEach(blendStyles, id: \.self) { Text(styleLabel[$0]!).tag($0) } }
             Toggle("One piece (a click on any part selects the group)", isOn: gb(\.closed, false, commit: true))
             Toggle("Hidden", isOn: gb(\.hidden, false, commit: true))
+            Picker("Bake", selection: gb(\.bake, 0, commit: true)) {
+                Text("Off (live)").tag(0); Text("512").tag(512); Text("1024").tag(1024); Text("2048").tag(2048)
+            }
+            .help("Draw this group from a stored distance field this many cells across: it renders as fast as a scanned mesh. Edits show live at once and it bakes again after a pause. It takes the first part's colour and material.")
+            if g.bake > 0 {
+                Text(bakeStatus(g)).font(.caption).foregroundStyle(.secondary)
+            }
             Text("\(state.doc.partsInside(id).count) parts, \(state.doc.groupsInside(id).count) groups inside · level \(depth) of \(maxTreeDepth)")
                 .font(.caption).foregroundStyle(.secondary)
             Text("TREE").font(.caption2).foregroundStyle(.secondary).padding(.top, 8)
@@ -721,6 +728,16 @@ struct GroupInspector: View {
             }
             RepeatControls(state: state)
         }
+    }
+}
+
+extension GroupInspector {
+    func bakeStatus(_ g: CSGGroup) -> String {
+        if let f = state.bakes.progress[g.id] { return String(format: "Baking: %.0f%%", f * 100) }
+        if let v = state.bakes.ready(g.id) {
+            return String(format: "Baked: cells %.2f mm, %d surface bricks, %.0f MB. Drawn from the stored field.", Double(v.grid.cell) * 1000, v.brickCount, Double(v.bytes) / 1e6)
+        }
+        return "Live while you edit: it bakes after a pause."
     }
 }
 
