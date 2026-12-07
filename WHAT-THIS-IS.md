@@ -59,7 +59,16 @@ version for any computer.
 
 ## CURRENT STATE
 
-**2026-12-06 (commit time below): FLAT PADS: DAVID AT PARITY WITH HALF THE BLOBS.**
+**2026-12-06 (commit time below): THE FIRST TUTORIAL VIDEO, RECORDED BY THE APP.**
+- 3 min 14 s at 1920x1080, 30 fps, made with Tour.swift: 14 steps timed to a narration (ElevenLabs, a designed voice), two
+  live segments (the demo scene orbiting; the baked 47,796-blob David), stills with a slow push-in, title and credit cards;
+  subtitles drawn on and a switchable mov_text track. Narration muxed by ffmpeg, each line padded to its step's exact
+  frame count (video 193.77 s, narration 193.73 s). Checked by frames and by level (mean -20 dB, peak -4.9 dB, no silence
+  over 2.5 s). The tour script and the narration live with the user's files (they hold local paths), not in this repo.
+- Known: the live app frames show the side panels small (the window is recorded at 1920x1080; record it smaller and scale
+  up next time).
+
+**2026-12-06 21:45: FLAT PADS: DAVID AT PARITY WITH HALF THE BLOBS.**
 - **What was wrong** (seen on Athene's faceted face as cobblestones, and on David's smooth skin as dimples): every carving
   seed was a ball. Where the model is off by a tenth of a millimetre over a patch, the fix is a thin even layer; a ball
   added is a bump, a ball carved is a pit, and from a ball the fit settled for the compromise.
