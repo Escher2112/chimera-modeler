@@ -59,6 +59,12 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-07 08:10-08:40: THE DRAWINGS MODULE IS NEXT (his word); research pass done, plan written, waiting for his
+answers (docs/DRAWINGS-PLAN.md).** The print module is pinned for later (his word). Found reading Shaders.metal `smin2`: the
+Round blend is an exact circle of radius k / (1 - sqrt(1/2)) where faces meet square (so a drawing can show and edit a true
+R); Smooth, Smoother and Goop are not circles; blobs (ellipsoids) are not exact distances. Still to prove by measurement
+(stage 0). The app's bake cache was deleted at his OK (it rebuilds on use: Mesh.swift creates the folder again).
+
 **2026-12-07 morning (pushed, tree clean; installed 07:56, self-test 226/226 on the installed app): TUTORIAL V3, THE REAL WINDOW DRIVEN; A SKETCH SOLVER FIX.**
 - **Asked for** (05:15, after watching v2): don't speak every name in the thank-yous (keep them on screen); about 5
   minutes; "show the actual modeler in action... a 2D... with the dimensions... then a quick 3D... and then rendering it.

@@ -149,7 +149,10 @@ height field computed on the CPU, marched like the fabric's slab bound), materia
 (slope, altitude, moisture), Poisson-disk spacing, varied size and turn per plant; drawn as instances (one shape, many
 placements), not thousands of parts.
 
-## Drawings from the model, both ways (asked for 2026-12-07; parked until he sets the level)
+## Drawings from the model, both ways (asked for 2026-12-07; NEXT by his word 08:10; the plan: docs/DRAWINGS-PLAN.md)
+
+(08:11, the ultimate: anything modelled with CSG and blobs turned back into 2D sketches, three views, by Chimera itself:
+stage 5 of the plan.)
 
 **His words, 07:08, after seeing the sketcher in the tutorial:** "after you add the fillets and... the blends, can that live
 update the drawing too? ... could it create multi views of the drawing? ... as you add the blobs, they actually end up

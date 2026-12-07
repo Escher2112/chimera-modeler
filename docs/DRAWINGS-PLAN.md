@@ -1,0 +1,96 @@
+# Drawings from the model, both ways: the plan (research 2026-12-07, nothing built yet)
+
+**Asked for (the owner, 2026-12-07):** at 07:08, "after you add the fillets and... the blends, can that live update the
+drawing too? ... could it create multi views of the drawing? ... populate the three standard views with those fillets
+and you could actually do them inside the drawing and modify it and it modifies the blobs accordingly". At 08:10: "I want
+to do the drawing module first. That's huge." At 08:11, the ultimate: "pretty much anything we draw or we make, could we
+have it then back it into a 2D sketch for the drawing module? So I could just be drawing and doing CSG operations and blob
+operations, and then it can back figure out how to do that in the 2D sketcher as three views."
+
+This is a plan for his confirmation. Items marked UNVERIFIED could not be confirmed. Nothing here is built.
+
+## 1. What Chimera already has (read in the code, 2026-12-07)
+
+- **The field, measured anywhere, fast:** `Renderer.sdfProbe(points)` returns the scene's distance at any points on the GPU,
+  262,144 a batch (Renderer.swift `sdfProbe`, Shaders.metal `sdfProbeKernel`). The print export already builds sealed meshes
+  from it (PrintExport.swift). A section of the model is one grid of these values on a plane.
+- **Which part made each spot:** picking already asks the shader which part owns the surface point a ray hits
+  (Shaders.metal `pickKernel`, through `mapM`). A batch version of the same call would tell a drawing which part, and so which
+  blend, made each piece of an outline.
+- **The sketcher:** lines, arcs, circles, splines, constraints, dimensions drawn the way drawings draw them, a solver, and
+  sketches that drive extrudes (SketchEditor.swift, Sketch.swift, SketchOps.swift). A drawing view can reuse its dimension
+  drawing and its value box; a view's outline can BECOME a sketch (stage 5).
+
+## 2. The fillet maths (Shaders.metal `smin2`, read in full)
+
+The five blend styles, for a blend value k (the Blend number in the inspector):
+- **Round** (style 2): `K = k / (1 - sqrt(1/2))`, then `max(K, min(a, b)) - length(max(K - (a, b), 0))`. Where two faces meet
+  square, a and b are distances along perpendicular directions, so the surface is (K - a)^2 + (K - b)^2 = K^2: an EXACT
+  quarter circle of radius **R = K = k / (1 - sqrt(1/2)) = 3.414 k**. The same holds in any section through the axis of a
+  cylinder standing on a face (a boss on a plate). Where faces meet at another angle, the arc is not a circle (a and b are
+  then oblique coordinates): a drawing must show the measured shape there, not assume R.
+- **Chamfer** (style 3): `min(min(a, b), (a - k + b) / sqrt(2))`: where faces meet square, an exact 45 degree chamfer with
+  legs of length k.
+- **Smooth** (style 0, the default), **Smoother** (1) and **Goop** (4): not circles. The curvature changes along the blend.
+- So: **a drawing can show and edit a true radius only for Round blends** (and a true chamfer for Chamfer). For the others it
+  can show the measured shape and its tightest radius, marked as approximate.
+- **Exactness also needs exact distance fields.** Boxes, cylinders and sketched extrudes are exact. Ellipsoids (and so the
+  blobs) are bounds, not exact distances, so fillets between blobs are approximate in shape. Fine for organic parts, but a
+  drawing of blobs gets splines and overall sizes, not radii.
+- **To prove before building on it (stage 0):** a plate with a Round-blended cylinder boss, sliced through the axis, a
+  circle fitted to the fillet: R must come out k / (1 - sqrt(1/2)) to within the slice's resolution.
+
+## 3. What real drafting does (sources linked)
+
+- **Editing on the drawing, the model follows:** SolidWorks does exactly this. Dimensions brought in from the model ("model
+  items") are associative both ways: editing one on the drawing changes the part. Dimensions ADDED on the drawing are
+  reference dimensions: they measure and never drive
+  ([SolidWorks: Dimensions in Drawings](https://help.solidworks.com/2024/English/SolidWorks/Sldworks/c_Dimensions_in_Drawings.htm),
+  [Modifying Dimensions tutorial](https://help.solidworks.com/2025/English/swconntutorial/t_tut_lesson3_modifyingdims.htm)).
+  Chimera can follow the same split: a dimension that matches a model number drives it; anything else is a reference.
+- **The standard views:** ASME Y14.3 defines the arrangement of the principal views; third-angle projection is the US
+  arrangement ([Y14.3-2012 preview](https://webstore.ansi.org/preview-pages/ASME/preview_Y14-3_2012_R2018.pdf)). Which one
+  he wants is his call (question 1).
+- **Tangent edges** (where a fillet meets a flat face): normally left off orthographic views
+  ([SolidWorks: Tangent Edge Display](https://help.solidworks.com/2025/English/SolidWorks/Sldworks/c_tangent_edge_display_overview.htm);
+  drafters on [Eng-Tips](https://eng-tips.com/threads/tangent-lines-permissable-on-a-2-d-drawings.285645)). The standard's own
+  wording: UNVERIFIED (the text is paid).
+- **Automatic dimensioning from a 3D model** is studied: feature recognition, then a dimensioning scheme per view (Chen, Feng
+  and Lu 2001, Computer-Aided Design, [HKU record](https://hub.hku.hk/handle/10722/156606); a 2016 follow-on by Raffaeli,
+  Cicconi and Germani). Those work on boundary-rep models; none found on distance fields.
+- **Implicit-modelling CAD and drawings:** no sign found that nTop makes dimensioned drawings itself; its documentation sends
+  curves to NX for CAD reconstruction ([nTop support](https://support.ntop.com/hc/en-us/articles/53668810987667-How-to-Export-Curves-from-nTop-to-NX-for-CAD-reconstruction)).
+  UNVERIFIED beyond that one page. If it holds, drawings straight from a distance-field model would be unusual.
+
+## 4. The module, in stages (each shipped and tested before the next)
+
+0. **Spike, about an hour:** prove the Round fillet radius on a section (above); measure the Smooth blend's shape; time a
+   2048 x 2048 section on the GPU.
+1. **Section views, live.** A Drawing workspace (like the sketcher's): the part's section on a chosen plane, outlined
+   (marching squares on the field slice), hatched, re-made whenever the model changes. Exact, fillets included.
+2. **The standard views** (front, top, side, plus an iso): visible outlines from an orthographic picture of depth, normal and
+   owning part: silhouettes, steps and sharp edges; tangent edges off (or thin, his call). Hidden (dashed) lines later.
+3. **Dimensions on views, measured:** snap to view geometry (lines and arcs fitted to the outlines), reference dimensions,
+   fillets found as arcs and labelled R.
+4. **Driving dimensions, his "both ways":** a dimension that matches a model number becomes driving. A size from a sketch
+   (the plate's 100) edits that sketch dimension; a fillet's R edits the blend of the part that made it (the owner probe;
+   Round style: k = R (1 - sqrt(1/2))); a cylinder's diameter or height edits the part. Change it on the drawing, the model
+   changes, the views re-make themselves. A second-family review here (silent maths).
+5. **The ultimate: back to sketches.** Each view's outline becomes a real sketch: lines and arcs fitted, joined with
+   coincident and tangent constraints, horizontal and vertical where they are, auto-dimensioned by rules (overall sizes,
+   holes located from edges, radii), editable in the sketcher. Blob and organic outlines become splines with overall sizes.
+   Whether editing those sketches should also push back into the CSG and blobs is a later question (it means rebuilding
+   parts from sketches, which is a much bigger step).
+6. **Export the sheet:** PDF, SVG and DXF.
+
+## 5. Questions for the owner (design is his call)
+
+1. Projection: third-angle (US practice) by default, first-angle as an option?
+2. A sheet with a title block from the start (which size: ANSI B, 11 x 17?), or views on a plain page first?
+3. Tangent edges: off (the usual rule) or thin lines?
+4. When he puts a radius on a Smooth blend in a drawing, should Chimera switch that blend to Round (a true radius), or keep
+   Smooth and label the radius as approximate?
+5. Start with sections (exact, the fastest win) or with the three outline views?
+
+**Level (recommended; his call):** x-high (radii measured off slices, and dimensions that drive the model, fail quietly),
+working directly. Stages 0 to 2 about 5-8% of his week; 3 to 5 more again.
