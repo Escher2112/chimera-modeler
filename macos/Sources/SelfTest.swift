@@ -232,7 +232,11 @@ enum Headless {
             // --fit-engine cpu | gpu | one: the reference, batches (the default), or the GPU one blob at a time in the CPU's order
             var engine = BlobFit.engine
             if let j = args.firstIndex(of: "--fit-engine"), j + 1 < args.count { engine = ["cpu": .cpu, "one": .gpuOneByOne][args[j + 1]] ?? .gpu }
-            let rep = BlobFit.fit(probe: { r.sdfProbe($0) }, box: (lo, hi), count: count, k: k, detail: detail, engine: engine) { print($0); fflush(stdout) }
+            // --fit-seed N: a different set of random draws (samples, seeds, order); the spread across seeds is the fit's own noise
+            var seed: UInt64 = 0xDA71D
+            if let j = args.firstIndex(of: "--fit-seed"), j + 1 < args.count, let v = UInt64(args[j + 1]) { seed = v }
+            print("fit seed: \(seed)")
+            let rep = BlobFit.fit(probe: { r.sdfProbe($0) }, box: (lo, hi), count: count, k: k, detail: detail, engine: engine, seed: seed) { print($0); fflush(stdout) }
             // the scene: the original's settings, camera and everything but the scan; David as an object of anatomy groups
             var d = src
             d.name = "Blob David"

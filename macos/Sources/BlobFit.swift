@@ -104,14 +104,14 @@ enum BlobFit {
     // samples: the uniform samples to start from (300,000 for a statue; the self-test's small fits use fewer: the surface
     // helpings scale with it)
     static func fit(probe: ([SIMD3<Float>]) -> [Float], box: (SIMD3<Double>, SIMD3<Double>), count: Int, k: Double, detail: Int = 1,
-                    samples: Int = 300_000, engine: Engine? = nil, device: MTLDevice? = nil, log say: (String) -> Void) -> Report {
+                    samples: Int = 300_000, engine: Engine? = nil, seed: UInt64 = 0xDA71D, device: MTLDevice? = nil, log say: (String) -> Void) -> Report {
         var log: [String] = []
         let share = Double(samples) / 300_000
         func note(_ s: String) { log.append(s); say(s) }
         let T = 0.03                                          // the band round the surface where distances are matched (m)
         let dl = Double(max(detail, 1))
         let minR = 0.002 / dl, pruneR = 0.0025 / dl           // the smallest blob allowed, and the size below which one is a stray
-        var rng = SplitMix(0xDA71D)
+        var rng = SplitMix(seed)                              // 0xDA71D unless asked (--fit-seed: how far the result moves run to run)
         let (lo, hi) = box, span = hi - lo
         let H = hi.y - lo.y, cx = (lo.x + hi.x) / 2
         // where the eye goes: the head (top sixth), the hands (far out to either side), the base (bottom eighth)

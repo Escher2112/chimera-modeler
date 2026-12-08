@@ -89,6 +89,20 @@ version for any computer.
   nothing; the fit is chaotic (float vs double flips early accept / reject calls; after the first pass the GPU stood at a
   mean of 1.6 mm, the CPU at 6.4, and the CPU still finished lower). One CPU sample can't say whether its 5% edge is luck.
   NOT YET: the cloud's coarse grid (4 s, CPU nearest point); more work per GPU job; the carving rounds on a cloud.
+  20:55 HOW MUCH THE FIT MOVES RUN TO RUN (his question: is GPU 2.05 vs CPU 1.93 rounding?). New: `--fit-seed N` on
+  --blob-david (BlobFit.fit's `seed:`, default 0xDA71D as before; it changes the samples, the seeds and the order). Bunny cloud,
+  800 asked, GPU, measured against the original scan (mean |d| / 95%): default seed 0.79 / 2.05 (346 blobs); seed 1 0.74 / 1.90
+  (387); seed 2 0.66 / 1.64 (450); seed 3 0.63 / 1.58 (411). The CPU's one run, 0.76 / 1.93 (327), sits inside that spread:
+  the gap was the luck of the draw, not the GPU. More surviving blobs = closer. Each run 92-106 s, peak 0.94-1.05 GB.
+  Files: scratchpad tour3/blob-bunny-seed{1,2,3}*.json/png, fitseed*.log, devseed*.log. Not committed yet.
+  21:08 CARVING ON A CLOUD WORKS AS IT IS (no code change: a cloud is a mesh part whose file is .xyz, and the carve probes
+  whatever the scan part bakes to). `--blob-carve blob-bunny-seed3.json bunny-cloud.json carved-bunny-cloud.json`, default
+  schedule: parity after 5 rounds (4, 2.8, 2, 1.5, 1.1 mm), 21,490 blobs, 106 s, peak 5.2 GB (estimated 4; guard at 7).
+  `--blob-compare` against the CLOUD: mean 0.040 mm, 95% under 0.098 mm (the head 0.038 / 0.093). Against the ORIGINAL MESH:
+  the scan's surface to the model mean 0.129 mm, 95% under 0.365 mm; the other way mean 0.462 mm with a tail to 44 mm, because
+  bun_zipper.ply is open at the bottom (223 open edges, 207 of them in the bottom 15%) and the cloud's surface closes it.
+  The bunny cloud IS that mesh's 35,947 vertices, so the 0.13 mm left is not scanner noise: it is two guesses (flat triangles
+  vs the smooth cloud surface, h 1.5 mm) at the surface between points 1 mm apart. Floor = the cloud's spacing, not the carve.
   Self-test 238/238 (installed copy too).
 **2026-12-07 15:20: POINT CLOUDS (PointCloud.swift; self-test 235/235).** His path, step 2: clouds to blobby blobbies with no
 mesh in between. Import Mesh... takes points too: PLY with points only (text or binary LE; normals kept when present), and
