@@ -59,6 +59,13 @@ version for any computer.
 
 ## CURRENT STATE
 
+**2026-12-07 21:15: PAUSED UNTIL THE WEEK OF 2026-12-14 (his word: tokens, and another project first).** Last code commit
+ed8d264, pushed; working tree clean; installed app = that build, self-test 238/238. Nothing half-done. Pick up from the
+open list: carving on clouds is PROVEN (0.040 mm to the cloud); next on his path IGES/STEP in, then A3 adaptive blob sizing,
+the rest of the drawings (fillet lines, hidden lines, back to sketches, export), A1/A2. Speed-ups banked: the cloud's coarse
+grid on the GPU (4.5 s), fewer GPU round trips in the fit, best-of-3 seeds. Also open: banded stills for huge live scenes,
+the drawing saying when it reads a bake, out-of-core bricks, E57/LAS readers, the Armadillo's big-endian PLY.
+
 **2026-12-07 18:30: CLOUDS AND THE BLOB FIT ON THE GPU (his 18:00 "anything you can move to GPU and make it fast, let's go").**
 - THE CLOUD BAKE (Shaders.metal cloudBakeKernel, CloudBaker.gpuBricks): the field at every point of every kept brick on the
   GPU, the CPU's maths exactly (IMLS + mean plane within 3h; else the nearest point signed by its normal, found ring by ring
